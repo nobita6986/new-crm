@@ -1,0 +1,252 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-29 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "work_item",
+  "lead",
+  "campaign",
+  "cycle_source_group",
+  "referrer",
+  "joining_appointment",
+  "receiving_unit",
+  "receiving_company",
+  "industrial_zone",
+  "position_shift",
+  "actual_start_date",
+  "owner_at_placement",
+  "team_at_placement",
+  "employment_status",
+  "latest_confirmed_days",
+  "latest_check_date",
+  "expected_milestone_check_date",
+  "has_effective_milestone",
+  "effective_milestone",
+  "resigned_date",
+  "resignation_reason",
+  "closure_type",
+  "recare_eligible_from",
+  "idempotency_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "work_item",
+   "fieldtype": "Link",
+   "label": "Work Item",
+   "options": "CSKH Work Item",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "lead",
+   "fieldtype": "Link",
+   "label": "Lead",
+   "options": "CRM Lead",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "campaign",
+   "fieldtype": "Link",
+   "label": "Campaign",
+   "options": "CSKH Campaign",
+   "search_index": 1
+  },
+  {
+   "fieldname": "cycle_source_group",
+   "fieldtype": "Data",
+   "label": "Cycle Source Group",
+   "search_index": 1
+  },
+  {
+   "fieldname": "referrer",
+   "fieldtype": "Link",
+   "label": "Referrer",
+   "options": "CSKH Referrer"
+  },
+  {
+   "fieldname": "joining_appointment",
+   "fieldtype": "Link",
+   "label": "Joining Appointment",
+   "options": "CSKH Joining Appointment",
+   "unique": 1
+  },
+  {
+   "fieldname": "receiving_unit",
+   "fieldtype": "Link",
+   "label": "Receiving Unit",
+   "options": "CSKH Receiving Unit"
+  },
+  {
+   "fieldname": "receiving_company",
+   "fieldtype": "Data",
+   "label": "Receiving Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "industrial_zone",
+   "fieldtype": "Data",
+   "label": "Industrial Zone"
+  },
+  {
+   "fieldname": "position_shift",
+   "fieldtype": "Data",
+   "label": "Position / Shift"
+  },
+  {
+   "fieldname": "actual_start_date",
+   "fieldtype": "Date",
+   "label": "Actual Start Date",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "owner_at_placement",
+   "fieldtype": "Link",
+   "label": "Owner At Placement",
+   "options": "User",
+   "reqd": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "team_at_placement",
+   "fieldtype": "Link",
+   "label": "Team At Placement",
+   "options": "CRM Sales Hierarchy",
+   "read_only": 1
+  },
+  {
+   "fieldname": "employment_status",
+   "fieldtype": "Select",
+   "label": "Employment Status",
+   "options": "working\nresigned",
+   "default": "working",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "latest_confirmed_days",
+   "fieldtype": "Int",
+   "label": "Latest Confirmed Days",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "latest_check_date",
+   "fieldtype": "Date",
+   "label": "Latest Check Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expected_milestone_check_date",
+   "fieldtype": "Date",
+   "label": "Expected Milestone Check Date",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "has_effective_milestone",
+   "fieldtype": "Check",
+   "label": "Has Effective Milestone (>7d)",
+   "default": "0",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "effective_milestone",
+   "fieldtype": "Link",
+   "label": "Effective Milestone",
+   "options": "CSKH Milestone Event",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resigned_date",
+   "fieldtype": "Date",
+   "label": "Resigned Date"
+  },
+  {
+   "fieldname": "resignation_reason",
+   "fieldtype": "Small Text",
+   "label": "Resignation Reason"
+  },
+  {
+   "fieldname": "closure_type",
+   "fieldtype": "Select",
+   "label": "Closure Type",
+   "options": "\nresigned_before_milestone\nresigned_after_milestone\ntransferred_factory\nresigned_unverified",
+   "default": ""
+  },
+  {
+   "fieldname": "recare_eligible_from",
+   "fieldtype": "Date",
+   "label": "Recare Eligible From"
+  },
+  {
+   "fieldname": "idempotency_key",
+   "fieldtype": "Data",
+   "label": "Idempotency Key",
+   "reqd": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "CRM CSKH",
+ "name": "CSKH Placement",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

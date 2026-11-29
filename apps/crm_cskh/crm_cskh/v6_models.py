@@ -1,0 +1,494 @@
+"""v6_0 domain models, controller guards, custom fields, indexes & seeds for CRM Marketing & Worker Care.
+
+Enforces:
+- Controlled service-only write lock (`authorized_v6_write`) so Desk/REST direct writes cannot
+  bypass server-side RBAC, chronology, workday upper-bounds, or >=8-day milestone rules.
+- Append-only immutability on `CSKH Workday Confirmation` and `CSKH Audit Event`.
+- Single effective milestone per `CSKH Placement` (`active_placement_lock` unique) and
+  minimum `confirmed_days_at_milestone >= 8` (`7` days never creates a milestone — NT13).
+- Single actual `CSKH Placement` per `CSKH Work Item` (`work_item` unique — §4.2, §5.5).
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+import frappe
+from frappe import _
+from frappe.model.document import Document
+from frappe.utils import cint, get_datetime, getdate, now_datetime
+
+from crm_cskh.services.phone_identity import InvalidPhone, normalize_vn_phone
+
+_V6_WRITE_AUTHORIZED: ContextVar[bool] = ContextVar("cskh_v6_write_authorized", default=False)
+
+V6_DOCTYPES = (
+	"CSKH Referrer",
+	"CSKH Receiving Unit",
+	"CSKH Worker Phone",
+	"CSKH Import Row",
+	"CSKH Phone Conflict",
+	"CSKH Interview Appointment",
+	"CSKH Joining Appointment",
+	"CSKH Placement",
+	"CSKH Workday Confirmation",
+	"CSKH Milestone Event",
+	"CSKH Audit Event",
+)
+
+MIN_MILESTONE_CONFIRMED_WORKDAYS = 8
+
+LEGACY_DISABLED_MANUAL_OUTCOME_CODES = (
+	"completed_7_days",
+	"onboarded_working",
+	"workday_checkin",
+	"dropped_before_7_days",
+	"interview_scheduled",
+	"interview_no_show",
+	"interview_failed_switch",
+)
+
+
+@contextmanager
+def authorized_v6_write():
+	token = _V6_WRITE_AUTHORIZED.set(True)
+	try:
+		yield
+	finally:
+		_V6_WRITE_AUTHORIZED.reset(token)
+
+
+def is_v6_write_authorized() -> bool:
+	if _V6_WRITE_AUTHORIZED.get():
+		return True
+	flags = getattr(frappe, "flags", None)
+	return bool(flags and (getattr(flags, "in_migrate", False) or getattr(flags, "in_install", False)))
+
+
+def _require_v6_write_guard(label: str) -> None:
+	if not is_v6_write_authorized():
+		frappe.throw(
+			_("{0} chỉ được ghi qua dịch vụ nghiệp vụ được kiểm soát quyền.").format(label),
+			frappe.PermissionError,
+		)
+
+
+class Referrer(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Referrer")
+		self.referrer_code = str(self.referrer_code or "").strip().upper()
+		self.full_name = str(self.full_name or "").strip()
+		if not self.referrer_code or not self.full_name:
+			frappe.throw(_("Mã và họ tên CTV là bắt buộc."))
+		if self.phone:
+			try:
+				self.normalized_phone = normalize_vn_phone(str(self.phone))
+			except InvalidPhone:
+				frappe.throw(_("Số điện thoại CTV không hợp lệ."))
+
+	def on_trash(self):
+		frappe.throw(_("Không xóa danh mục CTV đã lưu; hãy chuyển sang trạng thái Inactive."))
+
+
+class ReceivingUnit(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Receiving Unit")
+		self.unit_code = str(self.unit_code or "").strip().upper()
+		self.unit_name = str(self.unit_name or "").strip()
+		if not self.unit_code or not self.unit_name:
+			frappe.throw(_("Mã và tên đơn vị tiếp nhận là bắt buộc."))
+		offset = cint(self.milestone_check_offset_days or 8)
+		if offset < MIN_MILESTONE_CONFIRMED_WORKDAYS:
+			frappe.throw(_("Ngày dự kiến kiểm tra mốc phải tối thiểu 8 ngày kể từ khi nhận việc."))
+		self.milestone_check_offset_days = offset
+
+	def on_trash(self):
+		frappe.throw(_("Không xóa đơn vị tiếp nhận đã lưu; hãy chuyển sang trạng thái Inactive."))
+
+
+class WorkerPhone(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Worker Phone")
+		self.normalized_phone = normalize_vn_phone(str(self.normalized_phone or self.raw_phone or ""))
+		if cint(self.allow_shared_identity) and not str(self.shared_approval_reason or "").strip():
+			frappe.throw(_("Bắt buộc có lý do của Quản lý khi cho phép dùng chung số điện thoại."))
+
+	def on_trash(self):
+		frappe.throw(_("Lịch sử số điện thoại người lao động không được xóa."))
+
+
+class ImportRow(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Import Row")
+		if cint(self.row_number) < 1:
+			frappe.throw(_("Số thứ tự dòng nhập phải >= 1."))
+		if self.row_outcome not in ("new_created", "matched_existing", "pending_conflict", "error"):
+			frappe.throw(_("Kết quả dòng nhập không hợp lệ."))
+
+	def on_trash(self):
+		frappe.throw(_("Đối soát dòng nhập không được xóa."))
+
+
+class PhoneConflict(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Phone Conflict")
+		if self.status == "created_shared_phone_worker" and not str(self.resolution_reason or "").strip():
+			frappe.throw(_("Tạo hồ sơ mới dùng chung SĐT bắt buộc phải có lý do của Quản lý."))
+
+	def on_trash(self):
+		frappe.throw(_("Hàng chờ xử lý xung đột SĐT không được xóa."))
+
+
+class InterviewAppointment(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Interview Appointment")
+		if self.status in ("passed", "failed") and not self.attended_at:
+			frappe.throw(_("Kết quả phỏng vấn đạt/không đạt bắt buộc có thời điểm tham dự thực tế."))
+		if self.status in ("no_show", "canceled") and self.attended_at:
+			frappe.throw(_("Lịch phỏng vấn không đến hoặc đã hủy không được ghi thời điểm đã phỏng vấn."))
+
+	def on_trash(self):
+		frappe.throw(_("Lịch sử phỏng vấn không được xóa; hãy dùng trạng thái Đã hủy có lý do."))
+
+
+class JoiningAppointment(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Joining Appointment")
+		if self.status == "joined" and not self.placement:
+			frappe.throw(_("Lịch hẹn chỉ chuyển sang Đã đến nhận việc khi gắn với lần nhận việc thực tế."))
+
+	def on_trash(self):
+		frappe.throw(_("Lịch hẹn nhận việc không được xóa; hãy dùng trạng thái Đã hủy có lý do."))
+
+
+class Placement(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Placement")
+		start_d = getdate(self.actual_start_date)
+		today_d = getdate()
+		if start_d > today_d:
+			frappe.throw(_("Ngày bắt đầu nhận việc thực tế không được ở tương lai."))
+		if self.resigned_date:
+			res_d = getdate(self.resigned_date)
+			if res_d < start_d:
+				frappe.throw(_("Ngày nghỉ việc không được trước ngày bắt đầu thực tế."))
+			if res_d > today_d:
+				frappe.throw(_("Ngày nghỉ việc thực tế không được ở tương lai."))
+		if not self.is_new():
+			prev = self.get_doc_before_save()
+			if prev and prev.owner_at_placement and self.owner_at_placement != prev.owner_at_placement:
+				frappe.throw(_("Người phụ trách tại thời điểm nhận việc (owner_at_placement) là bất biến."))
+
+	def on_trash(self):
+		frappe.throw(_("Bản ghi lần nhận việc thực tế không được xóa."))
+
+
+class WorkdayConfirmation(Document):
+	def before_insert(self):
+		if not self.verified_at:
+			self.verified_at = now_datetime()
+
+	def before_save(self):
+		_require_v6_write_guard("CSKH Workday Confirmation")
+		if not self.is_new():
+			frappe.throw(
+				_("Bản ghi xác nhận ngày đi làm là bất biến (append-only); hãy tạo xác nhận đính chính mới.")
+			)
+
+	def validate(self):
+		_require_v6_write_guard("CSKH Workday Confirmation")
+		chk_d = getdate(self.check_date)
+		today_d = getdate()
+		if chk_d > today_d:
+			frappe.throw(_("Ngày kiểm tra đi làm không được ở tương lai."))
+		days = cint(self.confirmed_days)
+		if days < 0:
+			frappe.throw(_("Số ngày đi làm xác nhận không được âm."))
+		if not str(self.basis_note or "").strip():
+			frappe.throw(_("Bắt buộc phải ghi rõ căn cứ xác nhận ngày đi làm."))
+		if cint(self.is_decrease_correction) and not str(self.correction_reason or "").strip():
+			frappe.throw(
+				_("Giảm số ngày đi làm so với lần xác nhận trước bắt buộc phải có lý do đính chính.")
+			)
+
+	def on_trash(self):
+		frappe.throw(_("Bản ghi xác nhận ngày đi làm không được xóa."))
+
+
+class MilestoneEvent(Document):
+	def validate(self):
+		_require_v6_write_guard("CSKH Milestone Event")
+		days = cint(self.confirmed_days_at_milestone)
+		if days < MIN_MILESTONE_CONFIRMED_WORKDAYS:
+			frappe.throw(
+				_(
+					"Mốc trên 7 ngày yêu cầu tối thiểu 8 ngày đi làm thực tế được xác nhận (hiện tại: {0})."
+				).format(days)
+			)
+		if self.status == "effective":
+			self.active_placement_lock = self.placement
+		elif self.status == "voided":
+			if not str(self.void_or_adjust_reason or "").strip():
+				frappe.throw(_("Hủy hoặc điều chỉnh mốc bắt buộc phải có lý do."))
+			self.active_placement_lock = None
+		else:
+			frappe.throw(_("Trạng thái mốc không hợp lệ."))
+
+		if cint(self.is_late_post_resignation) and not str(self.late_basis_note or "").strip():
+			frappe.throw(
+				_("Xác nhận mốc muộn sau khi đã nghỉ bắt buộc phải có căn cứ vượt mốc trong thời gian làm.")
+			)
+
+	def on_trash(self):
+		frappe.throw(_("Mốc trên 7 ngày không được xóa; Quản lý chỉ được đính chính/void có lý do."))
+
+
+class AuditEvent(Document):
+	def before_insert(self):
+		if not self.occurred_at:
+			self.occurred_at = now_datetime()
+
+	def before_save(self):
+		_require_v6_write_guard("CSKH Audit Event")
+		if not self.is_new():
+			frappe.throw(_("Nhật ký kiểm toán (CSKH Audit Event) là bất biến (append-only)."))
+		if not str(self.reason or "").strip():
+			frappe.throw(_("Sự kiện kiểm toán bắt buộc có lý do."))
+
+	def on_trash(self):
+		frappe.throw(_("Nhật ký kiểm toán không được xóa."))
+
+
+V6_CUSTOM_FIELDS: list[dict[str, object]] = [
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_worker_code",
+		"label": "CSKH Worker Code",
+		"fieldtype": "Data",
+		"insert_after": "cskh_zalo_phone",
+		"read_only": 1,
+		"unique": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_raw_phone_initial",
+		"label": "CSKH Initial Raw Phone",
+		"fieldtype": "Data",
+		"insert_after": "cskh_worker_code",
+		"read_only": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_initial_source_group",
+		"label": "CSKH Initial Source Group",
+		"fieldtype": "Data",
+		"insert_after": "cskh_raw_phone_initial",
+		"read_only": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_initial_source_detail",
+		"label": "CSKH Initial Source Detail",
+		"fieldtype": "Data",
+		"insert_after": "cskh_initial_source_group",
+		"read_only": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_initial_referrer",
+		"label": "CSKH Initial Referrer",
+		"fieldtype": "Link",
+		"options": "CSKH Referrer",
+		"insert_after": "cskh_initial_source_detail",
+		"read_only": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_lifecycle_state",
+		"label": "CSKH Lifecycle State",
+		"fieldtype": "Select",
+		"options": "\nidle_pool\nactive_care\nworking\nresigned\ndo_not_contact",
+		"insert_after": "cskh_initial_referrer",
+		"read_only": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead",
+		"fieldname": "cskh_recare_eligible_from",
+		"label": "CSKH Recare Eligible From",
+		"fieldtype": "Date",
+		"insert_after": "cskh_lifecycle_state",
+		"read_only": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Task",
+		"fieldname": "cskh_task_type",
+		"label": "CSKH Task Type",
+		"fieldtype": "Data",
+		"insert_after": "cskh_task_history_json",
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Task",
+		"fieldname": "cskh_placement",
+		"label": "CSKH Placement",
+		"fieldtype": "Link",
+		"options": "CSKH Placement",
+		"insert_after": "cskh_task_type",
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Task",
+		"fieldname": "cskh_dedup_key",
+		"label": "CSKH Dedup Key",
+		"fieldtype": "Data",
+		"insert_after": "cskh_placement",
+		"unique": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
+]
+
+
+def ensure_v6_custom_fields() -> None:
+	if not frappe.db.table_exists("Custom Field"):
+		return
+	from frappe.custom.doctype.custom_field.custom_field import create_custom_field
+
+	for spec in V6_CUSTOM_FIELDS:
+		dt = str(spec["dt"])
+		fname = str(spec["fieldname"])
+		if not frappe.db.table_exists(dt):
+			continue
+		cf_name = f"{dt}-{fname}"
+		if not frappe.db.exists("Custom Field", cf_name):
+			create_custom_field(dt, dict(spec), ignore_validate=True)
+
+
+def ensure_v6_indexes() -> None:
+	"""Idempotently evolve `CSKH Work Item` composite uniqueness & add v6 composite indexes."""
+	if frappe.db.table_exists("CSKH Work Item") and frappe.db.has_column("CSKH Work Item", "cycle_number"):
+		idx_rows = frappe.db.sql(
+			"""
+			select Column_name
+			from information_schema.statistics
+			where table_schema = database()
+			  and table_name = 'tabCSKH Work Item'
+			  and index_name = 'cskh_domain_unique'
+			order by seq_in_index asc
+			""",
+			as_dict=True,
+		)
+		cols = [str(r.get("Column_name") or r.get("column_name") or "") for r in (idx_rows or [])]
+		if cols == ["campaign", "lead"]:
+			frappe.db.sql("alter table `tabCSKH Work Item` drop index `cskh_domain_unique`")
+		frappe.db.add_unique("CSKH Work Item", ("campaign", "lead", "cycle_number"), "cskh_domain_unique")
+
+	composite_uniques = {
+		"CSKH Import Row": (("import_batch", "row_number"), "cskh_import_row_uq"),
+		"CSKH Interview Appointment": (("work_item", "idempotency_key"), "cskh_iv_appt_idem_uq"),
+		"CSKH Joining Appointment": (("work_item", "idempotency_key"), "cskh_join_appt_idem_uq"),
+		"CSKH Workday Confirmation": (("placement", "idempotency_key"), "cskh_wd_conf_idem_uq"),
+		"CSKH Milestone Event": (("placement", "idempotency_key"), "cskh_ms_evt_idem_uq"),
+	}
+	for dt, (fields, idx_name) in composite_uniques.items():
+		if frappe.db.table_exists(dt):
+			frappe.db.add_unique(dt, fields, idx_name)
+
+	lookups = {
+		"CSKH Placement": (
+			(("actual_start_date", "owner_at_placement", "employment_status"), "cskh_plc_cohort_idx"),
+			(("employment_status", "expected_milestone_check_date"), "cskh_plc_verdue_idx"),
+		),
+		"CSKH Workday Confirmation": ((("placement", "check_date"), "cskh_wdc_plc_chk_idx"),),
+		"CSKH Milestone Event": ((("status", "confirmed_at", "credited_owner"), "cskh_mse_period_idx"),),
+		"CSKH Phone Conflict": ((("status", "normalized_phone"), "cskh_pc_status_phone_idx"),),
+	}
+	for dt, specs in lookups.items():
+		if frappe.db.table_exists(dt):
+			for fields, idx_name in specs:
+				frappe.db.add_index(dt, fields, idx_name)
+
+	# Ensure UI compatibility sidecar table exists during install/migrate so GET endpoints never execute DDL
+	frappe.db.sql(
+		"""
+		create table if not exists `tabCSKH Marketing Cycle Meta` (
+			`name` varchar(140) not null primary key,
+			`lead` varchar(140) null,
+			`meta_json` longtext null,
+			`modified` datetime null,
+			index `idx_cskh_mcm_lead` (`lead`)
+		) engine=InnoDB default charset=utf8mb4
+		"""
+	)
+
+
+def ensure_v6_seeds() -> None:
+	"""Seed missing Plan §5.3 contact outcome codes & disable legacy manual milestone/stage outcomes."""
+	if not frappe.db.table_exists("CSKH Outcome Code"):
+		return
+
+	new_outcomes = [
+		{
+			"code": "working_elsewhere",
+			"label_vi": "Đang làm nơi khác",
+			"result_group": "negative",
+			"is_connected": 1,
+			"is_interested": 0,
+			"is_conversion": 0,
+			"is_terminal": 0,
+			"is_do_not_contact": 0,
+			"requires_followup": 0,
+			"requires_note": 0,
+			"enabled": 1,
+			"sort_order": 55,
+		},
+		{
+			"code": "not_suitable",
+			"label_vi": "Không phù hợp",
+			"result_group": "negative",
+			"is_connected": 1,
+			"is_interested": 0,
+			"is_conversion": 0,
+			"is_terminal": 0,
+			"is_do_not_contact": 0,
+			"requires_followup": 0,
+			"requires_note": 1,
+			"enabled": 1,
+			"sort_order": 65,
+		},
+	]
+	prev_flag = getattr(frappe.flags, "cskh_in_settings_service", False)
+	frappe.flags.cskh_in_settings_service = True
+	try:
+		for spec in new_outcomes:
+			if not frappe.db.exists("CSKH Outcome Code", spec["code"]):
+				doc_payload = {"doctype": "CSKH Outcome Code", **spec}
+				if frappe.db.has_column("CSKH Outcome Code", "allows_followup"):
+					doc_payload["allows_followup"] = 1
+				if frappe.db.has_column("CSKH Outcome Code", "is_contact_attempt"):
+					doc_payload["is_contact_attempt"] = 1
+				frappe.get_doc(doc_payload).insert(ignore_permissions=True)
+
+		# Disable legacy synthetic stage/7-day outcomes from manual contact logging while keeping history readable
+		for legacy_code in LEGACY_DISABLED_MANUAL_OUTCOME_CODES:
+			if frappe.db.exists("CSKH Outcome Code", legacy_code):
+				frappe.db.set_value("CSKH Outcome Code", legacy_code, "enabled", 0, update_modified=False)
+	finally:
+		frappe.flags.cskh_in_settings_service = prev_flag

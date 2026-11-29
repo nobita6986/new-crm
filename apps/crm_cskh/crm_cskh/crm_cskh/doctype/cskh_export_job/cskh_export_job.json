@@ -32,7 +32,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Report Type",
-   "options": "executive_overview\nteam_comparison\nemployee_quality\ncampaign_quality\nmy_scorecard\nmetric_drilldown",
+   "options": "executive_overview\nteam_comparison\nemployee_quality\ncampaign_quality\nmy_scorecard\nmetric_drilldown\nmarketing_cskh_overview\nmarketing_placement_cohort\nmarketing_drilldown\nmarketing_import_errors",
    "reqd": 1
   },
   {
@@ -89,7 +89,7 @@
    "fieldname": "export_format",
    "fieldtype": "Select",
    "label": "Export Format",
-   "options": "csv",
+   "options": "csv\nxlsx",
    "reqd": 1
   },
   {

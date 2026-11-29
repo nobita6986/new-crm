@@ -45,6 +45,11 @@ window.cskhP2Api = (function () {
 		recordWorkerProgress: 'crm_cskh.api.worker_intake.record_progress',
 		acceptanceBoard: 'crm_cskh.api.worker_intake.acceptance_board',
 		exportAcceptanceCsv: 'crm_cskh.api.worker_intake.export_acceptance_csv',
+		lookupPhone: 'crm_cskh.api.worker_marketing_ui.lookup_phone',
+		workerProfile: 'crm_cskh.api.worker_marketing_ui.worker_profile',
+		lifecycleAction: 'crm_cskh.api.worker_marketing_ui.lifecycle_action',
+		marketingOverview: 'crm_cskh.api.worker_marketing_ui.marketing_overview',
+		constituentRecords: 'crm_cskh.api.worker_marketing_ui.constituent_records',
 	}
 
 	function toBool(value, defaultValue) {
@@ -336,21 +341,35 @@ window.cskhP2Api = (function () {
 			wiObj.national_phone ||
 			(cskh.nationalPhone ? cskh.nationalPhone(phone) : '')
 		const workdaysDone = Number(
-			wiObj.workdays_completed !== undefined
-				? wiObj.workdays_completed
-				: raw.workdays_completed !== undefined
-					? raw.workdays_completed
-					: 0
+			wiObj.confirmed_workdays !== undefined
+				? wiObj.confirmed_workdays
+				: raw.confirmed_workdays !== undefined
+					? raw.confirmed_workdays
+					: wiObj.workdays_completed !== undefined
+						? wiObj.workdays_completed
+						: raw.workdays_completed !== undefined
+							? raw.workdays_completed
+							: 0
+		)
+		const requiredOver7Days = Math.max(
+			8,
+			Number(wiObj.required_over_7_workdays || raw.required_over_7_workdays || 8)
 		)
 		const targetWorkdays = Math.max(
 			1,
-			Number(wiObj.target_workdays || raw.target_workdays || 7)
+			Number(wiObj.target_workdays || raw.target_workdays || requiredOver7Days)
 		)
+		const over7Achieved =
+			wiObj.over_7_days_achieved !== undefined
+				? toBool(wiObj.over_7_days_achieved, false)
+				: raw.over_7_days_achieved !== undefined
+					? toBool(raw.over_7_days_achieved, false)
+					: workdaysDone >= requiredOver7Days
 		const workerStage =
 			wiObj.worker_stage ||
 			raw.worker_stage ||
 			(wiStatus === 'closed'
-				? workdaysDone >= targetWorkdays
+				? over7Achieved
 					? 'completed_7_days'
 					: 'stopped'
 				: attemptCount > 0
@@ -367,6 +386,19 @@ window.cskhP2Api = (function () {
 			national_phone: natPhone,
 			email: email,
 			source: source,
+			original_source:
+				wiObj.original_source || raw.original_source || source || '',
+			cycle_source:
+				wiObj.cycle_source ||
+				raw.cycle_source ||
+				wiObj.acquisition_channel ||
+				raw.acquisition_channel ||
+				wiObj.source_type ||
+				raw.source_type ||
+				'company_assigned',
+			referrer: wiObj.referrer || raw.referrer || '',
+			original_referrer: wiObj.original_referrer || raw.original_referrer || '',
+			cycle_number: Number(wiObj.cycle_number || raw.cycle_number || 1),
 			is_placeholder_name: toBool(
 				leadObj ? leadObj.is_placeholder_name : raw.is_placeholder_name,
 				false
@@ -381,15 +413,74 @@ window.cskhP2Api = (function () {
 			acquisition_channel: wiObj.acquisition_channel || raw.acquisition_channel || '',
 			target_factory: wiObj.target_factory || raw.target_factory || '',
 			target_industrial_zone: wiObj.target_industrial_zone || raw.target_industrial_zone || '',
+			target_position: wiObj.target_position || raw.target_position || '',
 			campaign_criteria: wiObj.campaign_criteria || raw.campaign_criteria || '',
 			worker_stage: workerStage,
+			worker_stage_label:
+				wiObj.worker_stage_label ||
+				raw.worker_stage_label ||
+				(cskh.workerStageLabel ? cskh.workerStageLabel(workerStage) : workerStage),
 			interview_date: wiObj.interview_date || raw.interview_date || null,
-			onboard_date: wiObj.onboard_date || raw.onboard_date || null,
+			interview_time: wiObj.interview_time || raw.interview_time || '',
+			interview_location: wiObj.interview_location || raw.interview_location || '',
+			interview_status: wiObj.interview_status || raw.interview_status || '',
+			actual_interview_date: wiObj.actual_interview_date || raw.actual_interview_date || null,
+			expected_join_date: wiObj.expected_join_date || raw.expected_join_date || null,
+			joining_status: wiObj.joining_status || raw.joining_status || '',
+			actual_start_date:
+				wiObj.actual_start_date ||
+				raw.actual_start_date ||
+				wiObj.onboard_date ||
+				raw.onboard_date ||
+				null,
+			onboard_date:
+				wiObj.actual_start_date ||
+				raw.actual_start_date ||
+				wiObj.onboard_date ||
+				raw.onboard_date ||
+				null,
+			owner_at_placement: wiObj.owner_at_placement || raw.owner_at_placement || '',
+			expected_milestone_check_date:
+				wiObj.expected_milestone_check_date || raw.expected_milestone_check_date || null,
+			calendar_days_since_start:
+				wiObj.calendar_days_since_start !== undefined
+					? wiObj.calendar_days_since_start
+					: raw.calendar_days_since_start !== undefined
+						? raw.calendar_days_since_start
+						: null,
+			confirmed_workdays: workdaysDone,
 			workdays_completed: workdaysDone,
+			required_over_7_workdays: requiredOver7Days,
 			target_workdays: targetWorkdays,
-			last_workday_logged_on: wiObj.last_workday_logged_on || raw.last_workday_logged_on || null,
+			workday_check_date:
+				wiObj.workday_check_date ||
+				raw.workday_check_date ||
+				wiObj.last_workday_logged_on ||
+				raw.last_workday_logged_on ||
+				null,
+			last_workday_logged_on:
+				wiObj.last_workday_logged_on || raw.last_workday_logged_on || null,
+			confirmation_source: wiObj.confirmation_source || raw.confirmation_source || '',
+			confirmation_source_label:
+				wiObj.confirmation_source_label || raw.confirmation_source_label || '',
+			evidence_note: wiObj.evidence_note || raw.evidence_note || '',
+			over_7_days_achieved: over7Achieved,
+			over_7_days_status: wiObj.over_7_days_status || raw.over_7_days_status || '',
+			tracking_group: wiObj.tracking_group || raw.tracking_group || null,
+			milestone_hint: wiObj.milestone_hint || raw.milestone_hint || '',
 			completed_7d_at: wiObj.completed_7d_at || raw.completed_7d_at || null,
+			leave_date: wiObj.leave_date || raw.leave_date || null,
+			leave_reason:
+				wiObj.leave_reason ||
+				raw.leave_reason ||
+				wiObj.dropout_reason ||
+				raw.dropout_reason ||
+				'',
+			recare_eligible_date: wiObj.recare_eligible_date || raw.recare_eligible_date || null,
 			dropout_reason: wiObj.dropout_reason || raw.dropout_reason || '',
+			next_action_text: wiObj.next_action_text || raw.next_action_text || '',
+			workday_confirmations:
+				wiObj.workday_confirmations || raw.workday_confirmations || [],
 			campaign: wiObj.campaign || '',
 			campaign_title: wiObj.campaign_title || '',
 			campaign_code: wiObj.campaign_code || '',
@@ -651,6 +742,7 @@ window.cskhP2Api = (function () {
 		if (opts.campaign) query.campaign = String(opts.campaign).trim()
 		if (opts.assignee) query.assignee = String(opts.assignee).trim()
 		if (opts.search) query.search = String(opts.search).trim()
+		if (opts.sort) query.sort = String(opts.sort).trim()
 
 		switch (careFilter) {
 			case 'not_contacted':
@@ -830,6 +922,13 @@ window.cskhP2Api = (function () {
 		const leadId = params.lead || ''
 		const page = params.page || 1
 		const pageSize = params.page_size || 20
+		const unavailableSources = []
+		function unavailable(source, fallback) {
+			return function (error) {
+				unavailableSources.push({ source: source, code: (error && error.code) || 'ERROR' })
+				return fallback
+			}
+		}
 
 		const attemptsPromise = cskh.get(ENDPOINTS.listAttempts, {
 			work_item: workItemId,
@@ -845,22 +944,16 @@ window.cskhP2Api = (function () {
 				page: 1,
 				page_size: 50,
 			})
-			.catch(function () {
-				return { items: [] }
-			})
+			.catch(unavailable('callbacks', { items: [] }))
 
 		const unlinkedCallsPromise = cskh
 			.get(ENDPOINTS.listUnlinkedCallLogs, {
 				work_item: workItemId,
 			})
-			.catch(function () {
-				return { items: [] }
-			})
+			.catch(unavailable('calls', { items: [] }))
 
 		const linkedActivitiesPromise = leadId
-			? cskh.get(ENDPOINTS.linkedActivities, { name: leadId }).catch(function () {
-					return { calls: [], notes: [], tasks: [] }
-				})
+			? cskh.get(ENDPOINTS.linkedActivities, { name: leadId }).catch(unavailable('activities', { calls: [], notes: [], tasks: [] }))
 			: Promise.resolve({ calls: [], notes: [], tasks: [] })
 
 		const results = await Promise.all([
@@ -951,6 +1044,8 @@ window.cskhP2Api = (function () {
 			tasks: tasks,
 			notes: notes,
 			milestones: milestones,
+			partial: unavailableSources.length > 0,
+			unavailable_sources: unavailableSources,
 		}
 	}
 
@@ -1087,6 +1182,26 @@ window.cskhP2Api = (function () {
 		return cskh.get(ENDPOINTS.exportAcceptanceCsv, params || {})
 	}
 
+	function lookupPhone(phone) {
+		return cskh.get(ENDPOINTS.lookupPhone, { phone: phone })
+	}
+
+	function getWorkerCareProfile(params) {
+		return cskh.get(ENDPOINTS.workerProfile, params || {})
+	}
+
+	function executeLifecycleAction(payload) {
+		return cskh.post(ENDPOINTS.lifecycleAction, payload)
+	}
+
+	function getMarketingOverview(params) {
+		return cskh.get(ENDPOINTS.marketingOverview, params || {})
+	}
+
+	function listConstituentRecords(params) {
+		return cskh.get(ENDPOINTS.constituentRecords, params || {})
+	}
+
 	return {
 		ENDPOINTS: ENDPOINTS,
 		buildWorkItemsQuery: buildWorkItemsQuery,
@@ -1125,5 +1240,10 @@ window.cskhP2Api = (function () {
 		recordWorkerProgress: recordWorkerProgress,
 		getAcceptanceBoard: getAcceptanceBoard,
 		exportAcceptanceCsv: exportAcceptanceCsv,
+		lookupPhone: lookupPhone,
+		getWorkerCareProfile: getWorkerCareProfile,
+		executeLifecycleAction: executeLifecycleAction,
+		getMarketingOverview: getMarketingOverview,
+		listConstituentRecords: listConstituentRecords,
 	}
 })()

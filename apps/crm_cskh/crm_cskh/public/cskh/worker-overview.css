@@ -58,5 +58,14 @@
 .care-notice-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
 .care-notice.is-error { color: var(--cskh-danger); border-color: rgba(220, 38, 38, 0.35); background: #fef2f2; }
 .care-notice.is-stale { color: #92400e; border-color: #fcd34d; background: #fffbeb; }
+.cskh-drill-btn { background: transparent; border: none; padding: 2px 6px; border-radius: 6px; color: var(--cskh-primary); font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; font-size: inherit; }
+.cskh-drill-btn:hover { background: var(--cskh-surface-hover); }
+.cskh-metric-clickable { cursor: pointer; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.cskh-metric-clickable:hover { border-color: var(--cskh-primary); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
+.cskh-metric-clickable.is-selected { border-color: var(--cskh-primary); background: #eff6ff; }
+.cskh-period-tag { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; margin-left: 4px; vertical-align: middle; }
+.cskh-period-tag.is-stock { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+.cskh-period-tag.is-flow { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.cskh-period-tag.is-expected { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
 @media (max-width: 1150px) { .care-metrics, .care-bottleneck-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .care-columns { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .cskh-head { flex-direction: column; align-items: flex-start; gap: 12px; } .care-metrics, .care-bottleneck-grid { grid-template-columns: 1fr; gap: 10px; } .care-metric { padding: 15px; } .care-metric-value { font-size: 24px; } .care-metric-label { font-size: 13.5px; min-height: 0; } .care-priorities, .care-coverage, .care-bottlenecks { padding: 18px; } .care-bottom { grid-template-columns: 1fr; gap: 24px; } }

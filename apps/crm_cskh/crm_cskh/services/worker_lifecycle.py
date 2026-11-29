@@ -239,7 +239,11 @@ def sync_stage_after_attempt_in_tx(
 	should_close: bool,
 	now_dt: datetime,
 ) -> dict:
-	"""Keep `CSKH Work Item.worker_stage` & `completed_7d_at` consistent when `record_attempt` runs directly."""
+	"""Keep `CSKH Work Item.worker_stage` consistent when `record_attempt` runs directly.
+
+	Legacy 7-day auto-stamping (`completed_7_days`) is permanently locked (`v6` / `NT13` / `NT14`):
+	new milestones ONLY arise from verified `>= 8` actual workdays on `CSKH Workday Confirmation`.
+	"""
 	if not frappe.db.has_column("CSKH Work Item", "worker_stage"):
 		return {}
 
@@ -257,6 +261,8 @@ def sync_stage_after_attempt_in_tx(
 					"interview_date",
 					"onboard_date",
 					"completed_7d_at",
+					"has_gt7d_milestone",
+					"legacy_7d_rule",
 				)
 				if frappe.db.has_column("CSKH Work Item", c)
 			],
@@ -266,37 +272,15 @@ def sync_stage_after_attempt_in_tx(
 	)
 
 	cur_stage = cur.get("worker_stage") or "new_contact"
-	cur_days = cint(cur.get("workdays_completed") or 0)
-	target_days = max(cint(cur.get("target_workdays") or DEFAULT_TARGET_WORKDAYS), 1)
-	today = getdate(now_dt)
+	has_gt7d = bool(cint(cur.get("has_gt7d_milestone") or 0))
+	is_legacy_7d = bool(cint(cur.get("legacy_7d_rule") or 0))
 	updates: dict = {}
 
-	if code == "completed_7_days":
-		updates["worker_stage"] = "completed_7_days"
-		updates["workdays_completed"] = max(cur_days, target_days)
-		updates["last_workday_logged_on"] = today
-		updates["completed_7d_at"] = cur.get("completed_7d_at") or now_dt
-	elif should_close:
-		if cur_days >= target_days:
+	if should_close:
+		if has_gt7d or is_legacy_7d:
 			updates["worker_stage"] = "completed_7_days"
-			updates["completed_7d_at"] = cur.get("completed_7d_at") or now_dt
-		else:
+		elif cur_stage not in ("dropped_early", "resigned_before_milestone", "cycle_closed"):
 			updates["worker_stage"] = "stopped"
-	elif code == "interview_scheduled":
-		updates["worker_stage"] = "interview_scheduled"
-		if not cur.get("interview_date"):
-			updates["interview_date"] = today + timedelta(days=1)
-	elif code == "onboarded_working":
-		updates["worker_stage"] = "working_care"
-		if not cur.get("onboard_date"):
-			updates["onboard_date"] = today
-		if cur_days < 1:
-			updates["workdays_completed"] = 1
-			updates["last_workday_logged_on"] = today
-	elif code == "workday_checkin":
-		updates["worker_stage"] = "working_care"
-	elif code == "dropped_before_7_days":
-		updates["worker_stage"] = "dropped_early"
 	elif code in ("interview_no_show", "interview_failed_switch"):
 		updates["worker_stage"] = "consulting"
 	elif cur_stage == "new_contact":
@@ -325,7 +309,11 @@ def record_worker_progress(
 	idempotency_key: str | None = None,
 	actor: str | None = None,
 ) -> dict:
-	"""Single-action KCN progress & workday check-in service backed by immutable `CSKH Contact Attempt`."""
+	"""Locked legacy KCN progress endpoint (`v6` / `2019a3a` remediation).
+
+	- `increment_workday=True` and all 7-day milestone write paths are permanently rejected (`NT13`, `NT14`).
+	- Lifecycle events no longer fabricate synthetic `CSKH Contact Attempt` rows (`NT09`).
+	"""
 	wi_id = parse_optional_str(work_item, "Mã hồ sơ chăm sóc không hợp lệ.")
 	if not wi_id:
 		raise InvalidRequest("Mã hồ sơ chăm sóc (work_item) là bắt buộc.")
@@ -341,18 +329,23 @@ def record_worker_progress(
 		raise InvalidRequest("Loại cập nhật tiến độ người lao động không hợp lệ.")
 
 	actor, wi = _assert_owner_or_admin_mutation(wi_id, actor=actor)
-	idem = (
-		parse_optional_str(idempotency_key, "Khóa idempotency không hợp lệ.")
-		or f"wprog-{frappe.generate_hash(length=12)}"
-	)
-	ch_val = (parse_optional_str(channel, "Kênh liên hệ không hợp lệ.") or "zalo").strip().lower()
+	if parse_bool(increment_workday, default=False, field="increment_workday"):
+		raise InvalidRequest(
+			"Cơ chế cộng công tự động (increment_workday) đã ngừng sử dụng theo quy chế mới: "
+			"mốc Trên 7 ngày chỉ ghi nhận từ >= 8 ngày đi làm thực tế có căn cứ xác nhận."
+		)
+	if act_key in ("onboard", "checkin_workday"):
+		raise InvalidRequest(
+			"Đường ghi tiến độ 7 ngày cũ (onboard / checkin_workday) đã khóa; "
+			"vui lòng sử dụng API xác nhận nhận việc thực tế (confirm_actual_placement) "
+			"và xác nhận ngày đi làm thực tế >= 8 ngày có căn cứ (record_workday_confirmation)."
+		)
+
 	clean_note = sanitize_note_text(parse_optional_str(note, "Ghi chú không hợp lệ."), max_length=2000)
 	fac_val = parse_optional_str(target_factory, "Nhà máy không hợp lệ.")
 	iz_val = parse_optional_str(target_industrial_zone, "Khu công nghiệp không hợp lệ.")
-
 	now_dt = now_datetime()
 	today = getdate(now_dt)
-	target_days = max(cint(wi.get("target_workdays") or DEFAULT_TARGET_WORKDAYS), 1)
 	cur_days = cint(wi.get("workdays_completed") or 0)
 
 	extra_wi_updates: dict = {}
@@ -362,109 +355,37 @@ def record_worker_progress(
 		extra_wi_updates["target_industrial_zone"] = str(iz_val).strip()[:140]
 
 	should_close = False
-	completion_reason = None
-
 	if act_key == "schedule_interview":
 		iv_date = _parse_iso_date(interview_date, "Ngày phỏng vấn") or (today + timedelta(days=1))
-		outcome_code = "interview_scheduled"
 		extra_wi_updates["worker_stage"] = "interview_scheduled"
 		extra_wi_updates["interview_date"] = iv_date
-		eff_note = clean_note or f"Chốt lịch phỏng vấn KCN ngày {iv_date.strftime('%d/%m/%Y')}"
-	elif act_key == "interview_no_show":
-		outcome_code = "interview_no_show"
+	elif act_key in ("interview_no_show", "switch_factory"):
 		extra_wi_updates["worker_stage"] = "consulting"
-		eff_note = clean_note or "Người lao động chưa ra điểm phỏng vấn theo hẹn — cần gọi lại."
-	elif act_key == "switch_factory":
-		outcome_code = "interview_failed_switch"
-		extra_wi_updates["worker_stage"] = "consulting"
-		eff_note = clean_note or "Chuyển tư vấn sang đơn nhà máy KCN khác phù hợp hơn."
-	elif act_key == "onboard":
-		ob_date = _parse_iso_date(onboard_date, "Ngày vào xưởng") or today
-		init_days = (
-			parse_int(workdays_completed, minimum=1, field="workdays_completed")
-			if workdays_completed is not None and str(workdays_completed).strip() != ""
-			else max(cur_days, 1)
-		)
-		extra_wi_updates["onboard_date"] = ob_date
-		extra_wi_updates["last_workday_logged_on"] = today
-		if init_days >= target_days:
-			outcome_code = "completed_7_days"
-			extra_wi_updates["workdays_completed"] = target_days
-			extra_wi_updates["worker_stage"] = "completed_7_days"
-			extra_wi_updates["completed_7d_at"] = now_dt
-			should_close = True
-			completion_reason = f"Đạt đủ {target_days} ngày công đi làm — Chốt nghiệm thu"
-			eff_note = clean_note or completion_reason
-		else:
-			outcome_code = "onboarded_working"
-			extra_wi_updates["workdays_completed"] = init_days
-			extra_wi_updates["worker_stage"] = "working_care"
-			eff_note = (
-				clean_note
-				or f"Đã nhận việc vào xưởng ngày {ob_date.strftime('%d/%m/%Y')} ({init_days}/{target_days} ngày công)."
-			)
-	elif act_key == "checkin_workday":
-		inc_flag = parse_bool(increment_workday, default=True, field="increment_workday")
-		if workdays_completed is not None and str(workdays_completed).strip() != "":
-			next_days = parse_int(workdays_completed, minimum=1, field="workdays_completed")
-		elif inc_flag:
-			last_logged = wi.get("last_workday_logged_on")
-			if last_logged and getdate(last_logged) == today and cur_days > 0:
-				raise Conflict(
-					f"Hôm nay bạn đã điểm công ({cur_days}/{target_days} công) cho người lao động này rồi.",
-					code="CONFLICT",
-				)
-			next_days = cur_days + 1
-		else:
-			next_days = max(cur_days, 1)
-
-		next_days = min(next_days, target_days)
-		if not wi.get("onboard_date"):
-			extra_wi_updates["onboard_date"] = today
-		extra_wi_updates["workdays_completed"] = next_days
-		extra_wi_updates["last_workday_logged_on"] = today
-
-		if next_days >= target_days:
-			outcome_code = "completed_7_days"
-			extra_wi_updates["worker_stage"] = "completed_7_days"
-			extra_wi_updates["completed_7d_at"] = now_dt
-			should_close = True
-			completion_reason = (
-				f"Đạt đủ {target_days}/{target_days} ngày công đi làm — Chốt nghiệm thu cuối ngày"
-			)
-			eff_note = clean_note or completion_reason
-		else:
-			outcome_code = "workday_checkin"
-			extra_wi_updates["worker_stage"] = "working_care"
-			eff_note = clean_note or f"Nghiệm thu cuối ngày: Đạt {next_days}/{target_days} ngày công đi làm."
 	else:
-		# `dropout`
 		close_flag = parse_bool(close_after_dropout, default=False, field="close_after_dropout")
 		reason_clean = sanitize_note_text(
 			parse_optional_str(dropout_reason, "Lý do nghỉ không hợp lệ.") or clean_note,
 			max_length=1000,
 		)
 		if not reason_clean:
-			raise InvalidRequest("Vui lòng nhập lý do người lao động nghỉ sớm trước 7 ngày công.")
-		outcome_code = "dropped_before_7_days"
+			raise InvalidRequest("Vui lòng nhập lý do người lao động nghỉ việc.")
 		extra_wi_updates["dropout_reason"] = reason_clean
 		extra_wi_updates["worker_stage"] = "stopped" if close_flag else "dropped_early"
 		should_close = close_flag
-		completion_reason = f"Nghỉ trước {target_days} ngày công: {reason_clean}" if close_flag else None
-		eff_note = reason_clean
-
-	att_res = contact_attempt.record_attempt(
-		work_item=wi.name,
-		channel=ch_val,
-		outcome_code=outcome_code,
-		note=eff_note,
-		followup_due_at=None if should_close else followup_due_at,
-		complete_open_followup=True,
-		close_work_item=should_close,
-		completion_reason=completion_reason,
-		idempotency_key=idem,
-		actor=actor,
-	)
+		if should_close:
+			prev_lc = getattr(frappe.flags, "cskh_allow_lifecycle_close", False)
+			frappe.flags.cskh_allow_lifecycle_close = True
+			try:
+				contact_attempt.close_work_item(
+					work_item=wi.name,
+					completion_reason=f"Nghỉ sớm: {reason_clean}",
+					close_category="normal",
+					idempotency_key=parse_optional_str(idempotency_key, "Khóa idempotency không hợp lệ.")
+					or f"wdrop-{frappe.generate_hash(length=12)}",
+					actor=actor,
+				)
+			finally:
+				frappe.flags.cskh_allow_lifecycle_close = prev_lc
 
 	valid_wi_updates = {
 		col: val for col, val in extra_wi_updates.items() if frappe.db.has_column("CSKH Work Item", col)
@@ -475,17 +396,19 @@ def record_worker_progress(
 		runtime_cache.bump_cache_domain(runtime_cache.DOMAIN_WORK_ITEM)
 
 	return {
-		**att_res,
+		"status": "updated",
+		"work_item": wi.name,
+		"work_item_status": "closed" if should_close else (wi.get("status") or "in_progress"),
+		"attempt_count": cint(wi.get("attempt_count") or 0),
+		"connected_attempt_count": cint(wi.get("connected_attempt_count") or 0),
 		"worker_stage": extra_wi_updates.get("worker_stage") or wi.get("worker_stage") or "consulting",
-		"workdays_completed": cint(extra_wi_updates.get("workdays_completed", cur_days)),
-		"target_workdays": target_days,
+		"workdays_completed": cur_days,
+		"target_workdays": 8,
 		"interview_date": str(extra_wi_updates["interview_date"])
 		if extra_wi_updates.get("interview_date")
 		else (str(wi.get("interview_date")) if wi.get("interview_date") else None),
-		"onboard_date": str(extra_wi_updates["onboard_date"])
-		if extra_wi_updates.get("onboard_date")
-		else (str(wi.get("onboard_date")) if wi.get("onboard_date") else None),
-		"completed_7_days": bool(should_close and outcome_code == "completed_7_days"),
+		"onboard_date": str(wi.get("onboard_date")) if wi.get("onboard_date") else None,
+		"completed_7_days": False,
 	}
 
 

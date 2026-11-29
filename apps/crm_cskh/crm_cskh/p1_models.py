@@ -54,7 +54,11 @@ def ensure_indexes(doctype):
 	which is what makes `bench migrate` safe to run twice.
 	"""
 	unique = {
-		"CSKH Work Item": ("campaign", "lead"),
+		"CSKH Work Item": (
+			("campaign", "lead", "cycle_number")
+			if frappe.db.has_column("CSKH Work Item", "cycle_number")
+			else ("campaign", "lead")
+		),
 		"CSKH Assignment Rule": ("campaign", "user", "version"),
 		"CSKH Import Batch Lead": ("import_batch", "lead"),
 	}
@@ -162,6 +166,12 @@ class WorkItem(Document):
 	def validate(self):
 		if not getattr(self, "revision", None) or int(self.revision or 0) < 1:
 			self.revision = 1
+		if hasattr(self, "cycle_number") and (
+			not getattr(self, "cycle_number", None) or int(self.cycle_number or 0) < 1
+		):
+			self.cycle_number = 1
+		if hasattr(self, "active_lead_lock"):
+			self.active_lead_lock = self.lead if self.status in ACTIVE_WORK_ITEM_STATES else None
 		if self.status in OWNED_ACTIVE_WORK_ITEM_STATES and not self.assigned_to:
 			frappe.throw(_("An assigned work item requires an assignee."))
 		if self.status in ("queued", "revoked", "closed") and self.assigned_to:

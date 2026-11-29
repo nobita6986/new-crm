@@ -68,7 +68,6 @@ def backfill_worker_stages() -> None:
 		"""
 		update `tabCSKH Work Item`
 		set `worker_stage` = case
-			when `status` = 'closed' and coalesce(`workdays_completed`, 0) >= 7 then 'completed_7_days'
 			when `status` = 'closed' then 'stopped'
 			when `status` in ('assigned', 'in_progress', 'on_hold') and coalesce(`workdays_completed`, 0) > 0 then 'working_care'
 			when `status` in ('assigned', 'in_progress', 'on_hold') and `interview_date` is not null then 'interview_scheduled'

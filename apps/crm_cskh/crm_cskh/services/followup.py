@@ -176,9 +176,23 @@ def get_open_followup_task(work_item: str, *, known_task_id: str | None = None) 
 	return row
 
 
-def count_open_followup_tasks(work_item: str) -> int:
+def count_open_followup_tasks(work_item: str, *, callback_only: bool = True) -> int:
 	if not work_item or not runtime_cache.has_column("CRM Task", "cskh_work_item"):
 		return 0
+	if callback_only and runtime_cache.has_column("CRM Task", "cskh_task_type"):
+		return int(
+			frappe.db.sql(
+				"""
+				select count(*) from `tabCRM Task`
+				where cskh_work_item = %s
+				  and cskh_is_followup = 1
+				  and status in ('Backlog', 'Todo', 'In Progress')
+				  and coalesce(nullif(cskh_task_type, ''), 'callback') = 'callback'
+				""",
+				(work_item,),
+			)[0][0]
+			or 0
+		)
 	return int(
 		frappe.db.sql(
 			"""
@@ -532,6 +546,77 @@ def cancel_open_followup_in_tx(
 		frappe.flags.cskh_in_followup_service = prev_flag
 
 
+def reassign_all_open_followups_in_tx(
+	work_item: str,
+	lead: str,
+	from_user: str | None,
+	to_user: str,
+	actor: str,
+	reason: str,
+	now=None,
+) -> list[str]:
+	"""Transfer ALL open `CRM Task`s of `work_item` from `from_user` to `to_user` (`NT08`, `§3.5`)."""
+	if not work_item or not frappe.db.has_column("CRM Task", "cskh_work_item"):
+		return []
+	open_tasks = frappe.db.sql(
+		"""
+		select name, title, due_date, cskh_task_history_json
+		from `tabCRM Task`
+		where cskh_work_item = %s
+		  and status in ('Backlog', 'Todo', 'In Progress')
+		order by creation desc, name desc
+		""",
+		(work_item,),
+		as_dict=True,
+	)
+	if not open_tasks:
+		return []
+	now_dt = get_datetime(now or now_datetime())
+	clean_reason = sanitize_note_text(reason, max_length=1000) or "Chuyển người phụ trách Work Item"
+	reassigned_ids: list[str] = []
+	for open_task in open_tasks:
+		task_id = str(open_task["name"])
+		history = _parse_history(open_task.get("cskh_task_history_json"))
+		history.append(
+			{
+				"action": "reassign",
+				"actor": actor,
+				"at": str(now_dt),
+				"from_user": from_user,
+				"to_user": to_user,
+				"due_date": str(open_task.get("due_date")) if open_task.get("due_date") else None,
+				"reason": clean_reason,
+			}
+		)
+		frappe.db.set_value(
+			"CRM Task",
+			task_id,
+			{
+				"assigned_to": to_user,
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead,
+				"cskh_task_history_json": json.dumps(history, ensure_ascii=False),
+			},
+			update_modified=False,
+		)
+		_cancel_task_todos(task_id, allocated_to=from_user)
+		other_todos = frappe.db.get_all(
+			"ToDo",
+			filters={
+				"reference_type": "CRM Task",
+				"reference_name": task_id,
+				"status": "Open",
+				"allocated_to": ["!=", to_user],
+			},
+			pluck="name",
+		)
+		for td in other_todos:
+			frappe.db.set_value("ToDo", td, "status", "Cancelled", update_modified=False)
+		_ensure_task_todo(task_id, to_user, open_task.get("title") or f"Callback CSKH ({task_id})")
+		reassigned_ids.append(task_id)
+	return reassigned_ids
+
+
 def reassign_open_followup_in_tx(
 	work_item: str,
 	lead: str,
@@ -541,53 +626,17 @@ def reassign_open_followup_in_tx(
 	reason: str,
 	now=None,
 ) -> str | None:
-	"""Transfer open callback `CRM Task` from `from_user` to `to_user`, preserving `due_date` (`T2-07`, `T2-14`)."""
-	open_task = get_open_followup_task(work_item)
-	if not open_task:
-		return None
-	task_id = str(open_task["name"])
-	now_dt = get_datetime(now or now_datetime())
-	clean_reason = sanitize_note_text(reason, max_length=1000) or "Chuyển người phụ trách Work Item"
-
-	history = _parse_history(open_task.get("cskh_task_history_json"))
-	history.append(
-		{
-			"action": "reassign",
-			"actor": actor,
-			"at": str(now_dt),
-			"from_user": from_user,
-			"to_user": to_user,
-			"due_date": str(open_task.get("due_date")) if open_task.get("due_date") else None,
-			"reason": clean_reason,
-		}
+	"""Transfer open `CRM Task`s from `from_user` to `to_user`, preserving `due_date` (`T2-07`, `T2-14`, `NT08`)."""
+	moved = reassign_all_open_followups_in_tx(
+		work_item=work_item,
+		lead=lead,
+		from_user=from_user,
+		to_user=to_user,
+		actor=actor,
+		reason=reason,
+		now=now,
 	)
-	frappe.db.set_value(
-		"CRM Task",
-		task_id,
-		{
-			"assigned_to": to_user,
-			"reference_doctype": "CRM Lead",
-			"reference_docname": lead,
-			"cskh_task_history_json": json.dumps(history, ensure_ascii=False),
-		},
-		update_modified=False,
-	)
-	_cancel_task_todos(task_id, allocated_to=from_user)
-	# Also clean up any stray open ToDo on the task belonging to anyone other than `to_user`.
-	other_todos = frappe.db.get_all(
-		"ToDo",
-		filters={
-			"reference_type": "CRM Task",
-			"reference_name": task_id,
-			"status": "Open",
-			"allocated_to": ["!=", to_user],
-		},
-		pluck="name",
-	)
-	for td in other_todos:
-		frappe.db.set_value("ToDo", td, "status", "Cancelled", update_modified=False)
-	_ensure_task_todo(task_id, to_user, open_task.get("title") or f"Callback CSKH ({task_id})")
-	return task_id
+	return moved[0] if moved else None
 
 
 def _lock_work_item_for_followup(work_item: str) -> dict:
@@ -1006,6 +1055,8 @@ def list_followups(
 
 	if status_val == "open":
 		clauses.append("t.status in ('Backlog', 'Todo', 'In Progress')")
+		if frappe.db.has_column("CRM Lead", "cskh_do_not_contact"):
+			clauses.append("coalesce(l.cskh_do_not_contact, 0) = 0")
 	elif status_val == "done":
 		clauses.append("t.status = 'Done'")
 	elif status_val == "canceled":

@@ -117,6 +117,91 @@
    "label": "Attempts",
    "default": "0",
    "description": "Số lần worker đã thử chạy batch này (P1 §6.4: crash/retry giữa batch)."
+  },
+  {
+   "fieldname": "file_display_name",
+   "fieldtype": "Data",
+   "label": "File Display Name"
+  },
+  {
+   "fieldname": "sheet_name",
+   "fieldtype": "Data",
+   "label": "Sheet Name"
+  },
+  {
+   "fieldname": "header_row",
+   "fieldtype": "Int",
+   "label": "Header Row",
+   "default": "1"
+  },
+  {
+   "fieldname": "csv_delimiter",
+   "fieldtype": "Data",
+   "label": "CSV Delimiter"
+  },
+  {
+   "fieldname": "csv_encoding",
+   "fieldtype": "Data",
+   "label": "CSV Encoding"
+  },
+  {
+   "fieldname": "source_group",
+   "fieldtype": "Data",
+   "label": "Source Group"
+  },
+  {
+   "fieldname": "campaign",
+   "fieldtype": "Link",
+   "label": "Campaign",
+   "options": "CSKH Campaign"
+  },
+  {
+   "fieldname": "referrer",
+   "fieldtype": "Link",
+   "label": "Referrer",
+   "options": "CSKH Referrer"
+  },
+  {
+   "fieldname": "assignment_mode",
+   "fieldtype": "Select",
+   "label": "Assignment Mode",
+   "options": "unassigned_pool\nself_sourced\nexplicit_user\nround_robin",
+   "default": "unassigned_pool"
+  },
+  {
+   "fieldname": "assignment_targets_json",
+   "fieldtype": "Long Text",
+   "label": "Assignment Targets JSON"
+  },
+  {
+   "fieldname": "open_recare_for_resigned",
+   "fieldtype": "Check",
+   "label": "Open Recare For Resigned",
+   "default": "0"
+  },
+  {
+   "fieldname": "accept_missing_zero_suggestion",
+   "fieldtype": "Check",
+   "label": "Accept Missing Zero Suggestion",
+   "default": "0"
+  },
+  {
+   "fieldname": "matched_existing_rows",
+   "fieldtype": "Int",
+   "label": "Matched Existing Rows",
+   "default": "0"
+  },
+  {
+   "fieldname": "pending_conflict_rows",
+   "fieldtype": "Int",
+   "label": "Pending Conflict Rows",
+   "default": "0"
+  },
+  {
+   "fieldname": "in_file_duplicate_rows",
+   "fieldtype": "Int",
+   "label": "In-File Duplicate Rows",
+   "default": "0"
   }
  ],
  "field_order": [
@@ -137,7 +222,22 @@
   "reused_rows",
   "skipped_rows",
   "progress",
-  "attempts"
+  "attempts",
+  "file_display_name",
+  "sheet_name",
+  "header_row",
+  "csv_delimiter",
+  "csv_encoding",
+  "source_group",
+  "campaign",
+  "referrer",
+  "assignment_mode",
+  "assignment_targets_json",
+  "open_recare_for_resigned",
+  "accept_missing_zero_suggestion",
+  "matched_existing_rows",
+  "pending_conflict_rows",
+  "in_file_duplicate_rows"
  ],
  "permissions": [
   {
@@ -153,6 +253,28 @@
   },
   {
    "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales User",
    "read": 1,
    "create": 0,
    "write": 0,

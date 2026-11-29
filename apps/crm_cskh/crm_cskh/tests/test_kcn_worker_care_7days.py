@@ -130,7 +130,7 @@ _ensure_frappe_stub_if_missing()
 import frappe
 
 from crm_cskh.services import runtime_cache, worker_intake, worker_lifecycle
-from crm_cskh.services.errors import Conflict, Forbidden, OwnershipChanged
+from crm_cskh.services.errors import Conflict, Forbidden, InvalidRequest, OwnershipChanged
 from crm_cskh.services.phone_identity import InvalidPhone, normalize_vn_phone
 from crm_cskh.www import cskh_context
 
@@ -845,7 +845,8 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 		self.assertEqual(upd["display_name"], "Lê Văn Chính Thức")
 		self.assertEqual(upd["target_factory"], "Foxconn")
 
-	def test_full_7_workday_lifecycle_only_closes_on_day_7_and_feeds_acceptance_board(self):
+	def test_legacy_7d_write_paths_locked_while_historical_legacy_board_preserved(self):
+		"""Requirement 5 (`2019a3a` remediation): lock `increment_workday` / `onboard` / `checkin_workday`, preserve legacy 7d history."""
 		intake = worker_intake.add_self_sourced_worker(
 			phone="0977888999",
 			full_name="Phạm Thị Chăm Chỉ",
@@ -856,7 +857,7 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 		)
 		wi_id = intake["work_item"]
 
-		# 1. Schedule interview -> active (`interview_scheduled`)
+		# 1. Schedule interview updates stage without fabricating a synthetic CSKH Contact Attempt (`NT09`)
 		iv_res = worker_lifecycle.record_worker_progress(
 			work_item=wi_id,
 			action_type="schedule_interview",
@@ -864,59 +865,39 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 			actor="mkt.a@kcn.vn",
 		)
 		self.assertEqual(iv_res["worker_stage"], "interview_scheduled")
-		self.assertEqual(iv_res["work_item_status"], "in_progress")
+		self.assertEqual(iv_res["attempt_count"], 0)
 		self.assertFalse(iv_res["completed_7_days"])
 
-		# 2. Onboard Day 1 -> active (`working_care`, 1/7 workdays)
-		self.env.now = datetime(2026, 11, 29, 18, 0, 0)
-		ob_res = worker_lifecycle.record_worker_progress(
-			work_item=wi_id,
-			action_type="onboard",
-			onboard_date="2026-11-29",
-			workdays_completed=1,
-			actor="mkt.a@kcn.vn",
-		)
-		self.assertEqual(ob_res["worker_stage"], "working_care")
-		self.assertEqual(ob_res["workdays_completed"], 1)
-		self.assertEqual(ob_res["work_item_status"], "in_progress")
+		# 2. Legacy 7-day write paths (`onboard`, `checkin_workday`, `increment_workday=True`) are strictly locked
+		for locked_kwargs in (
+			{"action_type": "onboard", "onboard_date": "2026-11-29", "workdays_completed": 1},
+			{"action_type": "checkin_workday", "increment_workday": True},
+			{"action_type": "checkin_workday", "workdays_completed": 7, "increment_workday": False},
+		):
+			with self.assertRaises(InvalidRequest):
+				worker_lifecycle.record_worker_progress(
+					work_item=wi_id,
+					actor="mkt.a@kcn.vn",
+					**locked_kwargs,
+				)
 
-		# Double check-in on the SAME day is blocked
-		with self.assertRaises(Conflict):
-			worker_lifecycle.record_worker_progress(
-				work_item=wi_id,
-				action_type="checkin_workday",
-				increment_workday=True,
-				actor="mkt.a@kcn.vn",
-			)
-
-		# 3. Days 2..6 -> still active (`working_care`)
-		for day_offset, expected_days in enumerate(range(2, 7), start=1):
-			self.env.now = datetime(2026, 11, 29, 18, 0, 0) + timedelta(days=day_offset)
-			step_res = worker_lifecycle.record_worker_progress(
-				work_item=wi_id,
-				action_type="checkin_workday",
-				increment_workday=True,
-				actor="mkt.a@kcn.vn",
-			)
-			self.assertEqual(step_res["workdays_completed"], expected_days)
-			self.assertEqual(step_res["worker_stage"], "working_care")
-			self.assertEqual(step_res["work_item_status"], "in_progress")
-			self.assertFalse(step_res["completed_7_days"])
-
-		# 4. Day 7 -> automatically closes as `completed_7_days`!
+		# 3. Historical legacy 7-day rows (`legacy_7d_rule = 1`) remain readable in legacy board with 0-PII BOD isolation
 		self.env.now = datetime(2026, 12, 5, 18, 30, 0)
-		day7_res = worker_lifecycle.record_worker_progress(
-			work_item=wi_id,
-			action_type="checkin_workday",
-			increment_workday=True,
-			actor="mkt.a@kcn.vn",
+		wi_row = self.env.tables["CSKH Work Item"][wi_id]
+		wi_row.update(
+			{
+				"status": "closed",
+				"owner_at_close": "mkt.a@kcn.vn",
+				"closed_by": "mkt.a@kcn.vn",
+				"closed_at": self.env.now,
+				"assigned_to": None,
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"completed_7d_at": self.env.now,
+				"legacy_7d_rule": 1,
+			}
 		)
-		self.assertTrue(day7_res["completed_7_days"])
-		self.assertEqual(day7_res["workdays_completed"], 7)
-		self.assertEqual(day7_res["worker_stage"], "completed_7_days")
-		self.assertEqual(day7_res["work_item_status"], "closed")
 
-		# 5. Verify End-of-Day Acceptance Board & 0-PII BOD isolation + formula-safe CSV
 		with mock.patch.object(
 			worker_lifecycle.reporting,
 			"_scope",

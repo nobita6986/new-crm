@@ -1,0 +1,212 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-29 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "placement",
+  "active_placement_lock",
+  "work_item",
+  "lead",
+  "source_confirmation",
+  "status",
+  "confirmed_days_at_milestone",
+  "achieved_date",
+  "confirmed_at",
+  "confirmed_by",
+  "credited_owner",
+  "is_late_post_resignation",
+  "late_approved_by",
+  "late_basis_note",
+  "void_or_adjust_reason",
+  "voided_by",
+  "voided_at",
+  "audit_history_json",
+  "idempotency_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "placement",
+   "fieldtype": "Link",
+   "label": "Placement",
+   "options": "CSKH Placement",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "active_placement_lock",
+   "fieldtype": "Data",
+   "label": "Active Placement Lock",
+   "unique": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "work_item",
+   "fieldtype": "Link",
+   "label": "Work Item",
+   "options": "CSKH Work Item",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "lead",
+   "fieldtype": "Link",
+   "label": "Lead",
+   "options": "CRM Lead",
+   "reqd": 1
+  },
+  {
+   "fieldname": "source_confirmation",
+   "fieldtype": "Link",
+   "label": "Source Confirmation",
+   "options": "CSKH Workday Confirmation",
+   "reqd": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "effective\nvoided",
+   "default": "effective",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "confirmed_days_at_milestone",
+   "fieldtype": "Int",
+   "label": "Confirmed Days At Milestone (>=8)",
+   "reqd": 1
+  },
+  {
+   "fieldname": "achieved_date",
+   "fieldtype": "Date",
+   "label": "Actual Achieved Date (if known)"
+  },
+  {
+   "fieldname": "confirmed_at",
+   "fieldtype": "Datetime",
+   "label": "Confirmed At",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "confirmed_by",
+   "fieldtype": "Link",
+   "label": "Confirmed By",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "credited_owner",
+   "fieldtype": "Link",
+   "label": "Credited Owner At Confirmation",
+   "options": "User",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "is_late_post_resignation",
+   "fieldtype": "Check",
+   "label": "Late Confirmation After Resignation",
+   "default": "0"
+  },
+  {
+   "fieldname": "late_approved_by",
+   "fieldtype": "Link",
+   "label": "Late Approved By Manager",
+   "options": "User"
+  },
+  {
+   "fieldname": "late_basis_note",
+   "fieldtype": "Small Text",
+   "label": "Late Post-Resignation Basis"
+  },
+  {
+   "fieldname": "void_or_adjust_reason",
+   "fieldtype": "Small Text",
+   "label": "Void Or Adjust Reason"
+  },
+  {
+   "fieldname": "voided_by",
+   "fieldtype": "Link",
+   "label": "Voided By",
+   "options": "User"
+  },
+  {
+   "fieldname": "voided_at",
+   "fieldtype": "Datetime",
+   "label": "Voided At"
+  },
+  {
+   "fieldname": "audit_history_json",
+   "fieldtype": "Long Text",
+   "label": "Audit History JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "idempotency_key",
+   "fieldtype": "Data",
+   "label": "Idempotency Key",
+   "reqd": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "CRM CSKH",
+ "name": "CSKH Milestone Event",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

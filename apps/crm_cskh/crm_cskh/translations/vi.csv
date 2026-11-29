@@ -1548,3 +1548,115 @@ No workers currently in days 1-6.,Hiện chưa có công nhân nào đang trong 
 "Tracks self-sourced intake, active protection, KCN interviews, days 1-6 care, and accepted 7-workday completions.","Theo dõi nguồn tự khai thác, số lượng đang bảo hộ, lịch phỏng vấn KCN, công nhân đi làm 1-6 công và số đạt đủ 7 ngày công."
 Workers in days 1-6 — daily workday check-in,Công nhân đang đi làm (1-6 công) — Điểm công cuối ngày
 Log out,Đăng xuất
+7 days confirmed — NOT achieved '> 7 days' yet (requires >= 8 days),Đã xác nhận 7 ngày thực tế — Chưa đạt mốc Trên 7 ngày (cần ≥ 8 ngày thực tế)
+Achieved > 7 days (>= 8 days),Đã đạt trên 7 ngày (≥ 8 ngày)
+Achieved over 7 days (>= 8 days),Đã đạt trên 7 ngày (≥ 8 ngày)
+Active cycles assigned,Đợt đang phụ trách
+Actual dates (Confirmed),Ngày thực tế (Đã diễn ra)
+Actual interview date,Ngày phỏng vấn thực tế
+Actual interviews,Phỏng vấn thực tế
+Actual leave date,Ngày nghỉ việc thực tế
+Actual placements,Nhận việc thực tế
+Actual start date,Ngày bắt đầu đi làm thực tế
+Attendance sheet,Bảng chấm công / Đối soát công
+CSKH Staff,Nhân viên CSKH
+Calendar days since start (reference only),Số ngày theo lịch từ ngày bắt đầu (chỉ tham khảo)
+Care cycle,Đợt chăm sóc
+Care cycle history,Lịch sử các đợt chăm sóc
+Close constituent list,Đóng danh sách cấu thành
+Collaborator (CTV),Cộng tác viên (CTV)
+Collaborator / Referrer (CTV),Cộng tác viên / Người giới thiệu (CTV)
+Confirm workdays completed,Xác nhận số ngày đã đi làm
+Confirmation evidence / Note,Căn cứ xác nhận / Ghi chú
+Confirmation source / Confirmer,Nguồn / Người xác nhận
+Confirmed actual workdays,Số ngày đi làm thực tế đã xác nhận
+Confirmed workdays & '> 7 days' milestone,Số ngày đi làm đã xác nhận & Mốc Trên 7 ngày
+Constituent worker records,Danh sách hồ sơ cấu thành
+Contact attempt history,Lịch sử liên hệ
+Current care cycle,Đợt chăm sóc hiện tại
+Current cycle source,Nguồn đợt hiện tại
+Current stock (as of now),Số tồn hiện tại (Tại thời điểm xem)
+Currently tracking,Đang theo dõi
+Currently working,Đang làm việc
+Cycle #,Đợt #
+Cycle source,Nguồn đợt hiện tại
+Decrease adjustment reason,Lý do điều chỉnh giảm số ngày làm
+Detailed CSKH staff overview & '> 7 days' milestone,Tổng quan chi tiết từng nhân viên CSKH & Mốc Trên 7 ngày
+Distinct workers contacted,Số người đã liên hệ
+Due / overdue tasks,Việc đến hạn / quá hạn
+Due unverified,Đến hạn chưa xác minh
+"Enter phone number (09..., 84..., +84...)","Nhập số điện thoại (09..., 84..., +84...)"
+Expected,Dự kiến
+Expected '> 7 days' check date,Ngày dự kiến kiểm tra mốc > 7 ngày
+Expected dates (Scheduled),Ngày dự kiến (Lịch hẹn)
+Expected interview date,Ngày phỏng vấn dự kiến
+Expected joining date,Ngày hẹn nhận việc dự kiến
+"Filter by time, team, staff, source, campaign, CTV, and receiving company. Click any number to view constituent records.","Lọc theo thời gian, nhóm, nhân viên, nguồn, chiến dịch, CTV và đơn vị tiếp nhận. Bấm vào bất kỳ con số nào để xem danh sách hồ sơ cấu thành."
+Group A — Achieved > 7 days (>= 8 confirmed days),Nhóm A — Đã đạt trên 7 ngày (≥ 8 ngày thực tế)
+Group B — Left before > 7 days (< 8 days),Nhóm B — Nghỉ trước mốc > 7 ngày (< 8 ngày)
+Group C — Tracking (not yet due),Nhóm C — Đang theo dõi (chưa đến hạn kiểm tra)
+Group D — Due but unverified,Nhóm D — Đến hạn chưa xác minh
+Handling deadline,Hạn xử lý
+In period,Trong kỳ
+In-period activity (flow),Phát sinh trong kỳ (Theo bộ lọc thời gian)
+Interview cancelled,Hủy lịch phỏng vấn
+Interview failed,Không đạt phỏng vấn
+Interview location / mode,Địa điểm / Hình thức phỏng vấn
+Interview no-show,Không đến phỏng vấn
+Interview passed,Đạt phỏng vấn
+Interview pending,Chờ phỏng vấn
+Interview skipped (direct join),Bỏ qua phỏng vấn (Tuyển thẳng)
+Interview status,Trạng thái phỏng vấn
+Joined (started working),Đã đến nhận việc
+Joining appointment status,Trạng thái hẹn nhận việc
+Joining cancelled,Hủy hẹn nhận việc
+Joining no-show,Không đến nhận việc
+Joining pending,Chờ nhận việc
+Last 7 days,7 ngày gần nhất
+Leave / resignation reason,Lý do nghỉ việc
+Left after achieving '> 7 days',Đã nghỉ sau khi đạt mốc > 7 ngày (≥ 8 ngày)
+Left before '> 7 days' milestone,Nghỉ trước mốc > 7 ngày (< 8 ngày)
+Lifecycle actions do not artificially increment contact attempt counts.,"Các thao tác đặt lịch, ghi nhận nhận việc và xác nhận ngày đi làm là sự kiện tiến trình riêng — không tự động cộng tăng số lượt đã liên hệ."
+Lookup & open care cycle,Tra cứu & mở đợt chăm sóc
+Lookup worker by phone,Tra cứu hồ sơ theo SĐT
+Next action,Việc tiếp theo
+Next action & deadline,Việc tiếp theo & hạn xử lý
+Not achieved yet (requires >= 8 confirmed workdays),Chưa đạt (cần xác nhận từ 8 ngày đi làm thực tế trở lên)
+Not yet determined,Chưa xác định
+Open full care workspace,Mở toàn màn hình hồ sơ
+Open re-care cycle / Switch company,Mở đợt chăm sóc lại / Đổi đơn vị
+Original referrer (CTV),CTV giới thiệu gốc
+Original worker source,Nguồn gốc ban đầu
+Other verification source,Nguồn xác minh khác
+Over 7 days milestone (requires >= 8 actual workdays),Mốc Trên 7 ngày (yêu cầu ≥ 8 ngày đi làm thực tế)
+Over 7 days rate on verified A / (A + B),Tỷ lệ đạt > 7 ngày trên nhóm đã xác minh A / (A + B)
+Owner at placement,Người phụ trách lúc nhận việc
+Placement cohort retention (A + B + C + D = N),Theo dõi sau nhận việc theo tập nhận việc trong kỳ (A + B + C + D = N)
+Quick view & update drawer,Xem & cập nhật nhanh hồ sơ
+Re-care eligible date,Ngày đủ điều kiện chăm sóc lại
+Receiving company,Đơn vị tiếp nhận
+Receiving company / Factory,Đơn vị tiếp nhận / Nhà máy
+Receiving company HR,Nhân sự đơn vị tiếp nhận
+Record actual interview result,Ghi kết quả phỏng vấn thực tế
+Record actual start date,Ghi ngày bắt đầu đi làm thực tế
+Record resignation / dropout,Ghi nghỉ việc
+Recorded care attempts,Lượt chăm sóc đã ghi nhận
+Reset filters,Đặt lại bộ lọc
+Schedule / update interview,Đặt / cập nhật lịch phỏng vấn
+Schedule callback,Đặt lịch gọi lại
+Schedule joining appointment,Hẹn nhận việc (Dự kiến)
+Scheduled interviews,Lịch phỏng vấn
+Scheduled joining,Hẹn nhận việc
+Site coordinator,Điều phối / Quản lý tại đơn vị
+Source filter mode,Kiểu lọc nguồn
+Stock,Tồn hiện tại
+Team / Group,Nhóm / Tổ
+This month,Tháng này
+Time period,Thời gian
+Today,Hôm nay
+Transfer & assignment history,Lịch sử chuyển giao phụ trách
+Uncontacted,Chưa liên hệ
+Verification coverage (A + B) / N,Tỷ lệ đã xác minh (A + B) / N
+Workday check date,Ngày kiểm tra số ngày làm
+Workday confirmation history,Lịch sử xác nhận số ngày đi làm
+Worker confirmed,Người lao động xác nhận

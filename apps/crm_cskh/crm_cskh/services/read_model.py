@@ -827,14 +827,25 @@ _CARE_STATE_ALIASES = {
 	"on_hold": "on_hold",
 	"callback_pending": "on_hold",
 	"followup_due": "followup_due",
+	"due_today": "due_today",
 	"followup_overdue": "followup_overdue",
+	"overdue": "followup_overdue",
 	"closed": "closed",
 	"do_not_contact": "do_not_contact",
 	"dnc": "do_not_contact",
 	"interview_scheduled": "interview_scheduled",
+	"interview_passed": "interview_passed",
+	"joining_scheduled": "joining_scheduled",
 	"working_care": "working_care",
+	"working_monitoring": "post_join_monitoring",
+	"post_join_monitoring": "post_join_monitoring",
+	"milestone_verification_due": "milestone_verification_due",
+	"milestone_confirmed": "milestone_confirmed",
+	"achieved_over_7_days": "milestone_confirmed",
 	"completed_7_days": "completed_7_days",
 	"dropped_early": "dropped_early",
+	"resigned_before_milestone": "resigned_before_milestone",
+	"unassigned_pool": "unassigned_pool",
 	"consulting": "consulting",
 }
 
@@ -853,6 +864,23 @@ def _derive_row_care_state(row) -> str:
 	return "unattempted"
 
 
+_WORK_QUEUE_ORDERS = {
+	"priority": """case
+		when wi.status = 'on_hold' and wi.next_action_due is not null and wi.next_action_due < %s then 0
+		when wi.status = 'on_hold' and wi.next_action_due is not null and wi.next_action_due < %s then 1
+		when wi.status in ('assigned', 'in_progress') and coalesce(wi.attempt_count, 0) = 0 then 2
+		else 3
+	end asc,
+	case when wi.next_action_due is not null then 0 else 1 end asc,
+	wi.next_action_due asc,
+	coalesce(wi.assigned_at, wi.creation) desc""",
+	"assigned_asc": "coalesce(wi.assigned_at, wi.creation) asc",
+	"assigned_desc": "coalesce(wi.assigned_at, wi.creation) desc",
+	"last_contact_desc": "(wi.last_attempt_at is null) asc, wi.last_attempt_at desc",
+	"next_due_asc": "(wi.next_action_due is null) asc, wi.next_action_due asc",
+}
+
+
 def list_work_items(
 	page=1,
 	page_size=20,
@@ -865,10 +893,16 @@ def list_work_items(
 	closed_by: str | None = None,
 	search: str | None = None,
 	actor: str | None = None,
+	sort: str | None = None,
 ) -> dict:
 	"""Scoped CSKH work queue with SQL care-state & closed-owner filtering (`docs/api-contract-p2.md` §4.2, `F-P2-04`)."""
 	actor = assert_workflow_actor(actor, allow_bod=False)
 	page_num, limit, offset = parse_pagination(page, page_size)
+	sort_mode = parse_optional_str(sort, "Tham số sắp xếp không hợp lệ.") or "priority"
+	sort_mode = {"asc": "assigned_asc", "desc": "assigned_desc"}.get(sort_mode, sort_mode)
+	order_sql = _WORK_QUEUE_ORDERS.get(sort_mode)
+	if order_sql is None:
+		raise InvalidRequest("Kiểu sắp xếp danh sách chăm sóc không hợp lệ.")
 
 	care_raw = parse_optional_str(care_state, "Tham số care_state không hợp lệ.")
 	care_val = "all"
@@ -891,9 +925,11 @@ def list_work_items(
 		status_val = raw_status.lower()
 	elif care_val in ("closed", "completed_7_days") or owner_close_val or closed_by_val:
 		status_val = "closed"
-	elif care_val in ("on_hold", "followup_due", "followup_overdue"):
+	elif care_val in ("on_hold", "followup_due", "due_today", "followup_overdue"):
 		status_val = "on_hold"
-	elif care_val in ("do_not_contact", "dropped_early"):
+	elif care_val == "unassigned_pool":
+		status_val = "unassigned"
+	elif care_val in ("do_not_contact", "dropped_early", "milestone_confirmed", "resigned_before_milestone"):
 		status_val = "all"
 	else:
 		status_val = "active"
@@ -986,6 +1022,10 @@ def list_work_items(
 		clauses.append("wi.campaign = %s")
 		params.append(camp_val)
 
+	# NT10: Global DNC exclusion across all active/calling queues unless explicitly querying DNC or historical closed/all
+	if has_dnc and care_val != "do_not_contact" and status_val not in ("closed", "all"):
+		clauses.append("coalesce(l.cskh_do_not_contact, 0) = 0")
+
 	# Server-side `care_state` SQL predicate applied identically to `COUNT(*)` and `LIMIT/OFFSET` (`F-P2-04`)
 	if care_val == "unattempted":
 		if has_dnc:
@@ -996,6 +1036,8 @@ def list_work_items(
 			)
 		else:
 			clauses.append("wi.status in ('assigned', 'in_progress') and coalesce(wi.attempt_count, 0) = 0")
+	elif care_val == "unassigned_pool":
+		clauses.append("wi.status = 'unassigned' and coalesce(nullif(wi.assigned_to, ''), '') = ''")
 	elif care_val == "attempted":
 		clauses.append("coalesce(wi.attempt_count, 0) > 0")
 	elif care_val == "attempted_not_connected":
@@ -1007,6 +1049,12 @@ def list_work_items(
 	elif care_val == "followup_due":
 		clauses.append("wi.status = 'on_hold' and wi.next_action_due is not null and wi.next_action_due < %s")
 		params.append(next_day_start)
+	elif care_val == "due_today":
+		clauses.append(
+			"wi.status = 'on_hold' and wi.next_action_due is not null "
+			"and wi.next_action_due >= %s and wi.next_action_due < %s"
+		)
+		params.extend([day_start, next_day_start])
 	elif care_val == "followup_overdue":
 		clauses.append("wi.status = 'on_hold' and wi.next_action_due is not null and wi.next_action_due < %s")
 		params.append(now_dt)
@@ -1017,9 +1065,64 @@ def list_work_items(
 			clauses.append("coalesce(l.cskh_do_not_contact, 0) = 1")
 		else:
 			clauses.append("1=0")
+	elif care_val == "joining_scheduled":
+		if frappe.db.table_exists("CSKH Joining Appointment"):
+			clauses.append(
+				"exists (select 1 from `tabCSKH Joining Appointment` ja "
+				"where ja.work_item = wi.name and ja.status = 'pending') "
+				"and not exists (select 1 from `tabCSKH Placement` pl where pl.work_item = wi.name)"
+			)
+		elif frappe.db.has_column("CSKH Work Item", "worker_stage"):
+			clauses.append("wi.worker_stage = 'joining_scheduled'")
+		else:
+			clauses.append("1=0")
+	elif care_val == "post_join_monitoring":
+		if frappe.db.table_exists("CSKH Placement"):
+			clauses.append(
+				"exists (select 1 from `tabCSKH Placement` pl "
+				"where pl.work_item = wi.name and pl.employment_status = 'working' "
+				"and coalesce(pl.has_effective_milestone, 0) = 0)"
+			)
+		elif frappe.db.has_column("CSKH Work Item", "worker_stage"):
+			clauses.append("wi.worker_stage in ('working_care', 'working_monitoring')")
+		else:
+			clauses.append("1=0")
+	elif care_val == "milestone_verification_due":
+		if frappe.db.table_exists("CSKH Placement"):
+			clauses.append(
+				"exists (select 1 from `tabCSKH Placement` pl "
+				"where pl.work_item = wi.name and coalesce(pl.has_effective_milestone, 0) = 0 "
+				"and (pl.closure_type = 'resigned_unverified' "
+				"or (pl.employment_status = 'working' and pl.expected_milestone_check_date <= %s)))"
+			)
+			params.append(today)
+		else:
+			clauses.append("1=0")
+	elif care_val == "milestone_confirmed":
+		if frappe.db.has_column("CSKH Work Item", "has_gt7d_milestone"):
+			clauses.append("coalesce(wi.has_gt7d_milestone, 0) = 1")
+		elif frappe.db.table_exists("CSKH Milestone Event"):
+			clauses.append(
+				"exists (select 1 from `tabCSKH Milestone Event` me "
+				"where me.work_item = wi.name and me.status = 'effective')"
+			)
+		else:
+			clauses.append("1=0")
+	elif care_val == "resigned_before_milestone":
+		if frappe.db.table_exists("CSKH Placement"):
+			clauses.append(
+				"exists (select 1 from `tabCSKH Placement` pl "
+				"where pl.work_item = wi.name and pl.closure_type = 'resigned_before_milestone' "
+				"and coalesce(pl.has_effective_milestone, 0) = 0)"
+			)
+		elif frappe.db.has_column("CSKH Work Item", "worker_stage"):
+			clauses.append("wi.worker_stage in ('dropped_early', 'resigned_before_milestone')")
+		else:
+			clauses.append("1=0")
 	elif care_val in (
 		"consulting",
 		"interview_scheduled",
+		"interview_passed",
 		"working_care",
 		"completed_7_days",
 		"dropped_early",
@@ -1027,7 +1130,9 @@ def list_work_items(
 		if frappe.db.has_column("CSKH Work Item", "worker_stage"):
 			if care_val == "dropped_early":
 				clauses.append(
-					"wi.worker_stage in ('dropped_early', 'stopped') and coalesce(wi.workdays_completed, 0) < 7 and (wi.worker_stage = 'dropped_early' or coalesce(wi.workdays_completed, 0) > 0)"
+					"wi.worker_stage in ('dropped_early', 'stopped', 'resigned_before_milestone') "
+					"and coalesce(wi.workdays_completed, 0) < 8 "
+					"and (wi.worker_stage in ('dropped_early', 'resigned_before_milestone') or coalesce(wi.workdays_completed, 0) > 0)"
 				)
 			else:
 				clauses.append("wi.worker_stage = %s")
@@ -1139,12 +1244,10 @@ def list_work_items(
 		       {lead_extra_sel},
 		       {dnc_col}
 		{from_where}
-		order by case when wi.status = 'on_hold' and wi.next_action_due is not null and wi.next_action_due < %s then 0 else 1 end asc,
-		         coalesce(wi.next_action_due, wi.closed_at, wi.assigned_at, wi.creation) desc,
-		         wi.name desc
+		order by {order_sql}, wi.name desc
 		limit %s offset %s
 		""",
-		(*tuple(params), now_dt, limit, offset),
+		(*params, *((now_dt, next_day_start) if sort_mode == "priority" else ()), limit, offset),
 		as_dict=True,
 	)
 

@@ -1,5 +1,7 @@
 # MASTER PLAN — HỆ THỐNG CRM & QUẢN TRỊ CHẤT LƯỢNG CSKH
 
+> **Áp dụng kế hoạch Marketing ngày 29/11/2026:** triển khai vòng đời người lao động theo [kế hoạch tích hợp](../marketing-worker-care/implementation-plan.md): phân biệt đợt chăm sóc, lịch hẹn, nhận việc thực tế, xác nhận ngày đi làm và mốc **trên 7 ngày**. Tái sử dụng Frappe CRM, `crm_cskh`, MariaDB, Redis, ownership/permission/audit và các màn hình CSKH hiện có. Kiến trúc Next.js/PostgreSQL trong tài liệu đầu vào được thay bằng nền tảng hiện hữu để đáp ứng yêu cầu tận dụng dự án. KPI quy trình P3 và bằng chứng phát hành cũ giữ định nghĩa lịch sử riêng.
+
 > **Cập nhật định hướng sản phẩm 26/11/2026:** hệ thống phục vụ **bộ phận marketing quản lý và chăm sóc người lao động**. Tổng quan vận hành lấy người lao động, đầu việc và lịch hẹn làm trung tâm; xem [ADR sản phẩm chăm sóc người lao động](../architecture/adr-worker-care-product.md). Các tên kỹ thuật CRM được tái sử dụng, còn dashboard bán hàng và giá trị giao dịch không là luồng làm việc chính.
 
 > **Mã dự án:** CRM-CSKH  

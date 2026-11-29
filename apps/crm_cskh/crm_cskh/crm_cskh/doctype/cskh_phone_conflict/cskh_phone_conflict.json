@@ -1,0 +1,200 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-29 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "import_batch",
+  "import_row",
+  "row_number",
+  "raw_phone",
+  "normalized_phone",
+  "incoming_name",
+  "incoming_birth_year",
+  "incoming_payload_json",
+  "existing_lead",
+  "conflict_reason",
+  "status",
+  "source_group",
+  "campaign",
+  "referrer",
+  "requested_by",
+  "resolved_by",
+  "resolved_at",
+  "resolution_reason",
+  "resolved_lead",
+  "resolved_work_item"
+ ],
+ "fields": [
+  {
+   "fieldname": "import_batch",
+   "fieldtype": "Link",
+   "label": "Import Batch",
+   "options": "CSKH Import Batch",
+   "search_index": 1
+  },
+  {
+   "fieldname": "import_row",
+   "fieldtype": "Link",
+   "label": "Import Row",
+   "options": "CSKH Import Row"
+  },
+  {
+   "fieldname": "row_number",
+   "fieldtype": "Int",
+   "label": "Row Number"
+  },
+  {
+   "fieldname": "raw_phone",
+   "fieldtype": "Data",
+   "label": "Raw Phone",
+   "reqd": 1
+  },
+  {
+   "fieldname": "normalized_phone",
+   "fieldtype": "Data",
+   "label": "Normalized Phone",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "incoming_name",
+   "fieldtype": "Data",
+   "label": "Incoming Name",
+   "reqd": 1
+  },
+  {
+   "fieldname": "incoming_birth_year",
+   "fieldtype": "Int",
+   "label": "Incoming Birth Year"
+  },
+  {
+   "fieldname": "incoming_payload_json",
+   "fieldtype": "Long Text",
+   "label": "Incoming Payload JSON"
+  },
+  {
+   "fieldname": "existing_lead",
+   "fieldtype": "Link",
+   "label": "Existing Lead",
+   "options": "CRM Lead",
+   "reqd": 1
+  },
+  {
+   "fieldname": "conflict_reason",
+   "fieldtype": "Select",
+   "label": "Conflict Reason",
+   "options": "name_mismatch\nbirth_year_mismatch\nshared_phone_candidate",
+   "default": "name_mismatch",
+   "reqd": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "pending\nlinked_existing\ncreated_shared_phone_worker\nrejected",
+   "default": "pending",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_group",
+   "fieldtype": "Data",
+   "label": "Source Group"
+  },
+  {
+   "fieldname": "campaign",
+   "fieldtype": "Link",
+   "label": "Campaign",
+   "options": "CSKH Campaign"
+  },
+  {
+   "fieldname": "referrer",
+   "fieldtype": "Link",
+   "label": "Referrer",
+   "options": "CSKH Referrer"
+  },
+  {
+   "fieldname": "requested_by",
+   "fieldtype": "Link",
+   "label": "Requested By",
+   "options": "User"
+  },
+  {
+   "fieldname": "resolved_by",
+   "fieldtype": "Link",
+   "label": "Resolved By",
+   "options": "User"
+  },
+  {
+   "fieldname": "resolved_at",
+   "fieldtype": "Datetime",
+   "label": "Resolved At"
+  },
+  {
+   "fieldname": "resolution_reason",
+   "fieldtype": "Small Text",
+   "label": "Resolution Reason"
+  },
+  {
+   "fieldname": "resolved_lead",
+   "fieldtype": "Link",
+   "label": "Resolved Lead",
+   "options": "CRM Lead"
+  },
+  {
+   "fieldname": "resolved_work_item",
+   "fieldtype": "Link",
+   "label": "Resolved Work Item",
+   "options": "CSKH Work Item"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "CRM CSKH",
+ "name": "CSKH Phone Conflict",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

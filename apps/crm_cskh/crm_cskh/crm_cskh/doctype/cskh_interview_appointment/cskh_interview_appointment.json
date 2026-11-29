@@ -1,0 +1,188 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-29 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "work_item",
+  "lead",
+  "campaign",
+  "receiving_unit",
+  "receiving_company",
+  "industrial_zone",
+  "location",
+  "scheduled_at",
+  "attended_at",
+  "status",
+  "owner_user",
+  "result_owner",
+  "reschedule_count",
+  "reschedule_history_json",
+  "outcome_reason",
+  "idempotency_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "work_item",
+   "fieldtype": "Link",
+   "label": "Work Item",
+   "options": "CSKH Work Item",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "lead",
+   "fieldtype": "Link",
+   "label": "Lead",
+   "options": "CRM Lead",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "campaign",
+   "fieldtype": "Link",
+   "label": "Campaign",
+   "options": "CSKH Campaign"
+  },
+  {
+   "fieldname": "receiving_unit",
+   "fieldtype": "Link",
+   "label": "Receiving Unit",
+   "options": "CSKH Receiving Unit"
+  },
+  {
+   "fieldname": "receiving_company",
+   "fieldtype": "Data",
+   "label": "Receiving Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "industrial_zone",
+   "fieldtype": "Data",
+   "label": "Industrial Zone"
+  },
+  {
+   "fieldname": "location",
+   "fieldtype": "Data",
+   "label": "Location"
+  },
+  {
+   "fieldname": "scheduled_at",
+   "fieldtype": "Datetime",
+   "label": "Scheduled At",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "attended_at",
+   "fieldtype": "Datetime",
+   "label": "Attended At"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "pending\npassed\nfailed\nno_show\ncanceled",
+   "default": "pending",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "owner_user",
+   "fieldtype": "Link",
+   "label": "Owner User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "result_owner",
+   "fieldtype": "Link",
+   "label": "Result Owner",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reschedule_count",
+   "fieldtype": "Int",
+   "label": "Reschedule Count",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reschedule_history_json",
+   "fieldtype": "Long Text",
+   "label": "Reschedule History JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "outcome_reason",
+   "fieldtype": "Small Text",
+   "label": "Outcome Reason"
+  },
+  {
+   "fieldname": "idempotency_key",
+   "fieldtype": "Data",
+   "label": "Idempotency Key",
+   "reqd": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "CRM CSKH",
+ "name": "CSKH Interview Appointment",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

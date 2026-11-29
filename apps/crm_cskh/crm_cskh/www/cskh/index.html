@@ -33,19 +33,84 @@
 			<div class="cskh-actions" style="justify-content: space-between; align-items: center; margin-bottom: 12px;">
 				<div>
 					<p class="care-eyebrow" style="margin: 0 0 4px;">{{ _("End-of-day acceptance & 7-workday milestone") }}</p>
-					<h2 id="care-acceptance-title" style="margin: 0;">{{ _("Daily KCN worker acceptance board") }}</h2>
+					<h2 id="care-acceptance-title" style="margin: 0;">{{ _("Detailed CSKH staff overview & '> 7 days' milestone") }}</h2>
+					<p class="care-caption" style="margin-top: 4px;">{{ _("Filter by time, team, staff, source, campaign, CTV, and receiving company. Click any number to view constituent records.") }}</p>
 				</div>
 				<div class="cskh-actions" style="margin: 0;">
-					<label class="cskh-field" style="margin: 0;">
+					<button type="button" class="cskh-chip is-compact" id="mkt-preset-today">{{ _("Today") }}</button>
+					<button type="button" class="cskh-chip is-compact" id="mkt-preset-7d">{{ _("Last 7 days") }}</button>
+					<button type="button" class="cskh-chip is-compact" id="mkt-preset-month">{{ _("This month") }}</button>
+					<label class="cskh-field" style="margin: 0;" hidden>
 						<span>{{ _("Acceptance date") }}</span>
 						<input id="care-accept-date" class="cskh-input" type="date">
 					</label>
 				</div>
 			</div>
+
+			<div class="cskh-panel" id="care-marketing-filters" style="margin-bottom: 14px;">
+				<div class="cskh-form-grid">
+					<label class="cskh-field">
+						<span>{{ _("From date") }}</span>
+						<input id="mkt-date-from" class="cskh-input" type="date">
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("To date") }}</span>
+						<input id="mkt-date-to" class="cskh-input" type="date">
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Team / Group") }}</span>
+						<select id="mkt-filter-team" class="cskh-select">
+							<option value="">{{ _("All") }}</option>
+						</select>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("CSKH Staff") }}</span>
+						<select id="mkt-filter-staff" class="cskh-select">
+							<option value="">{{ _("All") }}</option>
+						</select>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Source filter mode") }}</span>
+						<select id="mkt-filter-source-mode" class="cskh-select">
+							<option value="cycle">{{ _("Current cycle source") }}</option>
+							<option value="original">{{ _("Original worker source") }}</option>
+						</select>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Source") }}</span>
+						<input id="mkt-filter-source" class="cskh-input" type="text" list="mkt-sources-datalist" placeholder="{{ _('Source') }}">
+						<datalist id="mkt-sources-datalist"></datalist>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Campaign") }}</span>
+						<select id="mkt-filter-campaign" class="cskh-select">
+							<option value="">{{ _("All") }}</option>
+						</select>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Collaborator (CTV)") }}</span>
+						<input id="mkt-filter-referrer" class="cskh-input" type="text" list="mkt-referrers-datalist" placeholder="CTV...">
+						<datalist id="mkt-referrers-datalist"></datalist>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Receiving company") }}</span>
+						<input id="mkt-filter-company" class="cskh-input" type="text" list="mkt-companies-datalist" placeholder="{{ _('Receiving company') }}">
+						<datalist id="mkt-companies-datalist"></datalist>
+					</label>
+				</div>
+				<div class="cskh-actions" style="margin-top: 10px;">
+					<button type="button" class="cskh-btn is-primary is-small" id="mkt-apply-filters">{{ _("Apply filters") }}</button>
+					<button type="button" class="cskh-btn is-small" id="mkt-reset-filters">{{ _("Reset filters") }}</button>
+				</div>
+			</div>
+
 			<div id="care-accept-alert" aria-live="polite"></div>
-			<div id="care-accept-summary" class="cskh-grid"></div>
-			<div id="care-accept-lists" class="cskh-accept-grid" hidden></div>
+			<div id="care-accept-summary"></div>
+			<div id="mkt-cohort-summary" style="margin-top: 14px;"></div>
 			<div id="care-accept-staff" style="margin-top: 14px;" hidden></div>
+			<div id="mkt-drilldown-card" class="cskh-panel" style="margin-top: 14px;" hidden></div>
+			<div id="mkt-record-drawer" class="cskh-panel" style="margin-top: 14px;" hidden></div>
+			<div id="care-accept-lists" class="cskh-accept-grid" style="margin-top: 14px;" hidden></div>
 		</section>
 
 		<div class="care-metrics" id="care-metrics"></div>
@@ -93,4 +158,7 @@
 	</div>
 </section>
 {% endblock %}
-{% block cskh_script %}<script src="/assets/crm_cskh/cskh/worker-overview.js?v={{ cskh_asset_version | default('') }}"></script>{% endblock %}
+{% block cskh_script %}
+<script src="/assets/crm_cskh/cskh/p2-api.js?v={{ cskh_asset_version | default('') }}"></script>
+<script src="/assets/crm_cskh/cskh/worker-overview.js?v={{ cskh_asset_version | default('') }}"></script>
+{% endblock %}

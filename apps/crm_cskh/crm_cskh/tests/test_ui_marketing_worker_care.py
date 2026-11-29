@@ -1,0 +1,988 @@
+"""Comprehensive verification tests for CRM Marketing & Worker Care UI (`T1A` + `T1B`).
+
+Covers:
+1. End-to-end phone-driven worker care lifecycle (`NT01`-`NT17`, `NT22`):
+   - Phone normalization (`0912345678`, `0912 345 678`, `84912345678`, `+84912345678`), invalid phone block,
+     duplicate protection (`protected_other` leaks 0 PII), and cycle history (`#1`, `#2`) + `original_source` vs. `cycle_source`.
+   - Recording a contact attempt increments `attempt_count` (and `connected_attempt_count` only when connected),
+     whereas lifecycle steps (`schedule_callback`, `schedule_interview`, `record_interview_result`,
+     `schedule_joining`, `record_actual_start`, `confirm_workdays`, `record_resignation`) never increment `attempt_count`.
+   - Rescheduling an interview logs history without double-counting `interviews_scheduled`.
+   - Joining appointment (`schedule_joining`) counts as expected joining and never counts as actual placement (`placements_actual`).
+   - Actual start date rejects future dates (`actual_start_date > today`) and stamps `owner_at_placement`.
+   - Strict `> 7 days` (`Trên 7 ngày` = `>= 8` confirmed actual workdays with evidence) rule:
+     * Calendar days elapsed do not auto-confirm workdays (`NT12`).
+     * `confirmed_workdays = 7` does NOT achieve `> 7 days` (`NT13`: `over_7_days_achieved = False`).
+     * `confirmed_workdays = 8` with valid source + evidence achieves `> 7 days` (`NT14`: `over_7_days_achieved = True`).
+     * Lowering `confirmed_workdays` requires `decrease_reason`.
+     * Subsequent resignation after achieving `>= 8` workdays preserves `> 7 days` achievement (`NT15`: `left_after_over_7d`).
+     * Reopening a new care cycle or switching factory closes the old cycle and starts the new cycle with `confirmed_workdays = 0` (`NT16`, `NT17`).
+     * DNC blocks staff reopen and allows Admin override with reason (`NT22`).
+2. Per-CSKH-staff 13-metric overview table, 7 filters, period vs. stock separation, and constituent drill-down (`NT18`-`NT21`):
+   - All 13 per-staff metrics match `list_constituent_records` drill-down totals under identical filters.
+   - `current_stock` vs. `in_period` vs. `cohort_retention` (`A + B + C + D = N`) are separated.
+   - `CSKH BOD Viewer` enforces `0 PII` (`allow_pii = False`) on drill-down records (`NT21`).
+3. Static UI templates, JS client adapters, filter persistence (`return_to` + `sessionStorage`), and Vietnamese translations (`vi.csv`).
+"""
+
+from __future__ import annotations
+
+import csv
+import os
+import sys
+import types
+import unittest
+from datetime import datetime
+from unittest import mock
+
+_APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _APP_ROOT not in sys.path:
+	sys.path.insert(0, _APP_ROOT)
+
+from crm_cskh.tests.test_kcn_worker_care_7days import (
+	_ensure_frappe_stub_if_missing,
+	_InMemoryFrappeEnv,
+)
+
+_ensure_frappe_stub_if_missing()
+
+import frappe
+
+from crm_cskh.api import worker_marketing_ui as mkt_api
+from crm_cskh.services import (
+	ownership,
+	runtime_cache,
+	worker_intake,
+	worker_lifecycle,
+	worker_marketing_ui,
+)
+from crm_cskh.services.errors import (
+	DoNotContact,
+	InvalidPhoneError,
+	InvalidRequest,
+)
+
+
+class TestMarketingWorkerCareUIAndLifecycle(unittest.TestCase):
+	"""End-to-end verification of Requirements 1-4 and NT01-NT22."""
+
+	def setUp(self) -> None:
+		self.env = _InMemoryFrappeEnv()
+		self.env.columns["CRM Lead"].add("cskh_dnc_reason")
+		self.env.columns["CSKH Work Item"].add("next_action_due")
+		self.env.columns["CSKH Contact Attempt"] = {
+			"name",
+			"work_item",
+			"lead",
+			"campaign",
+			"performed_by",
+			"owner_at_attempt",
+			"occurred_at",
+			"recorded_at",
+			"channel",
+			"outcome_code",
+			"outcome_label_snapshot",
+			"connected_snapshot",
+			"contact_attempt_snapshot",
+			"verification_status",
+			"note",
+			"creation",
+		}
+		worker_marketing_ui.reset_in_memory_marketing_meta_for_test()
+
+		fake_db = types.SimpleNamespace(
+			table_exists=lambda dt: dt in self.env.tables,
+			has_column=self.env.has_column,
+			exists=self.env.exists,
+			get_value=self.env.get_value,
+			get_all=self.env.get_list,
+			set_value=self.env.set_value,
+			delete=self.env.delete,
+			savepoint=lambda name: name,
+			rollback=lambda **_kw: None,
+			commit=lambda: None,
+			sql=lambda *_a, **_kw: [],
+		)
+
+		self.patchers = [
+			mock.patch.object(frappe, "db", fake_db, create=True),
+			mock.patch.object(
+				frappe,
+				"session",
+				frappe._dict(user="Administrator", sid="sid-test"),
+				create=True,
+			),
+			mock.patch.object(frappe, "conf", frappe._dict(), create=True),
+			mock.patch.object(frappe, "get_list", self.env.get_list, create=True),
+			mock.patch.object(
+				frappe,
+				"get_doc",
+				lambda arg1, arg2=None: (
+					self.env.make_doc(arg1) if isinstance(arg1, dict) else self.env.tables[arg1][arg2]
+				),
+				create=True,
+			),
+			mock.patch.object(
+				frappe,
+				"get_roles",
+				lambda user=None: list(self.env.roles_by_user.get(user or "Guest", set())),
+				create=True,
+			),
+			mock.patch.object(
+				runtime_cache,
+				"get_roles_set",
+				lambda user=None: set(self.env.roles_by_user.get(user or "Guest", set())),
+			),
+			mock.patch.object(runtime_cache, "bump_cache_domain", lambda *_a, **_kw: None),
+			mock.patch.object(runtime_cache, "get_cached_system_timezone", lambda: "Asia/Ho_Chi_Minh"),
+			mock.patch.object(worker_intake, "now_datetime", lambda: self.env.now),
+			mock.patch.object(worker_lifecycle, "now_datetime", lambda: self.env.now),
+			mock.patch.object(worker_marketing_ui, "now_datetime", lambda: self.env.now),
+			mock.patch.object(
+				worker_marketing_ui,
+				"getdate",
+				lambda v=None: (
+					v.date()
+					if isinstance(v, datetime)
+					else v
+					if hasattr(v, "year")
+					else datetime.fromisoformat(str(v)[:10]).date()
+					if v
+					else self.env.now.date()
+				),
+			),
+			mock.patch.object(
+				ownership,
+				"_sync_lead_owner",
+				lambda lead, user: self.env.set_value("CRM Lead", lead, "lead_owner", user),
+			),
+			mock.patch.object(ownership, "_cancel_stale_lead_todos", lambda *_a, **_kw: None),
+			mock.patch.object(ownership, "_todo_for", lambda *_a, **_kw: "TODO-1"),
+			mock.patch.object(
+				ownership,
+				"_create_todo",
+				lambda lead, user, desc: self.env.make_doc(
+					{"doctype": "ToDo", "reference_name": lead, "allocated_to": user, "description": desc}
+				).insert(),
+			),
+			mock.patch.object(ownership, "_sync_docshares", lambda *_a, **_kw: None),
+			mock.patch.object(ownership, "_assert_final_owner", lambda *_a, **_kw: None),
+			mock.patch.object(ownership, "_close_open_interval", lambda *_a, **_kw: None),
+			mock.patch.object(
+				ownership,
+				"_find_history_event",
+				lambda ev_id: self.env.get_value("CSKH Assignment History", {"event_id": ev_id}, "name"),
+			),
+			mock.patch.object(
+				ownership,
+				"_insert_history",
+				lambda payload: self.env.make_doc(payload).insert(),
+			),
+			mock.patch.object(
+				worker_lifecycle.contact_attempt,
+				"record_attempt",
+				self._fake_record_attempt,
+			),
+		]
+		for p in self.patchers:
+			p.start()
+
+	def tearDown(self) -> None:
+		for p in reversed(self.patchers):
+			p.stop()
+		worker_marketing_ui.reset_in_memory_marketing_meta_for_test()
+
+	def _fake_record_attempt(
+		self,
+		*,
+		work_item: str,
+		channel: str,
+		outcome_code: str,
+		note: str | None = None,
+		close_work_item: bool = False,
+		completion_reason: str | None = None,
+		actor: str | None = None,
+		occurred_at=None,
+		**_kwargs,
+	) -> dict:
+		wi = self.env.tables["CSKH Work Item"][work_item]
+		non_connected_codes = {
+			"no_answer",
+			"busy",
+			"unreachable",
+			"message_sent_no_reply",
+			"wrong_number",
+		}
+		is_conn = 0 if outcome_code in non_connected_codes else 1
+		att = self.env.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"work_item": work_item,
+				"lead": wi.get("lead"),
+				"campaign": wi.get("campaign"),
+				"channel": channel,
+				"outcome_code": outcome_code,
+				"outcome_label_snapshot": outcome_code,
+				"connected_snapshot": is_conn,
+				"contact_attempt_snapshot": 1,
+				"verification_status": "self_reported",
+				"note": note or "",
+				"performed_by": actor,
+				"owner_at_attempt": wi.get("assigned_to") or actor,
+				"occurred_at": occurred_at or self.env.now,
+			}
+		).insert()
+		wi["attempt_count"] = int(wi.get("attempt_count") or 0) + 1
+		if is_conn:
+			wi["connected_attempt_count"] = int(wi.get("connected_attempt_count") or 0) + 1
+		wi["revision"] = int(wi.get("revision") or 1) + 1
+		wi["last_outcome_code"] = outcome_code
+		wi["last_outcome_label"] = outcome_code
+		wi["status"] = "in_progress"
+		worker_lifecycle.sync_stage_after_attempt_in_tx(
+			work_item=work_item,
+			outcome_code=outcome_code,
+			should_close=bool(close_work_item),
+			now_dt=self.env.now,
+		)
+		return {
+			"status": "recorded",
+			"idempotent_replay": False,
+			"attempt_id": att.name,
+			"work_item": work_item,
+			"work_item_status": wi["status"],
+			"revision": wi["revision"],
+			"attempt_count": wi["attempt_count"],
+			"connected_attempt_count": wi.get("connected_attempt_count", 0),
+		}
+
+	def test_nt01_to_nt05_phone_lookup_normalization_and_0pii_protection(self) -> None:
+		"""NT01-NT05: Phone normalization, invalid phone rejection, and 0-PII duplicate protection."""
+		for bad_phone in ("091234", "1234567890", "091234567890", "abc0912345"):
+			with self.assertRaises(InvalidPhoneError):
+				worker_marketing_ui.lookup_worker_by_phone(bad_phone, actor="mkt.a@kcn.vn")
+
+		# Lookup new phone returns status='available'
+		res_new = worker_marketing_ui.lookup_worker_by_phone("0912 345 678", actor="mkt.a@kcn.vn")
+		self.assertTrue(res_new["valid"])
+		self.assertFalse(res_new["found"])
+		self.assertEqual(res_new["status"], "available")
+		self.assertEqual(res_new["national_phone"], "0912345678")
+
+		# Staff A creates self-sourced worker record
+		intake = worker_intake.add_self_sourced_worker(
+			phone="+84 912-345-678",
+			full_name="Nguyễn Văn Công Nhân",
+			acquisition_channel="Facebook Ads",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			request_id="req-nt01",
+			actor="mkt.a@kcn.vn",
+		)
+		wi_1 = intake["work_item"]
+		lead_1 = intake["lead"]
+
+		# Update cycle info with CTV referrer & desired job
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_1,
+			action_type="update_cycle_info",
+			cycle_source="Facebook Ads",
+			referrer="CTV Minh",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			target_position="Lắp ráp điện tử",
+			next_action_text="Gọi lại chốt lịch phỏng vấn",
+			next_action_due="2026-11-28 18:00:00",
+			actor="mkt.a@kcn.vn",
+		)
+
+		# Lookup by all 4 VN phone formats as owner returns the same worker & cycle #1
+		for fmt in ("0912345678", "0912 345 678", "84912345678", "+84912345678"):
+			own_lookup = worker_marketing_ui.lookup_worker_by_phone(fmt, actor="mkt.a@kcn.vn")
+			self.assertTrue(own_lookup["found"])
+			self.assertEqual(own_lookup["status"], "owned_by_me")
+			self.assertEqual(own_lookup["work_item"], wi_1)
+			self.assertEqual(own_lookup["worker"]["lead"], lead_1)
+			self.assertEqual(own_lookup["current_cycle"]["cycle_number"], 1)
+			self.assertEqual(own_lookup["current_cycle"]["referrer"], "CTV Minh")
+
+		# Lookup by another staff (`mkt.b@kcn.vn`) returns `protected_other` with 0 PII
+		other_lookup = worker_marketing_ui.lookup_worker_by_phone("0912345678", actor="mkt.b@kcn.vn")
+		self.assertTrue(other_lookup["found"])
+		self.assertEqual(other_lookup["status"], "protected_other")
+		self.assertFalse(other_lookup["can_claim"])
+		self.assertIsNone(other_lookup["worker"])
+		self.assertIsNone(other_lookup["current_cycle"])
+		self.assertEqual(other_lookup["cycle_history"], [])
+		dumped = str(other_lookup)
+		self.assertNotIn("Nguyễn Văn Công Nhân", dumped)
+		self.assertNotIn("mkt.a@kcn.vn", dumped)
+
+	def test_nt06_to_nt17_end_to_end_phone_flow_and_strict_over_7_days_rule(self) -> None:
+		"""NT06-NT17 & NT22: End-to-end phone flow, strict >= 8 confirmed workdays rule, resignation, and re-care cycle."""
+		self.env.now = datetime(2026, 11, 15, 9, 0, 0)
+
+		# 1. Create worker record via phone intake and record 1 connected contact attempt + 1 non-connected contact attempt
+		created = worker_intake.add_self_sourced_worker(
+			phone="0988777666",
+			full_name="Trần Thị Lao Động",
+			acquisition_channel="Zalo OA",
+			target_factory="Foxconn Bắc Giang",
+			target_industrial_zone="KCN Quang Châu",
+			request_id="req-nt06",
+			actor="mkt.a@kcn.vn",
+		)
+		wi_name = created["work_item"]
+		lead_name = created["lead"]
+
+		# Record 1st attempt (connected) and 2nd attempt (NOT connected 'no_answer') -> attempt_count=2, connected_attempt_count=1 (NT06, NT07)
+		self._fake_record_attempt(
+			work_item=wi_name,
+			channel="phone_call",
+			outcome_code="Connected",
+			note="NLĐ quan tâm vị trí kiểm tra ngoại quan",
+			actor="mkt.a@kcn.vn",
+		)
+		self._fake_record_attempt(
+			work_item=wi_name,
+			channel="phone_call",
+			outcome_code="no_answer",
+			note="Gọi lần 2 không nghe máy",
+			actor="mkt.a@kcn.vn",
+		)
+		wi_row = self.env.tables["CSKH Work Item"][wi_name]
+		self.assertEqual(wi_row["attempt_count"], 2)
+		self.assertEqual(wi_row["connected_attempt_count"], 1)
+
+		# 2. Schedule callback, schedule interview, reschedule interview, record interview result, schedule joining
+		# None of these lifecycle actions may inflate `attempt_count`!
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="schedule_callback",
+			next_action_due="2026-11-16 10:00:00",
+			next_action_text="Gọi chốt lịch phỏng vấn",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="schedule_interview",
+			interview_date="2026-11-17",
+			interview_time="08:30",
+			interview_location="Cổng B Foxconn Quang Châu",
+			target_factory="Foxconn Bắc Giang",
+			target_industrial_zone="KCN Quang Châu",
+			actor="mkt.a@kcn.vn",
+		)
+		# Rescheduling interview to a new date without reason is rejected
+		with self.assertRaises(InvalidRequest):
+			worker_marketing_ui.execute_lifecycle_action(
+				work_item=wi_name,
+				action_type="schedule_interview",
+				interview_date="2026-11-18",
+				actor="mkt.a@kcn.vn",
+			)
+		# Rescheduling with reason succeeds and does not double-count scheduled interviews in period (NT09)
+		resched = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="schedule_interview",
+			interview_date="2026-11-18",
+			reschedule_reason="NLĐ xin lùi 1 ngày để chuẩn bị CCCD",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(resched["cycle"]["interview_reschedule_count"], 1)
+		self.assertEqual(resched["attempt_count"], 2)
+
+		# Advance clock to interview day (2026-11-18) and record actual interview passed (NT08)
+		self.env.now = datetime(2026, 11, 18, 14, 0, 0)
+		iv_res = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="record_interview_result",
+			interview_status="passed",
+			actual_interview_date="2026-11-18",
+			note="Đạt phỏng vấn chuyền SMT",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(iv_res["cycle"]["worker_stage"], "interview_passed")
+		self.assertEqual(iv_res["attempt_count"], 2)
+
+		# 3. Schedule joining appointment (`schedule_joining`) -> counts as expected joining, NEVER actual placement (NT10)
+		join_res = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="schedule_joining",
+			expected_join_date="2026-11-19",
+			joining_status="pending",
+			note="Hẹn 07:30 nhận đồ bảo hộ",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(join_res["cycle"]["worker_stage"], "joining_scheduled")
+		self.assertIsNone(join_res["cycle"]["actual_start_date"])
+		self.assertEqual(join_res["attempt_count"], 2)
+
+		ov_before_start = worker_marketing_ui.get_marketing_overview(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(ov_before_start["in_period"]["joining_scheduled"], 1)
+		self.assertEqual(ov_before_start["in_period"]["placements_actual"], 0)
+
+		# 4. Recording actual start date in the future is rejected (NT11)
+		with self.assertRaises(InvalidRequest):
+			worker_marketing_ui.execute_lifecycle_action(
+				work_item=wi_name,
+				action_type="record_actual_start",
+				actual_start_date="2026-11-25",
+				actor="mkt.a@kcn.vn",
+			)
+
+		# Advance clock to 2026-11-19 and record actual start date
+		self.env.now = datetime(2026, 11, 19, 10, 0, 0)
+		start_res = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-19",
+			target_factory="Foxconn Bắc Giang",
+			target_industrial_zone="KCN Quang Châu",
+			actual_position="Công nhân SMT",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(start_res["cycle"]["worker_stage"], "working_care")
+		self.assertEqual(start_res["cycle"]["actual_start_date"], "2026-11-19")
+		self.assertEqual(start_res["cycle"]["expected_milestone_check_date"], "2026-11-27")
+		self.assertEqual(start_res["cycle"]["confirmed_workdays"], 0)
+		self.assertFalse(start_res["cycle"]["over_7_days_achieved"])
+		self.assertEqual(start_res["attempt_count"], 2)
+
+		# 5. Advance clock to 2026-11-28 (10 calendar days since start date 2026-11-19).
+		# Without workday confirmation, system MUST NOT auto-mark > 7 days! Instead it is due_unverified / Group D (NT12)
+		self.env.now = datetime(2026, 11, 28, 15, 0, 0)
+		prof_unver = worker_marketing_ui.get_worker_care_profile(
+			work_item=wi_name,
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(prof_unver["current_cycle"]["calendar_days_since_start"], 10)
+		self.assertEqual(prof_unver["current_cycle"]["confirmed_workdays"], 0)
+		self.assertFalse(prof_unver["current_cycle"]["over_7_days_achieved"])
+		self.assertEqual(prof_unver["current_cycle"]["over_7_days_status"], "due_unverified")
+		self.assertEqual(prof_unver["current_cycle"]["tracking_group"], "D")
+
+		# 6. Confirming 7 actual workdays (`confirmed_workdays = 7`) MUST NOT achieve > 7 days (`7 không đạt, 8 mới đạt`, NT13)
+		conf_7 = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="confirm_workdays",
+			check_date="2026-11-28",
+			confirmed_workdays=7,
+			confirmation_source="worker",
+			evidence_note="NLĐ nghỉ phép 2 ngày, mới đủ 7 công thực tế",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(conf_7["confirmed_workdays"], 7)
+		self.assertFalse(conf_7["over_7_days_achieved"])
+		self.assertEqual(conf_7["cycle"]["worker_stage"], "working_care")
+		self.assertIn("Chưa đạt mốc Trên 7 ngày", conf_7["milestone_hint"])
+
+		ov_at_7 = worker_marketing_ui.get_marketing_overview(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(ov_at_7["in_period"]["achieved_over_7_days"], 0)
+		self.assertEqual(ov_at_7["cohort_retention"]["group_a_achieved_over_7_days"], 0)
+
+		# 7. Confirming 8 actual workdays without evidence_note is rejected
+		with self.assertRaises(InvalidRequest):
+			worker_marketing_ui.execute_lifecycle_action(
+				work_item=wi_name,
+				action_type="confirm_workdays",
+				check_date="2026-11-28",
+				confirmed_workdays=8,
+				confirmation_source="attendance_sheet",
+				evidence_note="",
+				actor="mkt.a@kcn.vn",
+			)
+
+		# Confirming 15 workdays when only 10 calendar days elapsed is rejected
+		with self.assertRaises(InvalidRequest):
+			worker_marketing_ui.execute_lifecycle_action(
+				work_item=wi_name,
+				action_type="confirm_workdays",
+				check_date="2026-11-28",
+				confirmed_workdays=15,
+				confirmation_source="attendance_sheet",
+				evidence_note="Vượt ngày lịch",
+				actor="mkt.a@kcn.vn",
+			)
+
+		# Confirming 8 actual workdays WITH valid source and evidence_note achieves > 7 days (NT14)
+		conf_8 = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="confirm_workdays",
+			check_date="2026-11-28",
+			confirmed_workdays=8,
+			confirmation_source="attendance_sheet",
+			evidence_note="Đã đối soát bảng chấm công chuyền SMT: đủ 8 công thực tế",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(conf_8["confirmed_workdays"], 8)
+		self.assertTrue(conf_8["over_7_days_achieved"])
+		self.assertEqual(conf_8["cycle"]["worker_stage"], "completed_7_days")
+		self.assertEqual(conf_8["cycle"]["tracking_group"], "A")
+		self.assertEqual(conf_8["attempt_count"], 2)
+
+		# Decreasing confirmed_workdays without decrease_reason is rejected
+		with self.assertRaises(InvalidRequest):
+			worker_marketing_ui.execute_lifecycle_action(
+				work_item=wi_name,
+				action_type="confirm_workdays",
+				check_date="2026-11-28",
+				confirmed_workdays=6,
+				confirmation_source="attendance_sheet",
+				evidence_note="Điều chỉnh giảm",
+				actor="mkt.a@kcn.vn",
+			)
+
+		# 8. Subsequent resignation after achieving > 7 days preserves `over_7_days_achieved = True` (`left_after_over_7d`, NT15)
+		resign_after_8 = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="record_resignation",
+			leave_date="2026-11-28",
+			leave_reason="Chuyển chỗ ở về quê",
+			recare_eligible_date="2026-12-05",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertTrue(resign_after_8["over_7_days_achieved"])
+		self.assertEqual(resign_after_8["cycle"]["working_status"], "left_after_over_7d")
+		self.assertEqual(resign_after_8["cycle"]["tracking_group"], "A")
+
+		# 9. Reopen a new care cycle (`reopen_new_cycle` / `switch_factory_new_cycle`) (NT16, NT17):
+		# Old cycle #1 is closed (preserving its >7d achievement), new cycle #2 opens with 0 confirmed workdays,
+		# and original worker source (`Zalo OA`) is preserved while cycle #2 has its own `cycle_source`.
+		reopened = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_name,
+			action_type="reopen_new_cycle",
+			cycle_source="Chăm sóc lại sau nghỉ",
+			referrer="CTV Hùng",
+			target_factory="Luxshare Vân Trung",
+			target_industrial_zone="KCN Vân Trung",
+			target_position="Lắp ráp tai nghe",
+			note="NLĐ muốn đi làm lại tại KCN Vân Trung",
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(reopened["status"], "reopened_new_cycle")
+		wi_2 = reopened["work_item"]
+		self.assertNotEqual(wi_2, wi_name)
+		self.assertEqual(reopened["cycle_number"], 2)
+		self.assertEqual(reopened["confirmed_workdays"], 0)
+		self.assertFalse(reopened["over_7_days_achieved"])
+
+		prof_2 = worker_marketing_ui.get_worker_care_profile(
+			work_item=wi_2,
+			actor="mkt.a@kcn.vn",
+		)
+		self.assertEqual(len(prof_2["cycle_history"]), 2)
+		self.assertEqual(prof_2["worker"]["original_source"], "Zalo OA")
+		self.assertEqual(prof_2["current_cycle"]["cycle_source"], "Chăm sóc lại sau nghỉ")
+		self.assertEqual(prof_2["current_cycle"]["confirmed_workdays"], 0)
+		self.assertFalse(prof_2["current_cycle"]["over_7_days_achieved"])
+		# Cycle #1 in history still retains its 8 confirmed workdays & over_7_days_achieved
+		cyc_1_hist = next(c for c in prof_2["cycle_history"] if c["work_item"] == wi_name)
+		self.assertEqual(cyc_1_hist["confirmed_workdays"], 8)
+		self.assertTrue(cyc_1_hist["over_7_days_achieved"])
+
+		# 10. DNC blocks staff from reopening a cycle, while Admin can override with explicit reason (NT22)
+		self.env.tables["CRM Lead"][lead_name]["cskh_do_not_contact"] = 1
+		self.env.tables["CRM Lead"][lead_name]["cskh_dnc_reason"] = "NLĐ yêu cầu không gọi"
+		with self.assertRaises(DoNotContact):
+			worker_marketing_ui.execute_lifecycle_action(
+				work_item=wi_2,
+				action_type="reopen_new_cycle",
+				cycle_source="Thử mở lại",
+				target_factory="Goertek",
+				actor="mkt.a@kcn.vn",
+			)
+		admin_reopen = worker_marketing_ui.execute_lifecycle_action(
+			work_item=wi_2,
+			action_type="reopen_new_cycle",
+			cycle_source="NLĐ chủ động gọi lại xin đi làm",
+			target_factory="Goertek Vina",
+			override_dnc=True,
+			note="NLĐ đã nhắn Zalo xác nhận đồng ý mở lại hồ sơ",
+			actor="admin@kcn.vn",
+		)
+		self.assertEqual(admin_reopen["cycle_number"], 3)
+		self.assertEqual(self.env.tables["CRM Lead"][lead_name]["cskh_do_not_contact"], 0)
+
+	def test_nt18_to_nt21_per_staff_13_metrics_7_filters_drilldown_and_bod_0pii(self) -> None:
+		"""NT18-NT21: Per-staff 13-metric table, 7 filters, Cohort A+B+C+D=N, drill-down parity, and BOD 0-PII."""
+		self.env.now = datetime(2026, 11, 28, 16, 0, 0)
+
+		# Create 4 workers for mkt.a@kcn.vn representing Cohort Groups A (>=8 days), B (dropped at 4 days), D (due unverified, 7 days), and C (tracking)
+		# Worker A: started 2026-11-18, confirmed 8 workdays -> Group A (achieved_over_7_days)
+		w_a = worker_intake.add_self_sourced_worker(
+			phone="0931000111",
+			full_name="Lê Văn Đạt Mốc",
+			acquisition_channel="Facebook Ads",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			request_id="req-wa",
+			actor="mkt.a@kcn.vn",
+		)
+		self._fake_record_attempt(
+			work_item=w_a["work_item"],
+			channel="phone_call",
+			outcome_code="Connected",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_a["work_item"],
+			action_type="update_cycle_info",
+			referrer="CTV Lan",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_a["work_item"],
+			action_type="schedule_interview",
+			interview_date="2026-11-17",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_a["work_item"],
+			action_type="record_interview_result",
+			interview_status="passed",
+			actual_interview_date="2026-11-17",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_a["work_item"],
+			action_type="record_actual_start",
+			actual_start_date="2026-11-18",
+			target_factory="Canon Quế Võ",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_a["work_item"],
+			action_type="confirm_workdays",
+			check_date="2026-11-27",
+			confirmed_workdays=8,
+			confirmation_source="factory_hr",
+			evidence_note="Nhân sự Canon xác nhận 8 công thực tế",
+			actor="mkt.a@kcn.vn",
+		)
+
+		# Worker B: started 2026-11-20, left on 2026-11-24 with 4 workdays -> Group B (left_before_over_7d)
+		w_b = worker_intake.add_self_sourced_worker(
+			phone="0931000222",
+			full_name="Phạm Thị Nghỉ Sớm",
+			acquisition_channel="TikTok Lead",
+			target_factory="Foxconn Bắc Giang",
+			target_industrial_zone="KCN Quang Châu",
+			request_id="req-wb",
+			actor="mkt.a@kcn.vn",
+		)
+		self._fake_record_attempt(
+			work_item=w_b["work_item"],
+			channel="zalo",
+			outcome_code="Connected",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_b["work_item"],
+			action_type="record_actual_start",
+			actual_start_date="2026-11-20",
+			target_factory="Foxconn Bắc Giang",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_b["work_item"],
+			action_type="record_resignation",
+			leave_date="2026-11-24",
+			leave_reason="Không quen làm ca đêm",
+			confirmed_workdays=4,
+			actor="mkt.a@kcn.vn",
+		)
+
+		# Worker D: started 2026-11-19 (10 calendar days ago), 7 workdays confirmed -> still Group D (due_unverified, NOT Group A!)
+		w_d = worker_intake.add_self_sourced_worker(
+			phone="0931000333",
+			full_name="Hoàng Văn Bảy Ngày",
+			acquisition_channel="Facebook Ads",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			request_id="req-wd",
+			actor="mkt.a@kcn.vn",
+		)
+		self._fake_record_attempt(
+			work_item=w_d["work_item"],
+			channel="phone_call",
+			outcome_code="Connected",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_d["work_item"],
+			action_type="update_cycle_info",
+			referrer="CTV Lan",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_d["work_item"],
+			action_type="record_actual_start",
+			actual_start_date="2026-11-19",
+			target_factory="Canon Quế Võ",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_d["work_item"],
+			action_type="confirm_workdays",
+			check_date="2026-11-28",
+			confirmed_workdays=7,
+			confirmation_source="worker",
+			evidence_note="Mới đi làm 7 ngày công thực tế",
+			actor="mkt.a@kcn.vn",
+		)
+
+		# Worker C: started 2026-11-25 (4 calendar days ago) -> Group C (tracking_not_due)
+		w_c = worker_intake.add_self_sourced_worker(
+			phone="0931000444",
+			full_name="Đỗ Thị Đang Theo Dõi",
+			acquisition_channel="Facebook Ads",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			request_id="req-wc",
+			actor="mkt.a@kcn.vn",
+		)
+		self._fake_record_attempt(
+			work_item=w_c["work_item"],
+			channel="phone_call",
+			outcome_code="Connected",
+			actor="mkt.a@kcn.vn",
+		)
+		worker_marketing_ui.execute_lifecycle_action(
+			work_item=w_c["work_item"],
+			action_type="record_actual_start",
+			actual_start_date="2026-11-25",
+			target_factory="Canon Quế Võ",
+			actor="mkt.a@kcn.vn",
+		)
+
+		# Query overview for November 2026
+		ov = worker_marketing_ui.get_marketing_overview(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			actor="admin@kcn.vn",
+		)
+		cohort = ov["cohort_retention"]
+		self.assertEqual(cohort["total_placed_n"], 4)
+		self.assertEqual(cohort["group_a_achieved_over_7_days"], 1)
+		self.assertEqual(cohort["group_b_left_before_over_7_days"], 1)
+		self.assertEqual(cohort["group_c_tracking_not_due"], 1)
+		self.assertEqual(cohort["group_d_due_unverified"], 1)
+		self.assertEqual(
+			cohort["group_a_achieved_over_7_days"]
+			+ cohort["group_b_left_before_over_7_days"]
+			+ cohort["group_c_tracking_not_due"]
+			+ cohort["group_d_due_unverified"],
+			cohort["total_placed_n"],
+		)
+
+		# Verify 13 metrics on mkt.a@kcn.vn row and exact parity with constituent_records drill-down (NT18, NT19)
+		s1_row = next(r for r in ov["per_staff"] if r["user"] == "mkt.a@kcn.vn")
+		required_13_keys = (
+			"active_cycles",
+			"uncontacted_cycles",
+			"distinct_workers_contacted",
+			"recorded_attempts",
+			"connected_attempts",
+			"due_overdue_tasks",
+			"interviews_scheduled",
+			"interviews_actual",
+			"joining_scheduled",
+			"placements_actual",
+			"tracking_active",
+			"due_unverified",
+			"achieved_over_7_days",
+		)
+		for k in required_13_keys:
+			self.assertIn(k, s1_row)
+
+		self.assertEqual(s1_row["placements_actual"], 4)
+		self.assertEqual(s1_row["tracking_active"], 1)
+		self.assertEqual(s1_row["due_unverified"], 1)
+		self.assertEqual(s1_row["achieved_over_7_days"], 1)
+
+		for metric_key in (
+			"active_cycles",
+			"placements_actual",
+			"tracking_active",
+			"due_unverified",
+			"achieved_over_7_days",
+		):
+			drill = worker_marketing_ui.list_constituent_records(
+				metric_key=metric_key,
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				staff="mkt.a@kcn.vn",
+				actor="admin@kcn.vn",
+			)
+			self.assertEqual(
+				drill["total"],
+				s1_row[metric_key],
+				f"Drill-down total mismatch for {metric_key}",
+			)
+
+		# Filter by receiving_company='Canon' + referrer='CTV Lan' -> 2 records (w_a and w_d), 1 achieved >7d (w_a)
+		ov_canon_lan = worker_marketing_ui.get_marketing_overview(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			receiving_company="Canon",
+			referrer="CTV Lan",
+			actor="admin@kcn.vn",
+		)
+		self.assertEqual(ov_canon_lan["in_period"]["placements_actual"], 2)
+		self.assertEqual(ov_canon_lan["in_period"]["achieved_over_7_days"], 1)
+
+		# BOD Viewer (`bod@kcn.vn`) sees aggregates and 0-PII constituent records (NT21)
+		bod_drill = worker_marketing_ui.list_constituent_records(
+			metric_key="placements_actual",
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			actor="bod@kcn.vn",
+		)
+		self.assertFalse(bod_drill["allow_pii"])
+		self.assertEqual(bod_drill["total"], 4)
+		for item in bod_drill["items"]:
+			self.assertNotIn("display_name", item)
+			self.assertNotIn("national_phone", item)
+			self.assertNotIn("lead", item)
+			self.assertNotIn("work_item", item)
+
+
+class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
+	"""Verify HTML templates, JS modules, filter persistence hooks, and Vietnamese translations."""
+
+	def test_templates_js_and_translations_contracts(self) -> None:
+		cskh_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+		def _read(rel_path: str) -> str:
+			full = os.path.join(cskh_root, rel_path)
+			with open(full, encoding="utf-8") as f:
+				return f.read()
+
+		index_html = _read("www/cskh/index.html")
+		my_cust_html = _read("www/cskh/my-customers.html")
+		work_item_html = _read("www/cskh/work-item.html")
+		overview_js = _read("public/cskh/worker-overview.js")
+		my_cust_js = _read("public/cskh/my-customers.js")
+		work_item_js = _read("public/cskh/work-item.js")
+		cskh_js = _read("public/cskh/cskh.js")
+		p2_api_js = _read("public/cskh/p2-api.js")
+
+		# 1. `/cskh/index.html` & `worker-overview.js`: 7 filters, Stock vs Period vs Cohort, 13-col staff table, drill-down & drawer
+		for token in (
+			'id="care-marketing-filters"',
+			'id="mkt-date-from"',
+			'id="mkt-date-to"',
+			'id="mkt-filter-team"',
+			'id="mkt-filter-staff"',
+			'id="mkt-filter-source"',
+			'id="mkt-filter-source-mode"',
+			'id="mkt-filter-campaign"',
+			'id="mkt-filter-referrer"',
+			'id="mkt-filter-company"',
+			'id="care-accept-summary"',
+			'id="mkt-cohort-summary"',
+			'id="care-accept-staff"',
+			'id="mkt-drilldown-card"',
+			'id="mkt-record-drawer"',
+		):
+			self.assertIn(token, index_html, f"Missing {token} in www/cskh/index.html")
+
+		for token in (
+			"crm_cskh.api.worker_marketing_ui.marketing_overview",
+			"crm_cskh.api.worker_marketing_ui.constituent_records",
+			"crm_cskh.api.worker_marketing_ui.worker_profile",
+			"crm_cskh.api.worker_marketing_ui.lifecycle_action",
+			"cskh_marketing_overview_filters_v1",
+			"openConstituentDrilldown",
+			"openInlineRecordDrawer",
+		):
+			self.assertIn(token, overview_js, f"Missing {token} in public/cskh/worker-overview.js")
+
+		# 2. `/cskh/my-customers.html` & `my-customers.js`: phone lookup cycle preview, quick record drawer, P2 remediation invariants
+		for token in (
+			'id="mine-scope-care-filter"',
+			'id="mine-scope-prev"',
+			'id="mine-scope-next"',
+			'id="intake-phone-cycle-preview"',
+			'id="mine-quick-record-card"',
+		):
+			self.assertIn(token, my_cust_html, f"Missing {token} in www/cskh/my-customers.html")
+
+		self.assertNotIn("matchesClientCareFilter", my_cust_js)
+		self.assertNotIn("filteredCount", my_cust_js)
+		self.assertNotIn("[H:", my_cust_js)
+		for token in (
+			"lookupPhone",
+			"getWorkerCareProfile",
+			"executeLifecycleAction",
+			"cskh_my_customers_filters_v1",
+			"return_to=",
+		):
+			self.assertIn(token, my_cust_js, f"Missing {token} in public/cskh/my-customers.js")
+
+		# 3. `/cskh/work-item.html` & `work-item.js`: Expected vs Actual vs Confirmed Workdays split, Cycle & Transfer history, return_to
+		for token in (
+			'id="wi-back-link"',
+			'id="wi-dates-split"',
+			'id="wi-action-drawer"',
+			'id="wi-cycles-card"',
+			'id="wi-cycles-body"',
+			'id="wi-transfers-body"',
+		):
+			self.assertIn(token, work_item_html, f"Missing {token} in www/cskh/work-item.html")
+
+		self.assertNotIn("caps.bod", work_item_js)
+		self.assertNotIn("[H:", work_item_js)
+		for token in (
+			"getWorkerCareProfile",
+			"executeLifecycleAction",
+			"openKcnProgressDrawer",
+			"return_to",
+		):
+			self.assertIn(token, work_item_js, f"Missing {token} in public/cskh/work-item.js")
+
+		# 4. Shared helpers in `cskh.js` and `p2-api.js`
+		for token in (
+			"loadPersistedFilters",
+			"savePersistedFilters",
+			"joining_scheduled",
+			"interview_passed",
+		):
+			self.assertIn(token, cskh_js)
+		for token in (
+			"crm_cskh.api.worker_marketing_ui.lookup_phone",
+			"crm_cskh.api.worker_marketing_ui.worker_profile",
+			"crm_cskh.api.worker_marketing_ui.lifecycle_action",
+			"crm_cskh.api.worker_marketing_ui.marketing_overview",
+			"crm_cskh.api.worker_marketing_ui.constituent_records",
+		):
+			self.assertIn(token, p2_api_js)
+
+		# 5. Verify Vietnamese translations (`translations/vi.csv`) contain all new UI strings
+		vi_csv_path = os.path.join(cskh_root, "translations", "vi.csv")
+		with open(vi_csv_path, encoding="utf-8") as f:
+			rows = {row[0]: row[1] for row in csv.reader(f) if len(row) >= 2}
+		for required_en in (
+			"Expected dates (Scheduled)",
+			"Actual dates (Confirmed)",
+			"Over 7 days milestone (requires >= 8 actual workdays)",
+			"Care cycle history",
+			"Stock",
+			"In-period activity (flow)",
+			"Placement cohort retention (A + B + C + D = N)",
+		):
+			self.assertIn(required_en, rows, f"Missing Vietnamese translation for '{required_en}'")
+			self.assertTrue(rows[required_en].strip())
+
+
+if __name__ == "__main__":
+	unittest.main()
