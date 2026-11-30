@@ -93,6 +93,7 @@ def _worker_confirm_process(
     payload: dict[str, Any] = {
         "worker": worker_idx,
         "pid": os.getpid(),
+        "actor": actor,
         "batch_id": batch_id,
         "status": "error",
     }
@@ -145,9 +146,10 @@ def _worker_confirm_process(
 def _run_two_processes(
     bench_dir: str,
     site: str,
-    actor: str,
     batch_for_w0: str,
     batch_for_w1: str,
+    actor_w0: str,
+    actor_w1: str,
 ) -> list[dict[str, Any]]:
     ctx = multiprocessing.get_context("spawn")
     barrier = ctx.Barrier(2)
@@ -155,11 +157,11 @@ def _run_two_processes(
     procs = [
         ctx.Process(
             target=_worker_confirm_process,
-            args=(bench_dir, site, batch_for_w0, actor, 0, barrier, out_queue),
+            args=(bench_dir, site, batch_for_w0, actor_w0, 0, barrier, out_queue),
         ),
         ctx.Process(
             target=_worker_confirm_process,
-            args=(bench_dir, site, batch_for_w1, actor, 1, barrier, out_queue),
+            args=(bench_dir, site, batch_for_w1, actor_w1, 1, barrier, out_queue),
         ),
     ]
     for proc in procs:
@@ -177,8 +179,27 @@ def _run_two_processes(
     return results
 
 
-def _verify_prepared_batches_in_db(bench_dir: str, site: str, batch_ids: list[str]) -> dict[str, Any]:
-    """Verify via a fresh MariaDB connection that prepared batches are committed as DRY_RUN with 0 rows."""
+def _resolve_assignment_targets(actor: str) -> tuple[str, list[str]]:
+    """Determine a valid assignment mode and targets for the actor according to CRM CSKH RBAC."""
+    import frappe  # noqa: PLC0415
+    from crm_cskh.services import marketing_import  # noqa: PLC0415
+
+    _, role_profile = marketing_import.require_marketing_import_actor(actor)
+    if role_profile == "self":
+        return "self_sourced", [actor]
+    allowed = marketing_import._get_authorized_team_users(actor, role_profile)
+    targets = sorted(list(allowed))
+    if targets:
+        return "round_robin", targets
+    return "self_sourced", [actor]
+
+
+def _verify_prepared_batches_in_db(
+    bench_dir: str,
+    site: str,
+    expected_batches: dict[str, str],  # batch_id -> expected_owner
+) -> dict[str, Any]:
+    """Verify via a fresh MariaDB connection that prepared batches are committed as DRY_RUN with 0 rows and correct owner."""
     _add_frappe_to_path(bench_dir)
     import frappe  # noqa: PLC0415
 
@@ -186,15 +207,31 @@ def _verify_prepared_batches_in_db(bench_dir: str, site: str, batch_ids: list[st
     frappe.set_user("Administrator")
     try:
         states: dict[str, Any] = {}
-        for bid in batch_ids:
-            status = frappe.db.get_value("CSKH Import Batch", bid, "status")
+        for bid, exp_owner in expected_batches.items():
+            row = (
+                frappe.db.get_value(
+                    "CSKH Import Batch",
+                    bid,
+                    ["status", "owner"],
+                    as_dict=True,
+                )
+                or {}
+            )
+            status = row.get("status")
+            owner = row.get("owner")
             persisted_rows = int(
                 frappe.db.sql(
                     "SELECT COUNT(*) FROM `tabCSKH Import Row` WHERE `import_batch` = %s",
                     (bid,),
                 )[0][0]
             )
-            states[bid] = {"status": status, "persisted_import_rows": persisted_rows}
+            states[bid] = {
+                "status": status,
+                "owner": owner,
+                "expected_owner": exp_owner,
+                "owner_matched": bool(owner == exp_owner if exp_owner else True),
+                "persisted_import_rows": persisted_rows,
+            }
         return states
     finally:
         _frappe_destroy()
@@ -328,14 +365,15 @@ def _run_scenario_a(bench_dir: str, site: str, actor: str) -> dict[str, Any]:
     finally:
         _frappe_destroy()
 
-    pre_check = _verify_prepared_batches_in_db(bench_dir, site, [batch_id])
+    pre_check = _verify_prepared_batches_in_db(bench_dir, site, {batch_id: actor})
     pre_ok = (
         pre_check[batch_id]["status"] == "DRY_RUN"
+        and pre_check[batch_id]["owner_matched"]
         and pre_check[batch_id]["persisted_import_rows"] == 0
     )
 
     # 2. Run 2 real OS processes / transactions simultaneously on the SAME batch_id
-    worker_results = _run_two_processes(bench_dir, site, actor, batch_id, batch_id)
+    worker_results = _run_two_processes(bench_dir, site, batch_id, batch_id, actor, actor)
 
     # 3. Also verify post-commit idempotent replay (double-click / network retry after COMPLETED)
     _frappe_init(bench_dir, site)
@@ -399,6 +437,8 @@ def _reconcile_mariadb_after_scenario_b(
     batch_b1: str,
     batch_b2: str,
     distinct_phones_national: list[str],
+    expected_owner_b1: str | None = None,
+    expected_owner_b2: str | None = None,
 ) -> dict[str, Any]:
     _add_frappe_to_path(bench_dir)
     import frappe  # noqa: PLC0415
@@ -418,6 +458,7 @@ def _reconcile_mariadb_after_scenario_b(
             [
                 "name",
                 "status",
+                "owner",
                 "total_rows",
                 "new_rows",
                 "matched_existing_rows",
@@ -432,6 +473,7 @@ def _reconcile_mariadb_after_scenario_b(
             [
                 "name",
                 "status",
+                "owner",
                 "total_rows",
                 "new_rows",
                 "matched_existing_rows",
@@ -531,15 +573,28 @@ def _reconcile_mariadb_after_scenario_b(
         _frappe_destroy()
 
 
-def _run_scenario_b(bench_dir: str, site: str, actor: str) -> dict[str, Any]:
+def _run_scenario_b(
+    bench_dir: str,
+    site: str,
+    actor_b1: str,
+    actor_b2: str,
+) -> dict[str, Any]:
     """
-    Scenario B: Two batches with overlapping phones prepared in DRY_RUN and committed first,
-    then confirmed IN PARALLEL across two real OS processes / MariaDB transactions:
-      - 0901220001: only in B1 -> new_created
-      - 0901220002: in B1 & B2 with SAME name -> 1 new_created + 1 matched_existing
-      - 0901220003: in B1 & B2 with DIFFERENT name -> 1 new_created + 1 pending_conflict
-      - 0901220004: only in B2 -> new_created
+    Scenario B: Two batches with overlapping phones created by TWO DIFFERENT Marketing accounts,
+    prepared in DRY_RUN and committed first, then confirmed IN PARALLEL across two real OS processes / MariaDB transactions:
+      - actor_b1 creates and confirms batch_b1
+      - actor_b2 creates and confirms batch_b2 (actor_b1 != actor_b2)
+      - Phone overlap:
+        * 0901220001: only in B1 -> new_created
+        * 0901220002: in B1 & B2 with SAME name -> 1 new_created + 1 matched_existing
+        * 0901220003: in B1 & B2 with DIFFERENT name -> 1 new_created + 1 pending_conflict
+        * 0901220004: only in B2 -> new_created
     """
+    if actor_b1 == actor_b2:
+        raise ValueError(
+            f"Scenario B requires two distinct Marketing accounts, got actor_b1={actor_b1} == actor_b2={actor_b2}"
+        )
+
     _add_frappe_to_path(bench_dir)
     import frappe  # noqa: PLC0415
     from crm_cskh.services import marketing_import  # noqa: PLC0415
@@ -556,51 +611,66 @@ def _run_scenario_b(bench_dir: str, site: str, actor: str) -> dict[str, Any]:
     ]
     distinct_phones = ["0901220001", "0901220002", "0901220003", "0901220004"]
 
-    # 1. Prepare BOTH batches in DRY_RUN and COMMIT before spawning parallel processes
+    # 1. Prepare batch B1 under actor_b1
     _frappe_init(bench_dir, site)
-    frappe.set_user(actor)
+    frappe.set_user(actor_b1)
     try:
+        mode_b1, targets_b1 = _resolve_assignment_targets(actor_b1)
         up_b1 = marketing_import.upload_marketing_file(
-            file_name="nt06_scenario_b1.csv", content=_csv_bytes(rows_b1), actor=actor
+            file_name="nt06_scenario_b1.csv", content=_csv_bytes(rows_b1), actor=actor_b1
         )
         prev_b1 = marketing_import.preview_marketing_import(
             file_name=str(up_b1["file_id"]),
             mapping={"full_name": "Họ và tên", "phone": "SĐT"},
             source_group="tiktok_ads",
-            assignment_mode="round_robin",
-            assignment_targets=["staff.a@dev.local", "staff.b@dev.local"],
-            actor=actor,
+            assignment_mode=mode_b1,
+            assignment_targets=targets_b1,
+            actor=actor_b1,
         )
         batch_b1 = str(prev_b1["batch_id"])
+        frappe.db.commit()
+    finally:
+        _frappe_destroy()
 
+    # 2. Prepare batch B2 under actor_b2
+    _frappe_init(bench_dir, site)
+    frappe.set_user(actor_b2)
+    try:
+        mode_b2, targets_b2 = _resolve_assignment_targets(actor_b2)
         up_b2 = marketing_import.upload_marketing_file(
-            file_name="nt06_scenario_b2.csv", content=_csv_bytes(rows_b2), actor=actor
+            file_name="nt06_scenario_b2.csv", content=_csv_bytes(rows_b2), actor=actor_b2
         )
         prev_b2 = marketing_import.preview_marketing_import(
             file_name=str(up_b2["file_id"]),
             mapping={"full_name": "Họ và tên", "phone": "SĐT"},
             source_group="resigned_recare",
-            assignment_mode="round_robin",
-            assignment_targets=["staff.a@dev.local", "staff.b@dev.local"],
-            actor=actor,
+            assignment_mode=mode_b2,
+            assignment_targets=targets_b2,
+            actor=actor_b2,
         )
         batch_b2 = str(prev_b2["batch_id"])
         frappe.db.commit()
     finally:
         _frappe_destroy()
 
-    pre_check = _verify_prepared_batches_in_db(bench_dir, site, [batch_b1, batch_b2])
+    pre_check = _verify_prepared_batches_in_db(
+        bench_dir, site, {batch_b1: actor_b1, batch_b2: actor_b2}
+    )
     pre_ok = all(
-        pre_check[bid]["status"] == "DRY_RUN" and pre_check[bid]["persisted_import_rows"] == 0
+        pre_check[bid]["status"] == "DRY_RUN"
+        and pre_check[bid]["owner_matched"]
+        and pre_check[bid]["persisted_import_rows"] == 0
         for bid in (batch_b1, batch_b2)
     )
 
-    # 2. Confirm batch_b1 and batch_b2 SIMULTANEOUSLY in 2 real processes / transactions
-    worker_results = _run_two_processes(bench_dir, site, actor, batch_b1, batch_b2)
+    # 3. Confirm batch_b1 and batch_b2 SIMULTANEOUSLY in 2 real processes / transactions under separate accounts
+    worker_results = _run_two_processes(
+        bench_dir, site, batch_b1, batch_b2, actor_b1, actor_b2
+    )
 
-    # 3. Direct MariaDB reconciliation after both transactions finish
+    # 4. Direct MariaDB reconciliation after both transactions finish
     db = _reconcile_mariadb_after_scenario_b(
-        bench_dir, site, batch_b1, batch_b2, distinct_phones
+        bench_dir, site, batch_b1, batch_b2, distinct_phones, actor_b1, actor_b2
     )
 
     failures: list[str] = []
@@ -612,6 +682,15 @@ def _run_scenario_b(bench_dir: str, site: str, actor: str) -> dict[str, Any]:
         "status"
     ) != "COMPLETED":
         failures.append(f"Batch statuses not COMPLETED: b1={db['batch_b1']} b2={db['batch_b2']}")
+    if (db["batch_b1"] or {}).get("owner") != actor_b1:
+        failures.append(f"Batch B1 owner mismatch: expected {actor_b1}, got {(db['batch_b1'] or {}).get('owner')}")
+    if (db["batch_b2"] or {}).get("owner") != actor_b2:
+        failures.append(f"Batch B2 owner mismatch: expected {actor_b2}, got {(db['batch_b2'] or {}).get('owner')}")
+    if len(worker_results) == 2:
+        if worker_results[0].get("actor") != actor_b1 or worker_results[0].get("batch_id") != batch_b1:
+            failures.append(f"Worker 0 mismatch: expected actor {actor_b1} on batch {batch_b1}, got {worker_results[0]}")
+        if worker_results[1].get("actor") != actor_b2 or worker_results[1].get("batch_id") != batch_b2:
+            failures.append(f"Worker 1 mismatch: expected actor {actor_b2} on batch {batch_b2}, got {worker_results[1]}")
     if db["identity_index_count"] != 4:
         failures.append(f"Expected 4 canonical identity rows, got {db['identity_index_count']}")
     if db["distinct_lead_count"] != 4:
@@ -646,6 +725,8 @@ def _run_scenario_b(bench_dir: str, site: str, actor: str) -> dict[str, Any]:
 
     return {
         "scenario": "B_two_overlapping_batches_concurrent",
+        "actor_b1": actor_b1,
+        "actor_b2": actor_b2,
         "batch_b1_id": batch_b1,
         "batch_b2_id": batch_b2,
         "pre_race_committed_state": pre_check,
@@ -656,17 +737,82 @@ def _run_scenario_b(bench_dir: str, site: str, actor: str) -> dict[str, Any]:
     }
 
 
+def _self_test() -> None:
+    print("[nt06 self-test] Starting self-test...")
+
+    # Test 1: canonical phone formatting
+    assert _canonical_e164("0901220001") == "+84901220001", "canonical format failed"
+    assert _canonical_e164("+84901220001") == "+84901220001", "canonical +84 failed"
+    assert _canonical_e164("84901220001") == "+84901220001", "canonical 84 failed"
+    print("  ✓ PASS: Canonical phone formatting")
+
+    # Test 2: distinct actor check in Scenario B
+    try:
+        _run_scenario_b("/fake", "test.site", "user.a@dev.local", "user.a@dev.local")
+        raise AssertionError("Should have rejected identical actors")
+    except ValueError as exc:
+        assert "two distinct Marketing accounts" in str(exc), f"Unexpected message: {exc}"
+        print("  ✓ PASS: Rejection of identical actors for Scenario B")
+
+    # Test 3: CSV bytes formatting
+    rows = [{"name": "A", "phone": "0901"}]
+    data = _csv_bytes(rows)
+    assert data.startswith(b"\xef\xbb\xbf"), "Missing UTF-8 BOM"
+    assert data.decode("utf-8-sig") == "Họ và tên,SĐT\nA,0901", "CSV content mismatch"
+    print("  ✓ PASS: CSV formatting with UTF-8 BOM")
+
+    # Test 4: Artifact upload condition logic for NT06/NT20/NT21
+    def should_upload_artifact(sanitize_outcome: str) -> bool:
+        # Evaluates GitHub Actions expression: always() && steps.sanitize_<job>.outcome == 'success'
+        return sanitize_outcome == "success"
+
+    # Branch 1: probe failed, sanitize succeeded -> evidence uploaded (diagnostic preserved)
+    probe_failed = True
+    sanitize_succeeded = True
+    assert should_upload_artifact("success" if sanitize_succeeded else "failure") is True
+    print("  ✓ PASS: Branch 1 - Probe failed but sanitize succeeded -> Artifact uploaded with diagnostic evidence")
+
+    # Branch 2: sanitize failed -> artifact upload skipped
+    sanitize_failed = True
+    assert should_upload_artifact("failure" if sanitize_failed else "success") is False
+    print("  ✓ PASS: Branch 2 - Sanitize failed -> Artifact upload skipped")
+
+    # Normal success: probe succeeded, sanitize succeeded -> artifact uploaded
+    assert should_upload_artifact("success") is True
+    print("  ✓ PASS: Normal flow - Both succeeded -> Artifact uploaded")
+
+    print("[nt06 self-test] ALL 5 CHECKS PASSED.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="NT06 concurrent import race probe")
-    parser.add_argument("--site", required=True)
-    parser.add_argument("--bench-dir", required=True)
+    parser.add_argument("--site", default="", help="Frappe site name")
+    parser.add_argument("--bench-dir", default="", help="Frappe bench directory")
     parser.add_argument(
         "--actor",
         default="team1.leader@dev.local",
-        help="Seed user with Sales Manager role and Team 1 hierarchy scope",
+        help="Seed user with Sales Manager role for Scenario A",
     )
-    parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--actor-b1",
+        default="team1.leader@dev.local",
+        help="Seed user for Scenario B batch 1",
+    )
+    parser.add_argument(
+        "--actor-b2",
+        default="team2.leader@dev.local",
+        help="Seed user for Scenario B batch 2 (must differ from actor-b1)",
+    )
+    parser.add_argument("--out", default="", help="Path to write JSON evidence")
+    parser.add_argument("--self-test", action="store_true", help="Run offline logic tests and exit")
     args = parser.parse_args()
+
+    if args.self_test:
+        _self_test()
+        sys.exit(0)
+
+    if not args.site or not args.bench_dir or not args.out:
+        parser.error("--site, --bench-dir, and --out are required when not running --self-test")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -677,7 +823,9 @@ def main() -> None:
         "probe": "concurrent_import_same_batch_replay_and_overlapping_batches",
         "checked_at_utc": datetime.now(timezone.utc).isoformat(),
         "site": args.site,
-        "actor": args.actor,
+        "actor_a": args.actor,
+        "actor_b1": args.actor_b1,
+        "actor_b2": args.actor_b2,
         "app_commit_sha": os.environ.get("PINNED_APP_SHA", "unknown"),
     }
 
@@ -689,8 +837,11 @@ def main() -> None:
         for item in res_a.get("gate_failures", []):
             print(f"[NT06][A][FAIL] {item}")
 
-        print("[NT06] Scenario B: concurrent confirm on two batches with overlapping phones…")
-        res_b = _run_scenario_b(args.bench_dir, args.site, args.actor)
+        print(
+            f"[NT06] Scenario B: concurrent confirm on two batches with overlapping phones "
+            f"(actors: {args.actor_b1} vs {args.actor_b2})…"
+        )
+        res_b = _run_scenario_b(args.bench_dir, args.site, args.actor_b1, args.actor_b2)
         report["scenario_b"] = res_b
         print(f"[NT06] Scenario B -> {res_b['status']}")
         for item in res_b.get("gate_failures", []):

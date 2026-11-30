@@ -117,6 +117,8 @@ jobs:
           do
             test -f "$f" && echo "HOST_PATH_OK $f" || { echo "MISSING $f" >&2; exit 1; }
           done
+          python3 deploy/dev/nt06_concurrent_import.py --self-test
+          python3 deploy/dev/ci_sanitize_evidence.py --self-test
           python3 deploy/dev/nt21_backup_restore_verify.py --self-test
 
   # ---------------------------------------------------------------------------
@@ -225,6 +227,8 @@ jobs:
               --site nt06-ci.localhost \
               --bench-dir /workspace/frappe-bench \
               --actor team1.leader@dev.local \
+              --actor-b1 team1.leader@dev.local \
+              --actor-b2 team2.leader@dev.local \
               --out /tmp/nt06-evidence/nt06-probe-result.json
           '; then
             rc=0
@@ -237,6 +241,7 @@ jobs:
           exit "$rc"
 
       - name: "Sanitize NT06 evidence"
+        id: sanitize_nt06
         if: always()
         shell: bash
         env:
@@ -255,7 +260,7 @@ jobs:
             --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,seed=$STEP_SEED,nt06_unit=$STEP_NT06_UNIT,nt06_probe=$STEP_NT06_PROBE"
 
       - name: "Upload NT06 evidence"
-        if: always()
+        if: always() && steps.sanitize_nt06.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: "nt06-evidence-${{ github.run_id }}"
@@ -271,11 +276,13 @@ jobs:
           STEP_SEED: ${{ steps.seed.outcome }}
           STEP_NT06_UNIT: ${{ steps.nt06_unit.outcome }}
           STEP_NT06_PROBE: ${{ steps.nt06_probe.outcome }}
+          STEP_SANITIZE_NT06: ${{ steps.sanitize_nt06.outcome }}
         run: |
           test "$STEP_CONTAINER_PATHS" = success
           test "$STEP_SEED" = success
           test "$STEP_NT06_UNIT" = success
           test "$STEP_NT06_PROBE" = success
+          test "$STEP_SANITIZE_NT06" = success
 
       - name: "Show NT06 stack logs on failure"
         if: failure()
@@ -548,6 +555,7 @@ jobs:
           exit "$rc"
 
       - name: "Sanitize NT20 evidence"
+        id: sanitize_nt20
         if: always()
         shell: bash
         env:
@@ -569,7 +577,7 @@ jobs:
             --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,seed=$STEP_SEED,runtime_daemons=$STEP_DAEMONS,nt20_smoke=$STEP_SMOKE,nt20_seed_load=$STEP_SEED_LOAD,nt20_load=$STEP_LOAD,nt20_scheduler=$STEP_SCHEDULER"
 
       - name: "Upload NT20 evidence"
-        if: always()
+        if: always() && steps.sanitize_nt20.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: "nt20-evidence-${{ github.run_id }}"
@@ -588,6 +596,7 @@ jobs:
           STEP_SEED_LOAD: ${{ steps.nt20_seed_load.outcome }}
           STEP_LOAD: ${{ steps.nt20_load.outcome }}
           STEP_SCHEDULER: ${{ steps.nt20_scheduler.outcome }}
+          STEP_SANITIZE_NT20: ${{ steps.sanitize_nt20.outcome }}
         run: |
           test "$STEP_CONTAINER_PATHS" = success
           test "$STEP_SEED" = success
@@ -596,6 +605,7 @@ jobs:
           test "$STEP_SEED_LOAD" = success
           test "$STEP_LOAD" = success
           test "$STEP_SCHEDULER" = success
+          test "$STEP_SANITIZE_NT20" = success
 
       - name: "Show NT20 stack logs on failure"
         if: failure()
@@ -762,6 +772,7 @@ jobs:
           exit "$rc"
 
       - name: "Sanitize NT21 evidence"
+        id: sanitize_nt21
         if: always()
         shell: bash
         env:
@@ -781,7 +792,7 @@ jobs:
             --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,prepare_src=$STEP_PREPARE_SRC,backup=$STEP_BACKUP,restore_migrate=$STEP_RESTORE_MIGRATE,nt21_verify=$STEP_NT21_VERIFY"
 
       - name: "Upload NT21 evidence"
-        if: always()
+        if: always() && steps.sanitize_nt21.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: "nt21-evidence-${{ github.run_id }}"
@@ -798,12 +809,14 @@ jobs:
           STEP_BACKUP: ${{ steps.backup.outcome }}
           STEP_RESTORE_MIGRATE: ${{ steps.restore_migrate.outcome }}
           STEP_NT21_VERIFY: ${{ steps.nt21_verify.outcome }}
+          STEP_SANITIZE_NT21: ${{ steps.sanitize_nt21.outcome }}
         run: |
           test "$STEP_CONTAINER_PATHS" = success
           test "$STEP_PREPARE_SRC" = success
           test "$STEP_BACKUP" = success
           test "$STEP_RESTORE_MIGRATE" = success
           test "$STEP_NT21_VERIFY" = success
+          test "$STEP_SANITIZE_NT21" = success
 
       - name: "Show NT21 stack logs on failure"
         if: failure()
