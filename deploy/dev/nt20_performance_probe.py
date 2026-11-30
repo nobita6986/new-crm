@@ -27,6 +27,7 @@ import http.cookiejar
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -75,20 +76,121 @@ def _frappe_destroy() -> None:
         pass
 
 
-def _host_specs() -> dict[str, Any]:
+def _host_specs(bench_dir: str | None = None, innodb_buffer_pool_mib: float | None = None) -> dict[str, Any]:
     mem_total_mib = 0.0
+    mem_avail_mib = 0.0
     meminfo = Path("/proc/meminfo")
     if meminfo.is_file():
         for ln in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
             if ln.startswith("MemTotal:"):
                 mem_total_mib = round(int(ln.split()[1]) / 1024.0, 1)
-                break
-    return {
+            elif ln.startswith("MemAvailable:"):
+                mem_avail_mib = round(int(ln.split()[1]) / 1024.0, 1)
+    probe_dir = Path(bench_dir) if bench_dir and Path(bench_dir).exists() else Path("/")
+    try:
+        du = shutil.disk_usage(probe_dir)
+        disk_total_gib = round(du.total / (1024.0 ** 3), 2)
+        disk_free_gib = round(du.free / (1024.0 ** 3), 2)
+    except OSError:
+        disk_total_gib = 0.0
+        disk_free_gib = 0.0
+    specs: dict[str, Any] = {
         "cpu_count": os.cpu_count() or 1,
         "mem_total_mib": mem_total_mib,
+        "mem_available_mib": mem_avail_mib,
+        "disk_total_gib": disk_total_gib,
+        "disk_free_gib": disk_free_gib,
         "gunicorn_workers": int(os.environ.get("GUNICORN_WORKERS", "4")),
         "gunicorn_threads": int(os.environ.get("GUNICORN_THREADS", "4")),
     }
+    if innodb_buffer_pool_mib is not None:
+        specs["mariadb_innodb_buffer_pool_mib"] = innodb_buffer_pool_mib
+    return specs
+
+
+def _query_innodb_buffer_pool_mib(frappe_mod: Any) -> float | None:
+    try:
+        res = frappe_mod.db.sql("SELECT @@innodb_buffer_pool_size")
+        if res and res[0] and res[0][0] is not None:
+            return round(float(res[0][0]) / (1024.0 * 1024.0), 1)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _build_runner_sizing_recommendation(
+    host_specs: dict[str, Any],
+    *,
+    stage: str,
+    endpoint_results: list[dict[str, Any]] | None = None,
+    failure_detail: str = "",
+) -> dict[str, Any]:
+    """Build actionable runner & DB sizing advice whenever 100k/1M/20-session targets strain the host."""
+    slow_eps = [
+        {
+            "endpoint_id": r["endpoint_id"],
+            "p95_ms": r["p95_ms"],
+            "threshold_ms": r["p95_threshold_ms"],
+            "error_count": r["error_count"],
+        }
+        for r in (endpoint_results or [])
+        if r.get("status") != "PASS"
+    ]
+    return {
+        "stage": stage,
+        "observed_host_specs": host_specs,
+        "observed_slo_breaches": slow_eps,
+        "failure_detail": failure_detail,
+        "recommended_runner_profile": {
+            "platform": "GitHub Actions Larger Runner or isolated self-hosted Linux runner (ubuntu-24.04)",
+            "min_vcpu": 8,
+            "min_ram_gib": 32,
+            "min_free_ssd_gib": 30,
+            "mariadb_tuning": "--innodb-buffer-pool-size=2G --innodb-log-file-size=512M",
+            "gunicorn_topology": "4 workers x 4 gthreads (16 concurrent web threads)",
+        },
+    }
+
+
+def resolve_single_batch_work_item(
+    frappe_mod: Any,
+    batch_id: str,
+    raw_phone: str,
+    *,
+    expected_row_number: int | None = 2,
+) -> str:
+    """
+    Resolve the exact `CSKH Work Item` created for `(batch_id, normalized_phone)`.
+    In a CSV with a header on row 1, the first data row is stored at `row_number = 2` (NOT 1).
+    Fails closed unless EXACTLY ONE row matches and points to an existing `CSKH Work Item`.
+    """
+    from crm_cskh.services.phone_identity import normalize_vn_phone  # noqa: PLC0415
+
+    norm_phone = normalize_vn_phone(raw_phone)
+    rows = frappe_mod.db.sql(
+        "SELECT `name`, `row_number`, `row_outcome`, `normalized_phone`, `created_work_item` "
+        "FROM `tabCSKH Import Row` "
+        "WHERE `import_batch` = %s AND `normalized_phone` = %s",
+        (batch_id, norm_phone),
+        as_dict=True,
+    )
+    if len(rows) != 1:
+        raise RuntimeError(
+            f"Expected exactly 1 CSKH Import Row for batch={batch_id!r}, "
+            f"normalized_phone={norm_phone!r}; found {len(rows)}: {rows}"
+        )
+    row = rows[0]
+    if expected_row_number is not None and int(row.get("row_number") or 0) != expected_row_number:
+        raise RuntimeError(
+            f"Headered CSV row_number mismatch for batch={batch_id!r}, phone={norm_phone!r}: "
+            f"expected row_number={expected_row_number}, got {row.get('row_number')}"
+        )
+    wi_id = str(row.get("created_work_item") or "").strip()
+    if not wi_id or wi_id == "None" or not frappe_mod.db.exists("CSKH Work Item", wi_id):
+        raise RuntimeError(
+            f"Import row {row.get('name')!r} did not yield a valid single CSKH Work Item: {row}"
+        )
+    return wi_id
 
 
 def _load_seed_password() -> str:
@@ -738,6 +840,8 @@ def run_seed_load(args: argparse.Namespace, report: dict[str, Any]) -> bool:
             "operational_session_users": len(_get_20_session_users()),
         }
         p2_rec = reconcile_p2_invariants()
+        bp_mib = _query_innodb_buffer_pool_mib(frappe)
+        h_specs = _host_specs(args.bench_dir, innodb_buffer_pool_mib=bp_mib)
         elapsed_s = round(time.monotonic() - t0, 2)
 
         ok = (
@@ -748,11 +852,20 @@ def run_seed_load(args: argparse.Namespace, report: dict[str, Any]) -> bool:
             and counts["operational_session_users"] >= TARGET_CONCURRENT_SESSIONS
             and bool(p2_rec.get("ok"))
         )
+        report["host_specs"] = h_specs
         report["seed_elapsed_seconds"] = elapsed_s
         report["dataset_counts"] = counts
         report["p2_reconcile_ok"] = bool(p2_rec.get("ok"))
         report["status"] = "PASS" if ok else "FAIL"
         report["gate_failures"] = [] if ok else [f"Seed counts or invariants failed: {counts} / {p2_rec}"]
+        if not ok:
+            rec = _build_runner_sizing_recommendation(
+                h_specs,
+                stage="seed-load",
+                failure_detail=f"counts={counts} p2_reconcile={p2_rec}",
+            )
+            report["runner_sizing_recommendation"] = rec
+            print(f"[NT20][seed-load][RESOURCE-RECOMMENDATION] {json.dumps(rec, ensure_ascii=False)}")
         return ok
     finally:
         _frappe_destroy()
@@ -773,10 +886,12 @@ def run_load(args: argparse.Namespace, report: dict[str, Any]) -> bool:
             "cskh_work_item": int(frappe.db.count("CSKH Work Item")),
             "cskh_contact_attempt": int(frappe.db.count("CSKH Contact Attempt")),
         }
+        bp_mib = _query_innodb_buffer_pool_mib(frappe)
     finally:
         _frappe_destroy()
 
-    report["host_specs"] = _host_specs()
+    h_specs = _host_specs(args.bench_dir, innodb_buffer_pool_mib=bp_mib)
+    report["host_specs"] = h_specs
     report["dataset_counts"] = db_counts
     if (
         db_counts["crm_lead"] < TARGET_MIN_LEADS
@@ -888,6 +1003,15 @@ def run_load(args: argparse.Namespace, report: dict[str, Any]) -> bool:
     report["endpoint_results"] = endpoint_results
     report["status"] = "PASS" if all_pass else "FAIL"
     report["gate_failures"] = [r["endpoint_id"] for r in endpoint_results if r["status"] != "PASS"]
+    if not all_pass:
+        rec = _build_runner_sizing_recommendation(
+            h_specs,
+            stage="load-100k-1m-20sessions",
+            endpoint_results=endpoint_results,
+            failure_detail=f"SLO breaches on runner: {report['gate_failures']}",
+        )
+        report["runner_sizing_recommendation"] = rec
+        print(f"[NT20][load][RESOURCE-RECOMMENDATION] {json.dumps(rec, ensure_ascii=False)}")
     return all_pass
 
 
@@ -919,15 +1043,15 @@ def _create_placement_with_zero_tasks(
             assignment_targets=["staff.a@dev.local"],
             actor=actor,
         )
-        marketing_import.confirm_marketing_import(str(prev["batch_id"]), actor=actor)
-        wi_id = str(
-            frappe.db.get_value(
-                "CSKH Import Row",
-                {"import_batch": prev["batch_id"], "row_number": 1},
-                "created_work_item",
-            )
+        batch_id = str(prev["batch_id"])
+        marketing_import.confirm_marketing_import(batch_id, actor=actor)
+        # Header is row 1 -> first data row is row 2; look up by (batch_id, normalized_phone) & assert exact 1
+        wi_id = resolve_single_batch_work_item(
+            frappe, batch_id, phone, expected_row_number=2
         )
-        start_d = (date.today() - timedelta(days=8)).isoformat()
+        from frappe.utils import getdate, now_datetime  # noqa: PLC0415
+
+        start_d = (getdate(now_datetime()) - timedelta(days=8)).isoformat()
         plc = marketing_placement.confirm_actual_placement(
             work_item=wi_id,
             actual_start_date=start_d,
@@ -1168,6 +1292,14 @@ def main() -> None:
         report["status"] = "ERROR"
         report["error"] = type(exc).__name__
         report["message"] = str(exc)
+        if args.mode in ("seed-load", "load"):
+            h_specs = report.get("host_specs") or _host_specs(args.bench_dir)
+            report["host_specs"] = h_specs
+            report["runner_sizing_recommendation"] = _build_runner_sizing_recommendation(
+                h_specs,
+                stage=args.mode,
+                failure_detail=f"{type(exc).__name__}: {exc}",
+            )
         _frappe_destroy()
 
     out_path.write_text(

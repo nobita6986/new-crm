@@ -115,6 +115,86 @@ def evaluate_mandatory_rbac_gate(checks: dict[str, dict[str, Any]]) -> tuple[boo
     return (len(failures) == 0), failures
 
 
+def resolve_single_batch_work_item(
+    frappe_mod: Any,
+    batch_id: str,
+    raw_phone: str,
+    *,
+    expected_row_number: int | None = None,
+    expected_assignee: str | None = None,
+) -> str:
+    """
+    Resolve the exact `CSKH Work Item` created for `(batch_id, normalized_phone)`.
+    In a headered CSV (`header_row = 1`), data rows start at `row_number = 2` (NOT 1).
+    Fails closed unless EXACTLY ONE row matches and points to a valid `CSKH Work Item`.
+    """
+    from crm_cskh.services.phone_identity import normalize_vn_phone  # noqa: PLC0415
+
+    norm_phone = normalize_vn_phone(raw_phone)
+    rows = frappe_mod.db.sql(
+        "SELECT `name`, `row_number`, `row_outcome`, `normalized_phone`, `created_work_item` "
+        "FROM `tabCSKH Import Row` "
+        "WHERE `import_batch` = %s AND `normalized_phone` = %s",
+        (batch_id, norm_phone),
+        as_dict=True,
+    )
+    if len(rows) != 1:
+        raise RuntimeError(
+            f"Expected exactly 1 CSKH Import Row for batch={batch_id!r}, "
+            f"normalized_phone={norm_phone!r}; found {len(rows)}: {rows}"
+        )
+    row = rows[0]
+    if expected_row_number is not None and int(row.get("row_number") or 0) != expected_row_number:
+        raise RuntimeError(
+            f"Headered CSV row_number mismatch for batch={batch_id!r}, phone={norm_phone!r}: "
+            f"expected row_number={expected_row_number}, got {row.get('row_number')}"
+        )
+    wi_id = str(row.get("created_work_item") or "").strip()
+    if not wi_id or wi_id == "None" or not frappe_mod.db.exists("CSKH Work Item", wi_id):
+        raise RuntimeError(
+            f"Import row {row.get('name')!r} did not yield a valid single CSKH Work Item: {row}"
+        )
+    if expected_assignee is not None:
+        actual_owner = frappe_mod.db.get_value("CSKH Work Item", wi_id, "assigned_to")
+        if actual_owner != expected_assignee:
+            raise RuntimeError(
+                f"Work Item {wi_id!r} assignee={actual_owner!r} != expected {expected_assignee!r}"
+            )
+    return wi_id
+
+
+def evaluate_bod_worker_phone_access(
+    frappe_mod: Any, forbidden_cls: type[BaseException]
+) -> dict[str, Any]:
+    """
+    Verify BOD Viewer is strictly denied access to `CSKH Worker Phone` without altering app perms:
+      - PASS if `has_permission(..., ptype='read')` is False AND `frappe.get_list('CSKH Worker Phone')`
+        raises `PermissionError` / `Forbidden` (or returns 0 rows when read perm is False).
+      - FAIL if `get_list` returns ANY rows (`len > 0`) OR `has_permission` grants read access.
+    """
+    has_read_perm = bool(
+        frappe_mod.has_permission("CSKH Worker Phone", ptype="read", user="bod.viewer@dev.local")
+    )
+    perm_err_cls = getattr(frappe_mod, "PermissionError", PermissionError)
+    try:
+        rows = frappe_mod.get_list("CSKH Worker Phone", limit_page_length=20)
+    except (perm_err_cls, forbidden_cls) as exc:
+        return {
+            "denied_correctly": (not has_read_perm),
+            "denial_mode": type(exc).__name__,
+            "rows_returned": 0,
+            "has_read_perm": has_read_perm,
+        }
+    rows_cnt = len(rows or [])
+    denied_ok = (rows_cnt == 0) and (not has_read_perm)
+    return {
+        "denied_correctly": denied_ok,
+        "denial_mode": "empty_list_no_read_perm" if denied_ok else "DATA_RETURNED_OR_PERMITTED",
+        "rows_returned": rows_cnt,
+        "has_read_perm": has_read_perm,
+    }
+
+
 def _run_self_test() -> int:
     sample_pass = {k: {"status": "PASS"} for k in MANDATORY_RBAC_KEYS}
     ok1, fail1 = evaluate_mandatory_rbac_gate(sample_pass)
@@ -130,7 +210,45 @@ def _run_self_test() -> int:
     sample_missing = {k: {"status": "PASS"} for k in MANDATORY_RBAC_KEYS[:-1]}
     ok3, fail3 = evaluate_mandatory_rbac_gate(sample_missing)
     assert not ok3 and f"{MANDATORY_RBAC_KEYS[-1]}:MISSING" in fail3
-    print("[NT21][self-test] PASS — SKIP/MISSING/FAIL all strictly rejected.")
+
+    # Verify BOD CSKH Worker Phone access evaluator: PermissionError -> PASS; returned rows -> FAIL
+    class _DummyPermErr(Exception):
+        pass
+
+    class _DummyForbidden(Exception):
+        pass
+
+    class _DeniedFrappe:
+        PermissionError = _DummyPermErr
+
+        @staticmethod
+        def has_permission(*_a: Any, **_k: Any) -> bool:
+            return False
+
+        @staticmethod
+        def get_list(*_a: Any, **_k: Any) -> list[Any]:
+            raise _DummyPermErr("No permission for CSKH Worker Phone")
+
+    class _LeakingFrappe:
+        PermissionError = _DummyPermErr
+
+        @staticmethod
+        def has_permission(*_a: Any, **_k: Any) -> bool:
+            return False
+
+        @staticmethod
+        def get_list(*_a: Any, **_k: Any) -> list[Any]:
+            return [{"name": "WP-LEAK-01"}]
+
+    denied_res = evaluate_bod_worker_phone_access(_DeniedFrappe, _DummyForbidden)
+    assert denied_res["denied_correctly"] is True and denied_res["rows_returned"] == 0, denied_res
+
+    leaked_res = evaluate_bod_worker_phone_access(_LeakingFrappe, _DummyForbidden)
+    assert leaked_res["denied_correctly"] is False and leaked_res["rows_returned"] == 1, leaked_res
+
+    print(
+        "[NT21][self-test] PASS — SKIP/MISSING/FAIL rejected; BOD Worker Phone PermissionError->PASS & data->FAIL verified."
+    )
     return 0
 
 
@@ -204,6 +322,7 @@ def _snap_site_files(bench_dir: str, site: str) -> dict[str, dict[str, str]]:
 def run_prepare_source(bench_dir: str, src_site: str, manifest_out: Path) -> int:
     _add_frappe_to_path(bench_dir)
     import frappe  # noqa: PLC0415
+    from frappe.utils import getdate, now_datetime  # noqa: PLC0415
     from crm_cskh.services import (  # noqa: PLC0415
         marketing_import,
         marketing_placement,
@@ -254,22 +373,31 @@ def run_prepare_source(bench_dir: str, src_site: str, manifest_out: Path) -> int
             assignment_targets=["staff.a@dev.local", "staff.b@dev.local"],
             actor="team1.leader@dev.local",
         )
+        batch_t1_id = str(prev_t1["batch_id"])
         marketing_import.confirm_marketing_import(
-            str(prev_t1["batch_id"]), actor="team1.leader@dev.local"
+            batch_t1_id, actor="team1.leader@dev.local"
         )
-        wi_t1_a_transferred = str(
-            frappe.db.get_value(
-                "CSKH Import Row",
-                {"import_batch": prev_t1["batch_id"], "row_number": 1},
-                "created_work_item",
-            )
+        # Header is row 1 -> data rows are rows 2, 3, 4; resolve by (batch, normalized_phone) & assert exact 1
+        wi_t1_a_transferred = resolve_single_batch_work_item(
+            frappe,
+            batch_t1_id,
+            "0904440001",
+            expected_row_number=2,
+            expected_assignee="staff.a@dev.local",
         )
-        wi_t1_a_active = str(
-            frappe.db.get_value(
-                "CSKH Import Row",
-                {"import_batch": prev_t1["batch_id"], "row_number": 3},
-                "created_work_item",
-            )
+        _wi_t1_b_second = resolve_single_batch_work_item(
+            frappe,
+            batch_t1_id,
+            "0904440002",
+            expected_row_number=3,
+            expected_assignee="staff.b@dev.local",
+        )
+        wi_t1_a_active = resolve_single_batch_work_item(
+            frappe,
+            batch_t1_id,
+            "0904440004",
+            expected_row_number=4,
+            expected_assignee="staff.a@dev.local",
         )
 
         # 3. Team 2 import (1 worker assigned to staff.c — foreign team to Team 1)
@@ -288,28 +416,32 @@ def run_prepare_source(bench_dir: str, src_site: str, manifest_out: Path) -> int
             assignment_targets=["staff.c@dev.local"],
             actor="team2.leader@dev.local",
         )
+        batch_t2_id = str(prev_t2["batch_id"])
         marketing_import.confirm_marketing_import(
-            str(prev_t2["batch_id"]), actor="team2.leader@dev.local"
+            batch_t2_id, actor="team2.leader@dev.local"
         )
-        wi_t2_c = str(
-            frappe.db.get_value(
-                "CSKH Import Row",
-                {"import_batch": prev_t2["batch_id"], "row_number": 1},
-                "created_work_item",
-            )
+        wi_t2_c = resolve_single_batch_work_item(
+            frappe,
+            batch_t2_id,
+            "0904440003",
+            expected_row_number=2,
+            expected_assignee="staff.c@dev.local",
         )
 
         # 4. Full lifecycle on wi_t1_a_transferred as staff.a@dev.local:
-        #    contact log -> interview passed -> joining -> placement -> >=8d milestone
+        #    contact log (with required pause_reason + pause_review_date per Plan §5.4)
+        #    -> interview passed -> joining -> placement -> >=8d milestone
+        today_d = getdate(now_datetime())
         frappe.set_user("staff.a@dev.local")
         marketing_placement.record_contact_log(
             work_item=wi_t1_a_transferred,
             channel="phone_call",
             outcome_code="connected_interested",
             note="Ứng viên đồng ý phỏng vấn NT21",
+            pause_reason="Chờ điều phối nhà máy xác nhận ca phỏng vấn",
+            pause_review_date=(today_d + timedelta(days=1)).isoformat(),
             actor="staff.a@dev.local",
         )
-        today_d = date.today()
         iv_dt_str = f"{(today_d - timedelta(days=11)).isoformat()} 09:00:00"
         iv = marketing_placement.schedule_interview(
             work_item=wi_t1_a_transferred,
@@ -354,7 +486,14 @@ def run_prepare_source(bench_dir: str, src_site: str, manifest_out: Path) -> int
             basis_note="Bảng chấm công nhà máy xác nhận đủ 8 ngày đi làm thực tế",
             actor="staff.a@dev.local",
         )
-        milestone_id = str(wd_conf.get("effective_milestone_id") or "")
+        milestone_id = str(
+            wd_conf.get("milestone_event_id")
+            or wd_conf.get("milestone_event")
+            or frappe.db.get_value("CSKH Placement", plc_id, "effective_milestone")
+            or ""
+        ).strip()
+        if not milestone_id or not frappe.db.exists("CSKH Milestone Event", milestone_id):
+            raise RuntimeError(f"Expected >=8d CSKH Milestone Event to be created: {wd_conf}")
 
         # Mark historical post-join d1/d3/d7 check-in tasks Done so P2 single-open-callback invariant holds
         frappe.set_user("Administrator")
@@ -596,8 +735,11 @@ def _verify_mandatory_seed_rbac(
         except Forbidden:
             transferred_dossier_blocked = True
 
-        today_s = date.today().isoformat()
-        from_s = (date.today() - timedelta(days=30)).isoformat()
+        from frappe.utils import getdate, now_datetime  # noqa: PLC0415
+
+        today_ref = getdate(now_datetime())
+        today_s = today_ref.isoformat()
+        from_s = (today_ref - timedelta(days=30)).isoformat()
         dd_sa = marketing_reporting.get_marketing_drilldown(
             metric_key="contact_logs_in_period",
             date_from=from_s,
@@ -673,7 +815,7 @@ def _verify_mandatory_seed_rbac(
         except Forbidden:
             dossier_blocked = True
 
-        bod_phone_rows = frappe.get_list("CSKH Worker Phone", limit_page_length=20)
+        bod_wp_eval = evaluate_bod_worker_phone_access(frappe, Forbidden)
         bod_no_wi_export = not bool(
             frappe.has_permission("CSKH Work Item", ptype="export", user="bod.viewer@dev.local")
         )
@@ -699,7 +841,8 @@ def _verify_mandatory_seed_rbac(
             and zero_raw_phones_in_bod
             and queue_blocked
             and dossier_blocked
-            and len(bod_phone_rows) == 0
+            and bod_wp_eval["denied_correctly"] is True
+            and bod_wp_eval["rows_returned"] == 0
             and bod_no_wi_export
             and pii_export_dl_blocked
             and bod_own_0pii_dl_ok
@@ -710,7 +853,7 @@ def _verify_mandatory_seed_rbac(
             "zero_raw_phones_in_reports": zero_raw_phones_in_bod,
             "care_queue_forbidden": queue_blocked,
             "worker_dossier_forbidden": dossier_blocked,
-            "worker_phone_list_empty": len(bod_phone_rows) == 0,
+            "worker_phone_access_check": bod_wp_eval,
             "work_item_export_perm_false": bod_no_wi_export,
             "pii_export_download_forbidden": pii_export_dl_blocked,
             "own_0pii_export_download_ok": bod_own_0pii_dl_ok,

@@ -68,10 +68,15 @@ jobs:
 
       - name: "Verify pinned app commit, tree SHAs, release-lock & untouched app checkout"
         shell: bash
+        env:
+          INPUT_APP_SHA: ${{ inputs.app_commit_sha }}
         run: |
           set -euo pipefail
-          input_sha="${{ github.event.inputs.app_commit_sha || env.PINNED_APP_SHA }}"
-          test "$input_sha" = "$PINNED_APP_SHA"
+          effective_sha="${INPUT_APP_SHA:-$PINNED_APP_SHA}"
+          if [ "$effective_sha" != "$PINNED_APP_SHA" ]; then
+            echo "ERROR: Input app_commit_sha '$effective_sha' != pinned '$PINNED_APP_SHA'" >&2
+            exit 1
+          fi
 
           app_head="$(git -C app rev-parse HEAD)"
           apps_tree="$(git -C app rev-parse HEAD:apps)"
@@ -234,6 +239,11 @@ jobs:
       - name: "Sanitize NT06 evidence"
         if: always()
         shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_NT06_UNIT: ${{ steps.nt06_unit.outcome }}
+          STEP_NT06_PROBE: ${{ steps.nt06_probe.outcome }}
         run: |
           python3 deploy/dev/ci_sanitize_evidence.py \
             --evidence-dir "$RUNNER_TEMP/nt06-evidence" \
@@ -241,8 +251,8 @@ jobs:
             --seed-file "app/deploy/dev/seed/seed_demo.py" \
             --job "nt06" \
             --commit-sha "$PINNED_APP_SHA" \
-            --run-id "${{ github.run_id }}" \
-            --step-outcomes "container_paths=${{ steps.container_paths.outcome }},seed=${{ steps.seed.outcome }},nt06_unit=${{ steps.nt06_unit.outcome }},nt06_probe=${{ steps.nt06_probe.outcome }}"
+            --run-id "$GITHUB_RUN_ID" \
+            --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,seed=$STEP_SEED,nt06_unit=$STEP_NT06_UNIT,nt06_probe=$STEP_NT06_PROBE"
 
       - name: "Upload NT06 evidence"
         if: always()
@@ -256,11 +266,16 @@ jobs:
       - name: "Enforce NT06 CI gate"
         if: always()
         shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_NT06_UNIT: ${{ steps.nt06_unit.outcome }}
+          STEP_NT06_PROBE: ${{ steps.nt06_probe.outcome }}
         run: |
-          test "${{ steps.container_paths.outcome }}" = success
-          test "${{ steps.seed.outcome }}" = success
-          test "${{ steps.nt06_unit.outcome }}" = success
-          test "${{ steps.nt06_probe.outcome }}" = success
+          test "$STEP_CONTAINER_PATHS" = success
+          test "$STEP_SEED" = success
+          test "$STEP_NT06_UNIT" = success
+          test "$STEP_NT06_PROBE" = success
 
       - name: "Show NT06 stack logs on failure"
         if: failure()
@@ -445,17 +460,40 @@ jobs:
         run: |
           export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
           compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          {
+            echo "=== Runner host df -h ==="
+            df -h
+            echo "=== Runner host free -m ==="
+            free -m || true
+          } > "$RUNNER_TEMP/nt20-evidence/runner-resources-before-seed.txt"
+
           if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+            set -uo pipefail
             mkdir -p /tmp/nt20-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
               --site nt20-ci.localhost \
               --bench-dir /workspace/frappe-bench \
               --mode seed-load \
               --out /tmp/nt20-evidence/nt20-seed-load-result.json
-            cd /workspace/frappe-bench
-            bench --site nt20-ci.localhost clear-cache
-            [ -f /tmp/nt20-gunicorn.pid ] && kill -HUP "$(cat /tmp/nt20-gunicorn.pid)" && sleep 2
+            seed_rc=$?
+            if [ "$seed_rc" -ne 0 ]; then
+              echo "[NT20][seed-load] Failed with exit code $seed_rc — skipping clear-cache/reload so failure is never masked." >&2
+              exit "$seed_rc"
+            fi
+            cd /workspace/frappe-bench || exit 1
+            bench --site nt20-ci.localhost clear-cache || exit $?
+            if [ -f /tmp/nt20-gunicorn.pid ]; then
+              kill -HUP "$(cat /tmp/nt20-gunicorn.pid)" || exit $?
+              sleep 2
+            fi
+            exit 0
           '; then rc=0; else rc=$?; fi
+          {
+            echo "=== Runner host df -h (after seed-load, rc=$rc) ==="
+            df -h
+            echo "=== Runner host free -m ==="
+            free -m || true
+          } > "$RUNNER_TEMP/nt20-evidence/runner-resources-after-seed.txt"
           cid=$("${compose[@]}" ps -q bench)
           [ -n "$cid" ] && docker cp "$cid:/tmp/nt20-evidence/." "$RUNNER_TEMP/nt20-evidence/" || true
           printf 'nt20_seed_load rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt20-evidence/nt20-status.txt"
@@ -512,6 +550,14 @@ jobs:
       - name: "Sanitize NT20 evidence"
         if: always()
         shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_DAEMONS: ${{ steps.runtime_daemons.outcome }}
+          STEP_SMOKE: ${{ steps.nt20_smoke.outcome }}
+          STEP_SEED_LOAD: ${{ steps.nt20_seed_load.outcome }}
+          STEP_LOAD: ${{ steps.nt20_load.outcome }}
+          STEP_SCHEDULER: ${{ steps.nt20_scheduler.outcome }}
         run: |
           python3 deploy/dev/ci_sanitize_evidence.py \
             --evidence-dir "$RUNNER_TEMP/nt20-evidence" \
@@ -519,8 +565,8 @@ jobs:
             --seed-file "app/deploy/dev/seed/seed_demo.py" \
             --job "nt20" \
             --commit-sha "$PINNED_APP_SHA" \
-            --run-id "${{ github.run_id }}" \
-            --step-outcomes "container_paths=${{ steps.container_paths.outcome }},seed=${{ steps.seed.outcome }},runtime_daemons=${{ steps.runtime_daemons.outcome }},nt20_smoke=${{ steps.nt20_smoke.outcome }},nt20_seed_load=${{ steps.nt20_seed_load.outcome }},nt20_load=${{ steps.nt20_load.outcome }},nt20_scheduler=${{ steps.nt20_scheduler.outcome }}"
+            --run-id "$GITHUB_RUN_ID" \
+            --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,seed=$STEP_SEED,runtime_daemons=$STEP_DAEMONS,nt20_smoke=$STEP_SMOKE,nt20_seed_load=$STEP_SEED_LOAD,nt20_load=$STEP_LOAD,nt20_scheduler=$STEP_SCHEDULER"
 
       - name: "Upload NT20 evidence"
         if: always()
@@ -534,14 +580,22 @@ jobs:
       - name: "Enforce NT20 CI gate"
         if: always()
         shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_DAEMONS: ${{ steps.runtime_daemons.outcome }}
+          STEP_SMOKE: ${{ steps.nt20_smoke.outcome }}
+          STEP_SEED_LOAD: ${{ steps.nt20_seed_load.outcome }}
+          STEP_LOAD: ${{ steps.nt20_load.outcome }}
+          STEP_SCHEDULER: ${{ steps.nt20_scheduler.outcome }}
         run: |
-          test "${{ steps.container_paths.outcome }}" = success
-          test "${{ steps.seed.outcome }}" = success
-          test "${{ steps.runtime_daemons.outcome }}" = success
-          test "${{ steps.nt20_smoke.outcome }}" = success
-          test "${{ steps.nt20_seed_load.outcome }}" = success
-          test "${{ steps.nt20_load.outcome }}" = success
-          test "${{ steps.nt20_scheduler.outcome }}" = success
+          test "$STEP_CONTAINER_PATHS" = success
+          test "$STEP_SEED" = success
+          test "$STEP_DAEMONS" = success
+          test "$STEP_SMOKE" = success
+          test "$STEP_SEED_LOAD" = success
+          test "$STEP_LOAD" = success
+          test "$STEP_SCHEDULER" = success
 
       - name: "Show NT20 stack logs on failure"
         if: failure()
@@ -710,6 +764,12 @@ jobs:
       - name: "Sanitize NT21 evidence"
         if: always()
         shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_PREPARE_SRC: ${{ steps.prepare_src.outcome }}
+          STEP_BACKUP: ${{ steps.backup.outcome }}
+          STEP_RESTORE_MIGRATE: ${{ steps.restore_migrate.outcome }}
+          STEP_NT21_VERIFY: ${{ steps.nt21_verify.outcome }}
         run: |
           python3 deploy/dev/ci_sanitize_evidence.py \
             --evidence-dir "$RUNNER_TEMP/nt21-evidence" \
@@ -717,8 +777,8 @@ jobs:
             --seed-file "app/deploy/dev/seed/seed_demo.py" \
             --job "nt21" \
             --commit-sha "$PINNED_APP_SHA" \
-            --run-id "${{ github.run_id }}" \
-            --step-outcomes "container_paths=${{ steps.container_paths.outcome }},prepare_src=${{ steps.prepare_src.outcome }},backup=${{ steps.backup.outcome }},restore_migrate=${{ steps.restore_migrate.outcome }},nt21_verify=${{ steps.nt21_verify.outcome }}"
+            --run-id "$GITHUB_RUN_ID" \
+            --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,prepare_src=$STEP_PREPARE_SRC,backup=$STEP_BACKUP,restore_migrate=$STEP_RESTORE_MIGRATE,nt21_verify=$STEP_NT21_VERIFY"
 
       - name: "Upload NT21 evidence"
         if: always()
@@ -732,12 +792,18 @@ jobs:
       - name: "Enforce NT21 CI gate"
         if: always()
         shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_PREPARE_SRC: ${{ steps.prepare_src.outcome }}
+          STEP_BACKUP: ${{ steps.backup.outcome }}
+          STEP_RESTORE_MIGRATE: ${{ steps.restore_migrate.outcome }}
+          STEP_NT21_VERIFY: ${{ steps.nt21_verify.outcome }}
         run: |
-          test "${{ steps.container_paths.outcome }}" = success
-          test "${{ steps.prepare_src.outcome }}" = success
-          test "${{ steps.backup.outcome }}" = success
-          test "${{ steps.restore_migrate.outcome }}" = success
-          test "${{ steps.nt21_verify.outcome }}" = success
+          test "$STEP_CONTAINER_PATHS" = success
+          test "$STEP_PREPARE_SRC" = success
+          test "$STEP_BACKUP" = success
+          test "$STEP_RESTORE_MIGRATE" = success
+          test "$STEP_NT21_VERIFY" = success
 
       - name: "Show NT21 stack logs on failure"
         if: failure()
