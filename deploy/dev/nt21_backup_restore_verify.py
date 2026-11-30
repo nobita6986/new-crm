@@ -1,81 +1,147 @@
 #!/usr/bin/env python3
 # deploy/dev/nt21_backup_restore_verify.py
 #
-# NT21 — Backup-restore-migrate data integrity and RBAC verification.
+# NT21 — Backup with files -> clean-site restore -> migrate -> data, file & RBAC verification.
 #
-# DocTypes xác nhận từ crm_cskh/crm_cskh/doctype/ (thực tế, không giả định):
-#   CRM Lead, CSKH Campaign, CSKH Work Item, CSKH Outcome Code,
-#   CSKH Policy, CSKH Contact Attempt, CSKH Team Membership History,
-#   CSKH Working Calendar, CSKH SLA Obligation, CSKH KPI Run,
-#   CSKH KPI Snapshot, CSKH Export Job, CSKH Placement,
-#   CSKH Import Batch, CSKH Receiving Unit.
-#
-# Nếu một DocType chưa tồn tại (count=-1), probe ghi nhận nhưng không fail ngay
-# — chỉ fail nếu count src != count dst (mismatch).
-#
-# RBAC: kiểm Admin readable + BOD Viewer không có export perm + reconcile_p2_invariants.
-#
-# Runs INSIDE bench container. Both sites must exist and be migrated.
-# Output: JSON evidence at --out path.
-#
-# Usage (from workflow):
-#   /workspace/frappe-bench/env/bin/python /src/deploy/dev/nt21_backup_restore_verify.py \
-#       --src-site nt21-src.localhost \
-#       --dst-site nt21-restore.localhost \
-#       --bench-dir /workspace/frappe-bench \
-#       --out /tmp/nt21-evidence/nt21-verify-result.json
-"""NT21 backup-restore data integrity and RBAC verification."""
+# Modes:
+#   - `--mode prepare-source` : Populates `src-site` BEFORE `bench backup --with-files` with
+#                               complete CRM Marketing domain records (Team 1 & Team 2 imports,
+#                               contact logs, interview, joining appointment, actual placement,
+#                               `>= 8`-day milestone, post-transfer cycle `staff.a -> staff.b`,
+#                               PII & 0-PII `.xlsx` exports, and both private & public files),
+#                               saving pre-backup counts and SHA-256 file manifest.
+#   - `--mode verify`         : Verifies on `dst-site` AFTER `bench restore` + `bench migrate`:
+#                               1. Exact 23-DocType row-count parity (`src == dst`) + non-zero
+#                                  Marketing counts + `reconcile_p2_invariants()["ok"] == True`.
+#                               2. Exact `public/files` & `private/files` byte-level SHA-256
+#                                  parity + `.xlsx` download check.
+#                               3. Mandatory RBAC verification using real seed accounts
+#                                  (`crm.admin@dev.local`, `team1.leader@dev.local`,
+#                                  `staff.a@dev.local`, `staff.b@dev.local`, `staff.c@dev.local`,
+#                                  `bod.viewer@dev.local`) via `frappe.get_list`,
+#                                  `frappe.has_permission`, and `crm_cskh.api.marketing_crm.*`.
+#                               4. STRICT FAIL-CLOSED RULE: any mandatory RBAC check with
+#                                  `status != "PASS"` (including `"SKIP"`) FAILS the gate.
+#   - `--self-test`           : Offline unit check verifying `evaluate_mandatory_rbac_gate`
+#                               treats `"SKIP"` as a hard gate failure.
+"""NT21 backup-restore-migrate data, file, and mandatory seed-RBAC verification."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-# ---------------------------------------------------------------------------
-# DocTypes — confirmed from actual doctype/ directory listing
-# ---------------------------------------------------------------------------
-# Note: "CSKH Marketing DocType v6" does NOT exist as a registered DocType.
-# The v6 marketing data lives in: CSKH Campaign, CSKH Work Item, CSKH Placement,
-#   CSKH Import Batch, CSKH Import Batch Lead, CSKH Import Row, etc.
-# ---------------------------------------------------------------------------
-
 DOCTYPES: tuple[str, ...] = (
     "CRM Lead",
+    "CSKH Worker Phone",
+    "CSKH Identity Index",
+    "CSKH Active Claim",
     "CSKH Campaign",
     "CSKH Work Item",
+    "CSKH Assignment History",
+    "CSKH Contact Attempt",
+    "CSKH Interview Appointment",
+    "CSKH Joining Appointment",
+    "CSKH Placement",
+    "CSKH Workday Confirmation",
+    "CSKH Milestone Event",
+    "CSKH Import Batch",
+    "CSKH Import Row",
+    "CSKH Phone Conflict",
+    "CSKH Receiving Unit",
+    "CSKH Referrer",
     "CSKH Outcome Code",
     "CSKH Policy",
-    "CSKH Contact Attempt",
-    "CSKH Team Membership History",
     "CSKH Working Calendar",
-    "CSKH SLA Obligation",
-    "CSKH KPI Run",
-    "CSKH KPI Snapshot",
     "CSKH Export Job",
-    "CSKH Placement",
-    "CSKH Import Batch",
-    "CSKH Receiving Unit",
+    "File",
 )
 
-# Minimum expected counts after seed (from seed_demo.py analysis)
 MIN_COUNTS_DST: dict[str, int] = {
-    "CSKH Working Calendar": 1,  # VN-OFFICE-DEFAULT seeded by bootstrap
+    "CRM Lead": 19,
+    "CSKH Work Item": 4,
+    "CSKH Contact Attempt": 1,
+    "CSKH Interview Appointment": 1,
+    "CSKH Joining Appointment": 1,
+    "CSKH Placement": 1,
+    "CSKH Workday Confirmation": 1,
+    "CSKH Milestone Event": 1,
+    "CSKH Import Batch": 2,
+    "CSKH Import Row": 4,
+    "CSKH Receiving Unit": 1,
+    "CSKH Referrer": 1,
+    "CSKH Working Calendar": 1,
+    "CSKH Export Job": 2,
+    "File": 4,
 }
+
+MANDATORY_RBAC_KEYS: tuple[str, ...] = (
+    "seed_accounts_present_and_roles_intact",
+    "crm_admin_capabilities_and_read_scope",
+    "team1_leader_team_isolation_l23",
+    "staff_a_row_scope_and_post_transfer_redaction",
+    "staff_b_current_owner_access",
+    "bod_viewer_zero_pii_and_export_block",
+)
+
+
+def evaluate_mandatory_rbac_gate(checks: dict[str, dict[str, Any]]) -> tuple[bool, list[str]]:
+    """
+    Enforce strict fail-closed RBAC evaluation:
+    Every key in `MANDATORY_RBAC_KEYS` MUST exist and carry `status == "PASS"`.
+    `"SKIP"`, `"FAIL"`, `"ERROR"`, or missing keys strictly fail the gate.
+    """
+    failures: list[str] = []
+    for key in MANDATORY_RBAC_KEYS:
+        entry = checks.get(key)
+        if not isinstance(entry, dict):
+            failures.append(f"{key}:MISSING")
+            continue
+        st = str(entry.get("status") or "").upper()
+        if st != "PASS":
+            failures.append(f"{key}:{st or 'EMPTY'}")
+    for extra_key, entry in checks.items():
+        if extra_key in MANDATORY_RBAC_KEYS or not isinstance(entry, dict):
+            continue
+        st = str(entry.get("status") or "").upper()
+        if st != "PASS":
+            failures.append(f"{extra_key}:{st or 'EMPTY'}")
+    return (len(failures) == 0), failures
+
+
+def _run_self_test() -> int:
+    sample_pass = {k: {"status": "PASS"} for k in MANDATORY_RBAC_KEYS}
+    ok1, fail1 = evaluate_mandatory_rbac_gate(sample_pass)
+    assert ok1 and fail1 == [], f"Expected PASS, got {fail1}"
+
+    sample_skip = dict(sample_pass)
+    sample_skip["bod_viewer_zero_pii_and_export_block"] = {"status": "SKIP", "note": "missing"}
+    ok2, fail2 = evaluate_mandatory_rbac_gate(sample_skip)
+    assert not ok2 and "bod_viewer_zero_pii_and_export_block:SKIP" in fail2, (
+        f"SKIP must fail mandatory RBAC gate, got ok={ok2} fail={fail2}"
+    )
+
+    sample_missing = {k: {"status": "PASS"} for k in MANDATORY_RBAC_KEYS[:-1]}
+    ok3, fail3 = evaluate_mandatory_rbac_gate(sample_missing)
+    assert not ok3 and f"{MANDATORY_RBAC_KEYS[-1]}:MISSING" in fail3
+    print("[NT21][self-test] PASS — SKIP/MISSING/FAIL all strictly rejected.")
+    return 0
 
 
 def _add_frappe_to_path(bench_dir: str) -> None:
-    env_site_packages = Path(bench_dir) / "env" / "lib"
-    if env_site_packages.exists():
-        for p in env_site_packages.iterdir():
+    lib = Path(bench_dir) / "env" / "lib"
+    if lib.exists():
+        for p in lib.iterdir():
             if p.name.startswith("python"):
-                site_pkgs = p / "site-packages"
-                if site_pkgs.exists() and str(site_pkgs) not in sys.path:
-                    sys.path.insert(0, str(site_pkgs))
+                sp = p / "site-packages"
+                if sp.exists() and str(sp) not in sys.path:
+                    sys.path.insert(0, str(sp))
                 break
     for app in ("frappe", "crm", "crm_cskh"):
         app_path = str(Path(bench_dir) / "apps" / app)
@@ -83,199 +149,725 @@ def _add_frappe_to_path(bench_dir: str) -> None:
             sys.path.insert(0, app_path)
 
 
-def _snap_counts(bench_dir: str, site: str, doctypes: tuple[str, ...]) -> dict[str, int]:
-    """Record count snapshot for each DocType. Returns -1 if table does not exist."""
+def _frappe_init(bench_dir: str, site: str) -> None:
     import frappe  # noqa: PLC0415
 
     frappe.init(site=site, sites_path=str(Path(bench_dir) / "sites"))
     frappe.connect()
+
+
+def _frappe_destroy() -> None:
+    try:
+        import frappe  # noqa: PLC0415
+
+        frappe.destroy()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _snap_counts(bench_dir: str, site: str) -> dict[str, int]:
+    import frappe  # noqa: PLC0415
+
+    _frappe_init(bench_dir, site)
     frappe.set_user("Administrator")
     try:
         counts: dict[str, int] = {}
-        for dt in doctypes:
+        for dt in DOCTYPES:
             try:
                 counts[dt] = int(frappe.db.count(dt))
             except Exception:  # noqa: BLE001
-                counts[dt] = -1  # table missing or query failed
+                counts[dt] = -1
         return counts
     finally:
-        frappe.destroy()
+        _frappe_destroy()
 
 
-def _check_rbac(bench_dir: str, site: str) -> dict[str, Any]:
-    """
-    RBAC probe on the restored site:
-      1. Admin can read CSKH Work Item.
-      2. CSKH BOD Viewer role has no export permission on CSKH Work Item.
-      3. reconcile_p2_invariants() passes (if available).
-    """
+def _snap_site_files(bench_dir: str, site: str) -> dict[str, dict[str, str]]:
+    """Return `{ 'public/files': {rel: sha256}, 'private/files': {rel: sha256} }`."""
+    out: dict[str, dict[str, str]] = {}
+    for folder in ("public/files", "private/files"):
+        base = Path(bench_dir) / "sites" / site / folder
+        mapping: dict[str, str] = {}
+        if base.is_dir():
+            for fpath in sorted(base.rglob("*")):
+                if fpath.is_file():
+                    rel = fpath.relative_to(base).as_posix()
+                    mapping[rel] = hashlib.sha256(fpath.read_bytes()).hexdigest()
+        out[folder] = mapping
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Mode: prepare-source (runs BEFORE `bench backup --with-files`)
+# ---------------------------------------------------------------------------
+
+def run_prepare_source(bench_dir: str, src_site: str, manifest_out: Path) -> int:
+    _add_frappe_to_path(bench_dir)
     import frappe  # noqa: PLC0415
+    from crm_cskh.services import (  # noqa: PLC0415
+        marketing_import,
+        marketing_placement,
+        marketing_reporting,
+    )
+    from crm_cskh.services.read_model import reconcile_p2_invariants  # noqa: PLC0415
 
-    frappe.init(site=site, sites_path=str(Path(bench_dir) / "sites"))
-    frappe.connect()
-    checks: dict[str, Any] = {}
-
+    _frappe_init(bench_dir, src_site)
     try:
-        # 1. Admin readable
-        frappe.set_user("Administrator")
-        witem_count = int(frappe.db.count("CSKH Work Item"))
-        checks["admin_work_item_readable"] = {
-            "status": "PASS",
-            "count": witem_count,
-        }
+        # 1. Catalog items as CRM Admin
+        frappe.set_user("crm.admin@dev.local")
+        marketing_placement.save_receiving_unit(
+            unit_code="UNIT-NT21-01",
+            unit_name="Công ty Điện tử NT21",
+            industrial_zone="KCN Quế Võ",
+            province_district="Bắc Ninh",
+            requires_interview=True,
+            milestone_check_offset_days=8,
+            care_reminder_offsets_csv="1,3,7",
+            actor="crm.admin@dev.local",
+        )
+        marketing_placement.save_referrer(
+            referrer_code="CTV-NT21-01",
+            full_name="CTV Nguyễn Văn Giới",
+            phone="0904440099",
+            actor="crm.admin@dev.local",
+        )
 
-        # 2. BOD Viewer role check
-        bod_role = "CSKH BOD Viewer"
-        role_exists = bool(frappe.db.exists("Role", bod_role))
-        checks["bod_viewer_role_exists"] = {
-            "status": "PASS" if role_exists else "SKIP",
-            "role": bod_role,
-        }
-
-        if role_exists:
-            perm_docs = frappe.get_all(
-                "DocPerm",
-                filters={"parent": "CSKH Work Item", "role": bod_role},
-                fields=["read", "write", "export", "if_owner"],
+        # 2. Team 1 import (3 workers: 2 assigned to staff.a, 1 assigned to staff.b)
+        frappe.set_user("team1.leader@dev.local")
+        csv_t1 = (
+            "Họ và tên,SĐT\n"
+            "NT21 Công Nhân Chuyển Giao,0904440001\n"
+            "NT21 Công Nhân B,0904440002\n"
+            "NT21 Công Nhân Đang Mở A,0904440004\n"
+        ).encode("utf-8-sig")
+        up_t1 = marketing_import.upload_marketing_file(
+            file_name="nt21_team1_import.csv",
+            content=csv_t1,
+            actor="team1.leader@dev.local",
+        )
+        prev_t1 = marketing_import.preview_marketing_import(
+            file_name=str(up_t1["file_id"]),
+            mapping={"full_name": "Họ và tên", "phone": "SĐT"},
+            source_group="ctv_referral",
+            referrer="CTV-NT21-01",
+            assignment_mode="round_robin",
+            assignment_targets=["staff.a@dev.local", "staff.b@dev.local"],
+            actor="team1.leader@dev.local",
+        )
+        marketing_import.confirm_marketing_import(
+            str(prev_t1["batch_id"]), actor="team1.leader@dev.local"
+        )
+        wi_t1_a_transferred = str(
+            frappe.db.get_value(
+                "CSKH Import Row",
+                {"import_batch": prev_t1["batch_id"], "row_number": 1},
+                "created_work_item",
             )
-            if perm_docs:
-                bod_has_export = any(p.get("export") == 1 for p in perm_docs)
-                checks["bod_viewer_no_export_perm"] = {
-                    "status": "PASS" if not bod_has_export else "FAIL",
-                    "perms_found": len(perm_docs),
-                    "has_export": bod_has_export,
-                }
-            else:
-                # No explicit DocPerm row — relies on field-level perm or no access at all
-                checks["bod_viewer_no_export_perm"] = {
-                    "status": "SKIP",
-                    "note": "No explicit DocPerm row for BOD Viewer on CSKH Work Item",
-                }
+        )
+        wi_t1_a_active = str(
+            frappe.db.get_value(
+                "CSKH Import Row",
+                {"import_batch": prev_t1["batch_id"], "row_number": 3},
+                "created_work_item",
+            )
+        )
 
-        # 3. P2 reconcile invariants
+        # 3. Team 2 import (1 worker assigned to staff.c — foreign team to Team 1)
+        frappe.set_user("team2.leader@dev.local")
+        csv_t2 = "Họ và tên,SĐT\nNT21 Công Nhân Nhóm 2,0904440003\n".encode("utf-8-sig")
+        up_t2 = marketing_import.upload_marketing_file(
+            file_name="nt21_team2_import.csv",
+            content=csv_t2,
+            actor="team2.leader@dev.local",
+        )
+        prev_t2 = marketing_import.preview_marketing_import(
+            file_name=str(up_t2["file_id"]),
+            mapping={"full_name": "Họ và tên", "phone": "SĐT"},
+            source_group="facebook_ads",
+            assignment_mode="explicit_user",
+            assignment_targets=["staff.c@dev.local"],
+            actor="team2.leader@dev.local",
+        )
+        marketing_import.confirm_marketing_import(
+            str(prev_t2["batch_id"]), actor="team2.leader@dev.local"
+        )
+        wi_t2_c = str(
+            frappe.db.get_value(
+                "CSKH Import Row",
+                {"import_batch": prev_t2["batch_id"], "row_number": 1},
+                "created_work_item",
+            )
+        )
+
+        # 4. Full lifecycle on wi_t1_a_transferred as staff.a@dev.local:
+        #    contact log -> interview passed -> joining -> placement -> >=8d milestone
+        frappe.set_user("staff.a@dev.local")
+        marketing_placement.record_contact_log(
+            work_item=wi_t1_a_transferred,
+            channel="phone_call",
+            outcome_code="connected_interested",
+            note="Ứng viên đồng ý phỏng vấn NT21",
+            actor="staff.a@dev.local",
+        )
+        today_d = date.today()
+        iv_dt_str = f"{(today_d - timedelta(days=11)).isoformat()} 09:00:00"
+        iv = marketing_placement.schedule_interview(
+            work_item=wi_t1_a_transferred,
+            scheduled_at=iv_dt_str,
+            receiving_unit="UNIT-NT21-01",
+            receiving_company="Công ty Điện tử NT21",
+            industrial_zone="KCN Quế Võ",
+            actor="staff.a@dev.local",
+        )
+        marketing_placement.record_interview_outcome(
+            appointment_id=str(iv["appointment_id"]),
+            status="passed",
+            attended_at=iv_dt_str,
+            actor="staff.a@dev.local",
+        )
+        ja = marketing_placement.schedule_joining_appointment(
+            work_item=wi_t1_a_transferred,
+            expected_start_date=(today_d - timedelta(days=10)).isoformat(),
+            receiving_unit="UNIT-NT21-01",
+            receiving_company="Công ty Điện tử NT21",
+            industrial_zone="KCN Quế Võ",
+            interview_appointment=str(iv["appointment_id"]),
+            actor="staff.a@dev.local",
+        )
+        plc = marketing_placement.confirm_actual_placement(
+            work_item=wi_t1_a_transferred,
+            actual_start_date=(today_d - timedelta(days=10)).isoformat(),
+            joining_appointment=str(ja["joining_appointment_id"]),
+            receiving_unit="UNIT-NT21-01",
+            receiving_company="Công ty Điện tử NT21",
+            industrial_zone="KCN Quế Võ",
+            actor="staff.a@dev.local",
+        )
+        plc_id = str(plc["placement_id"])
+
+        wd_conf = marketing_placement.record_workday_confirmation(
+            placement=plc_id,
+            check_date=today_d.isoformat(),
+            confirmed_days=8,
+            employment_status="working",
+            source_type="factory_attendance_list",
+            basis_note="Bảng chấm công nhà máy xác nhận đủ 8 ngày đi làm thực tế",
+            actor="staff.a@dev.local",
+        )
+        milestone_id = str(wd_conf.get("effective_milestone_id") or "")
+
+        # Mark historical post-join d1/d3/d7 check-in tasks Done so P2 single-open-callback invariant holds
+        frappe.set_user("Administrator")
+        prev_f = getattr(frappe.flags, "cskh_in_followup_service", False)
+        frappe.flags.cskh_in_followup_service = True
         try:
-            from crm_cskh.services.read_model import reconcile_p2_invariants  # noqa: PLC0415
+            open_rem_tasks = frappe.db.get_all(
+                "CRM Task",
+                filters={
+                    "cskh_work_item": wi_t1_a_transferred,
+                    "status": ["in", ["Backlog", "Todo", "In Progress"]],
+                },
+                pluck="name",
+            )
+            for tname in open_rem_tasks:
+                frappe.db.set_value(
+                    "CRM Task",
+                    tname,
+                    {"status": "Done", "cskh_completion_reason": "Đã hoàn tất hỏi thăm d1/d3/d7"},
+                    update_modified=False,
+                )
+            marketing_placement._sync_work_item_next_due_in_tx(wi_t1_a_transferred)
+        finally:
+            frappe.flags.cskh_in_followup_service = prev_f
 
-            frappe.set_user("Administrator")
-            rec = reconcile_p2_invariants()
-            checks["p2_reconcile"] = {
-                "status": "PASS" if rec.get("ok") else "FAIL",
-                "result": rec,
-            }
-        except ImportError:
-            checks["p2_reconcile"] = {
-                "status": "SKIP",
-                "note": "reconcile_p2_invariants not importable",
-            }
-        except Exception as exc:  # noqa: BLE001
-            checks["p2_reconcile"] = {
-                "status": "FAIL",
-                "error": type(exc).__name__,
-                "message": str(exc),
-            }
+        # 5. Transfer wi_t1_a_transferred from staff.a -> staff.b (post-transfer PII redaction test)
+        frappe.set_user("team1.leader@dev.local")
+        marketing_placement.transfer_care_cycle(
+            work_item=wi_t1_a_transferred,
+            to_user="staff.b@dev.local",
+            reason="Bàn giao theo dõi sau mốc sang Staff B",
+            actor="team1.leader@dev.local",
+        )
 
-    except Exception as exc:  # noqa: BLE001
-        checks["rbac_error"] = {
-            "status": "ERROR",
-            "error": type(exc).__name__,
-            "message": str(exc),
+        # 6. Exports (1 PII drilldown export + 1 BOD 0-PII overview export) + 1 public File
+        exp_pii = marketing_reporting.export_marketing_excel(
+            export_target="drilldown",
+            metric_key="active_cycles_now",
+            actor="team1.leader@dev.local",
+        )
+        frappe.set_user("bod.viewer@dev.local")
+        exp_bod = marketing_reporting.export_marketing_excel(
+            export_target="overview_per_cskh",
+            actor="bod.viewer@dev.local",
+        )
+        frappe.set_user("Administrator")
+        if not frappe.db.exists("File", {"file_name": "nt21-public-handbook.txt", "is_private": 0}):
+            frappe.get_doc(
+                {
+                    "doctype": "File",
+                    "file_name": "nt21-public-handbook.txt",
+                    "is_private": 0,
+                    "content": b"Tai lieu huong dan cong khai NT21 (khong chua PII).\n",
+                }
+            ).insert(ignore_permissions=True)
+
+        p2_rec = reconcile_p2_invariants()
+        frappe.db.commit()
+        if not p2_rec.get("ok"):
+            raise RuntimeError(f"Source site failed reconcile_p2_invariants before backup: {p2_rec}")
+
+        fixtures = {
+            "wi_t1_a_transferred": wi_t1_a_transferred,
+            "wi_t1_a_active": wi_t1_a_active,
+            "wi_t2_c": wi_t2_c,
+            "placement_id": plc_id,
+            "milestone_id": milestone_id,
+            "export_job_pii": str(exp_pii["job_id"]),
+            "export_job_bod": str(exp_bod["job_id"]),
         }
     finally:
-        frappe.destroy()
+        _frappe_destroy()
+
+    manifest = {
+        "prepared_at_utc": datetime.now(timezone.utc).isoformat(),
+        "src_site": src_site,
+        "fixtures": fixtures,
+        "src_counts": _snap_counts(bench_dir, src_site),
+        "src_files": _snap_site_files(bench_dir, src_site),
+    }
+    manifest_out.parent.mkdir(parents=True, exist_ok=True)
+    manifest_out.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print(f"[NT21][prepare-source] Source site prepared -> {manifest_out}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Mode: verify (runs AFTER `bench restore` + `bench migrate` × 2)
+# ---------------------------------------------------------------------------
+
+def _verify_files(
+    bench_dir: str,
+    src_site: str,
+    dst_site: str,
+    src_files_snap: dict[str, dict[str, str]],
+) -> dict[str, Any]:
+    dst_files_snap = _snap_site_files(bench_dir, dst_site)
+    details: dict[str, Any] = {}
+    all_ok = True
+
+    for folder in ("public/files", "private/files"):
+        src_map = src_files_snap.get(folder) or {}
+        dst_map = dst_files_snap.get(folder) or {}
+        missing = sorted(set(src_map) - set(dst_map))
+        corrupted = sorted(
+            rel for rel, sha in src_map.items() if rel in dst_map and dst_map[rel] != sha
+        )
+        folder_ok = len(src_map) >= 1 and not missing and not corrupted
+        if not folder_ok:
+            all_ok = False
+        details[folder.replace("/", "_")] = {
+            "status": "PASS" if folder_ok else "FAIL",
+            "src_file_count": len(src_map),
+            "dst_file_count": len(dst_map),
+            "missing_in_dst": missing,
+            "sha256_mismatches": corrupted,
+        }
+
+    details["overall_status"] = "PASS" if all_ok else "FAIL"
+    return details
+
+
+def _verify_mandatory_seed_rbac(
+    bench_dir: str,
+    dst_site: str,
+    fixtures: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    import frappe  # noqa: PLC0415
+    from crm_cskh.api import marketing_crm  # noqa: PLC0415
+    from crm_cskh.services import marketing_placement, marketing_reporting, read_model  # noqa: PLC0415
+    from crm_cskh.services.errors import Forbidden  # noqa: PLC0415
+
+    _frappe_init(bench_dir, dst_site)
+    checks: dict[str, dict[str, Any]] = {}
+
+    wi_t1_transferred = fixtures["wi_t1_a_transferred"]
+    wi_t1_active = fixtures["wi_t1_a_active"]
+    wi_t2_c = fixtures["wi_t2_c"]
+    job_pii_id = fixtures["export_job_pii"]
+    job_bod_id = fixtures["export_job_bod"]
+
+    try:
+        # 1. Seed accounts & non-System-Manager guard
+        frappe.set_user("Administrator")
+        expected_users = (
+            "crm.admin@dev.local",
+            "bod.viewer@dev.local",
+            "team1.leader@dev.local",
+            "team2.leader@dev.local",
+            "staff.a@dev.local",
+            "staff.b@dev.local",
+            "staff.c@dev.local",
+        )
+        missing_users = [u for u in expected_users if not frappe.db.exists("User", u)]
+        admin_roles = set(frappe.get_roles("crm.admin@dev.local"))
+        bod_roles = set(frappe.get_roles("bod.viewer@dev.local"))
+        roles_ok = (
+            not missing_users
+            and "CSKH CRM Admin" in admin_roles
+            and "System Manager" not in admin_roles
+            and "CSKH BOD Viewer" in bod_roles
+            and "System Manager" not in bod_roles
+        )
+        checks["seed_accounts_present_and_roles_intact"] = {
+            "status": "PASS" if roles_ok else "FAIL",
+            "missing_users": missing_users,
+            "crm_admin_has_no_sysmgr": "System Manager" not in admin_roles,
+            "bod_viewer_has_no_sysmgr": "System Manager" not in bod_roles,
+        }
+
+        # 2. Pure CSKH CRM Admin (`crm.admin@dev.local`)
+        frappe.set_user("crm.admin@dev.local")
+        cat_admin = marketing_crm.get_status_catalog()
+        # `frappe.get_list` enforces `permission_query_conditions` (unlike `get_all`!)
+        admin_wis = set(frappe.get_list("CSKH Work Item", pluck="name", limit_page_length=100))
+        dos_admin = marketing_placement.get_worker_dossier(
+            work_item=wi_t2_c, actor="crm.admin@dev.local"
+        )
+        raw_write_denied = not bool(
+            frappe.has_permission("CSKH Work Item", ptype="write", user="crm.admin@dev.local")
+        )
+        admin_ok = (
+            cat_admin.get("role_profile") == "system"
+            and cat_admin.get("permissions", {}).get("allow_pii") is True
+            and wi_t1_active in admin_wis
+            and wi_t2_c in admin_wis
+            and bool(dos_admin.get("worker"))
+            and raw_write_denied
+        )
+        checks["crm_admin_capabilities_and_read_scope"] = {
+            "status": "PASS" if admin_ok else "FAIL",
+            "role_profile": cat_admin.get("role_profile"),
+            "sees_both_teams": wi_t1_active in admin_wis and wi_t2_c in admin_wis,
+            "raw_doctype_write_denied": raw_write_denied,
+        }
+
+        # 3. Team 1 Leader (`team1.leader@dev.local`) — cross-team isolation (`L-23`)
+        frappe.set_user("team1.leader@dev.local")
+        t1_wis = set(frappe.get_list("CSKH Work Item", pluck="name", limit_page_length=100))
+        foreign_dossier_blocked = False
+        try:
+            marketing_placement.get_worker_dossier(
+                work_item=wi_t2_c, actor="team1.leader@dev.local"
+            )
+        except Forbidden:
+            foreign_dossier_blocked = True
+
+        dl_pii = marketing_reporting.download_marketing_export(
+            job_id=job_pii_id, actor="team1.leader@dev.local"
+        )
+        xlsx_ok = isinstance(dl_pii.get("content"), bytes) and dl_pii["content"].startswith(
+            b"PK\x03\x04"
+        )
+        leader_ok = (
+            wi_t1_active in t1_wis
+            and wi_t1_transferred in t1_wis
+            and wi_t2_c not in t1_wis
+            and foreign_dossier_blocked
+            and xlsx_ok
+        )
+        checks["team1_leader_team_isolation_l23"] = {
+            "status": "PASS" if leader_ok else "FAIL",
+            "sees_team1": wi_t1_active in t1_wis and wi_t1_transferred in t1_wis,
+            "excludes_team2": wi_t2_c not in t1_wis,
+            "foreign_dossier_forbidden": foreign_dossier_blocked,
+            "restored_xlsx_download_ok": xlsx_ok,
+        }
+
+        # 4. Staff A (`staff.a@dev.local`) — row scope + post-transfer PII redaction
+        frappe.set_user("staff.a@dev.local")
+        sa_wis = set(frappe.get_list("CSKH Work Item", pluck="name", limit_page_length=100))
+        transferred_dossier_blocked = False
+        try:
+            marketing_placement.get_worker_dossier(
+                work_item=wi_t1_transferred, actor="staff.a@dev.local"
+            )
+        except Forbidden:
+            transferred_dossier_blocked = True
+
+        today_s = date.today().isoformat()
+        from_s = (date.today() - timedelta(days=30)).isoformat()
+        dd_sa = marketing_reporting.get_marketing_drilldown(
+            metric_key="contact_logs_in_period",
+            date_from=from_s,
+            date_to=today_s,
+            actor="staff.a@dev.local",
+        )
+        transferred_rows = [
+            r for r in (dd_sa.get("items") or []) if r.get("work_item") == wi_t1_transferred
+        ]
+        redacted_after_transfer = bool(transferred_rows) and all(
+            r.get("worker_name") == "[Đã ẩn PII sau bàn giao]"
+            and r.get("primary_phone") == "[Đã ẩn PII]"
+            for r in transferred_rows
+        )
+        sa_ok = (
+            wi_t1_active in sa_wis
+            and wi_t1_transferred not in sa_wis
+            and wi_t2_c not in sa_wis
+            and transferred_dossier_blocked
+            and redacted_after_transfer
+        )
+        checks["staff_a_row_scope_and_post_transfer_redaction"] = {
+            "status": "PASS" if sa_ok else "FAIL",
+            "sees_own_active": wi_t1_active in sa_wis,
+            "excludes_transferred_and_foreign": (
+                wi_t1_transferred not in sa_wis and wi_t2_c not in sa_wis
+            ),
+            "transferred_dossier_forbidden": transferred_dossier_blocked,
+            "historical_drilldown_pii_redacted": redacted_after_transfer,
+        }
+
+        # 5. Staff B (`staff.b@dev.local`) — new owner after transfer can access dossier
+        frappe.set_user("staff.b@dev.local")
+        dos_sb = marketing_placement.get_worker_dossier(
+            work_item=wi_t1_transferred, actor="staff.b@dev.local"
+        )
+        sb_ok = bool(dos_sb.get("worker")) and len(dos_sb.get("placements") or []) == 1
+        checks["staff_b_current_owner_access"] = {
+            "status": "PASS" if sb_ok else "FAIL",
+            "can_read_transferred_dossier": bool(dos_sb.get("worker")),
+            "placement_preserved": len(dos_sb.get("placements") or []) == 1,
+        }
+
+        # 6. BOD Viewer (`bod.viewer@dev.local`) — strict 0-PII across APIs, DocTypes, and exports
+        frappe.set_user("bod.viewer@dev.local")
+        cat_bod = marketing_crm.get_status_catalog()
+        ov_bod = marketing_reporting.get_cskh_overview(
+            date_from=from_s, date_to=today_s, actor="bod.viewer@dev.local"
+        )
+        dd_bod = marketing_reporting.get_marketing_drilldown(
+            metric_key="new_placements_in_period",
+            date_from=from_s,
+            date_to=today_s,
+            actor="bod.viewer@dev.local",
+        )
+        bod_serialized = json.dumps({"ov": ov_bod, "dd": dd_bod}, ensure_ascii=False)
+        zero_raw_phones_in_bod = all(
+            ph not in bod_serialized
+            for ph in ("0904440001", "0904440002", "0904440003", "0904440004")
+        )
+
+        queue_blocked = False
+        try:
+            read_model.list_work_items(actor="bod.viewer@dev.local")
+        except Forbidden:
+            queue_blocked = True
+
+        dossier_blocked = False
+        try:
+            marketing_placement.get_worker_dossier(
+                work_item=wi_t1_active, actor="bod.viewer@dev.local"
+            )
+        except Forbidden:
+            dossier_blocked = True
+
+        bod_phone_rows = frappe.get_list("CSKH Worker Phone", limit_page_length=20)
+        bod_no_wi_export = not bool(
+            frappe.has_permission("CSKH Work Item", ptype="export", user="bod.viewer@dev.local")
+        )
+
+        pii_export_dl_blocked = False
+        try:
+            marketing_reporting.download_marketing_export(
+                job_id=job_pii_id, actor="bod.viewer@dev.local"
+            )
+        except Forbidden:
+            pii_export_dl_blocked = True
+
+        dl_bod = marketing_reporting.download_marketing_export(
+            job_id=job_bod_id, actor="bod.viewer@dev.local"
+        )
+        bod_own_0pii_dl_ok = isinstance(dl_bod.get("content"), bytes) and dl_bod[
+            "content"
+        ].startswith(b"PK\x03\x04")
+
+        bod_ok = (
+            cat_bod.get("role_profile") == "bod"
+            and cat_bod.get("permissions", {}).get("allow_pii") is False
+            and zero_raw_phones_in_bod
+            and queue_blocked
+            and dossier_blocked
+            and len(bod_phone_rows) == 0
+            and bod_no_wi_export
+            and pii_export_dl_blocked
+            and bod_own_0pii_dl_ok
+        )
+        checks["bod_viewer_zero_pii_and_export_block"] = {
+            "status": "PASS" if bod_ok else "FAIL",
+            "role_profile": cat_bod.get("role_profile"),
+            "zero_raw_phones_in_reports": zero_raw_phones_in_bod,
+            "care_queue_forbidden": queue_blocked,
+            "worker_dossier_forbidden": dossier_blocked,
+            "worker_phone_list_empty": len(bod_phone_rows) == 0,
+            "work_item_export_perm_false": bod_no_wi_export,
+            "pii_export_download_forbidden": pii_export_dl_blocked,
+            "own_0pii_export_download_ok": bod_own_0pii_dl_ok,
+        }
+    finally:
+        _frappe_destroy()
 
     return checks
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="NT21 backup-restore verification")
-    parser.add_argument("--src-site", required=True)
-    parser.add_argument("--dst-site", required=True)
-    parser.add_argument("--bench-dir", required=True)
-    parser.add_argument("--out", required=True)
-    args = parser.parse_args()
-
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    _add_frappe_to_path(args.bench_dir)
+def run_verify(
+    bench_dir: str,
+    src_site: str,
+    dst_site: str,
+    manifest_in: Path,
+    out_path: Path,
+) -> int:
+    _add_frappe_to_path(bench_dir)
+    import frappe  # noqa: PLC0415
+    from crm_cskh.services.read_model import reconcile_p2_invariants  # noqa: PLC0415
 
     report: dict[str, Any] = {
         "job": "NT21",
-        "probe": "backup_restore_data_integrity_and_rbac",
+        "probe": "backup_restore_migrate_data_files_and_seed_rbac",
         "checked_at_utc": datetime.now(timezone.utc).isoformat(),
-        "src_site": args.src_site,
-        "dst_site": args.dst_site,
-        "bench_dir": args.bench_dir,
+        "src_site": src_site,
+        "dst_site": dst_site,
         "app_commit_sha": os.environ.get("PINNED_APP_SHA", "unknown"),
-        "checked_doctypes": list(DOCTYPES),
+        "skip_equals_fail": True,
+        "mandatory_rbac_keys": list(MANDATORY_RBAC_KEYS),
     }
 
     try:
-        print(f"[NT21] Snapping source site ({args.src_site})…")
-        src_counts = _snap_counts(args.bench_dir, args.src_site, DOCTYPES)
-        print(f"[NT21] Snapping restored site ({args.dst_site})…")
-        dst_counts = _snap_counts(args.bench_dir, args.dst_site, DOCTYPES)
+        manifest = json.loads(manifest_in.read_text(encoding="utf-8"))
+        fixtures = manifest["fixtures"]
+        src_counts = manifest["src_counts"]
+        dst_counts = _snap_counts(bench_dir, dst_site)
+
+        mismatched = [
+            {"doctype": dt, "src": src_counts.get(dt, -1), "dst": dst_counts.get(dt, -2)}
+            for dt in DOCTYPES
+            if src_counts.get(dt, -1) < 0 or src_counts.get(dt) != dst_counts.get(dt)
+        ]
+        counts_match = len(mismatched) == 0
+        min_shortfalls = {
+            dt: {"actual": dst_counts.get(dt, -1), "min_expected": min_v}
+            for dt, min_v in MIN_COUNTS_DST.items()
+            if dst_counts.get(dt, -1) < min_v
+        }
+        min_ok = len(min_shortfalls) == 0
+
+        # P2+v6 relational invariants on restored site
+        _frappe_init(bench_dir, dst_site)
+        frappe.set_user("Administrator")
+        try:
+            p2_rec = reconcile_p2_invariants()
+            plc_row = frappe.db.get_value(
+                "CSKH Placement",
+                fixtures["placement_id"],
+                ["owner_at_placement", "latest_confirmed_days", "has_effective_milestone"],
+                as_dict=True,
+            )
+            ms_exists = bool(frappe.db.exists("CSKH Milestone Event", fixtures["milestone_id"]))
+        finally:
+            _frappe_destroy()
+
+        invariants_ok = (
+            bool(p2_rec.get("ok"))
+            and bool(plc_row)
+            and plc_row.get("owner_at_placement") == "staff.a@dev.local"
+            and int(plc_row.get("latest_confirmed_days") or 0) == 8
+            and int(plc_row.get("has_effective_milestone") or 0) == 1
+            and ms_exists
+        )
+
+        # File parity (`public/files` + `private/files`)
+        file_integrity = _verify_files(bench_dir, src_site, dst_site, manifest["src_files"])
+        files_ok = file_integrity.get("overall_status") == "PASS"
+
+        # Mandatory seed-account RBAC (`SKIP` == `FAIL`)
+        rbac_checks = _verify_mandatory_seed_rbac(bench_dir, dst_site, fixtures)
+        rbac_ok, rbac_failures = evaluate_mandatory_rbac_gate(rbac_checks)
 
         report["src_counts"] = src_counts
         report["dst_counts"] = dst_counts
-
-        # Match check: src == dst for every doctype where src >= 0
-        mismatched = [
-            {"doctype": dt, "src": src_counts[dt], "dst": dst_counts[dt]}
-            for dt in DOCTYPES
-            if src_counts.get(dt, -1) >= 0 and src_counts[dt] != dst_counts.get(dt, -2)
-        ]
-        counts_match = len(mismatched) == 0
         report["counts_match"] = counts_match
         report["mismatched_doctypes"] = mismatched
-        print(f"[NT21] Counts match: {counts_match}, mismatched: {mismatched}")
-
-        # Minimum counts on dst
-        min_ok = all(
-            dst_counts.get(dt, -1) >= min_v
-            for dt, min_v in MIN_COUNTS_DST.items()
-        )
         report["min_count_ok"] = min_ok
-
-        # RBAC
-        print(f"[NT21] Running RBAC checks on {args.dst_site}…")
-        rbac_checks = _check_rbac(args.bench_dir, args.dst_site)
+        report["min_count_shortfalls"] = min_shortfalls
+        report["invariants_ok"] = invariants_ok
+        report["p2_reconcile"] = p2_rec
+        report["restored_placement_check"] = plc_row
+        report["restored_milestone_exists"] = ms_exists
+        report["file_integrity"] = file_integrity
         report["rbac_checks"] = rbac_checks
-        rbac_ok = all(
-            v.get("status") in ("PASS", "SKIP")
-            for v in rbac_checks.values()
-            if isinstance(v, dict)
-        )
         report["rbac_ok"] = rbac_ok
-        print(f"[NT21] RBAC ok: {rbac_ok}")
+        report["rbac_failures"] = rbac_failures
 
-        # Gate
-        gate_ok = counts_match and min_ok and rbac_ok
-        report["status"] = "PASS" if gate_ok else "FAIL"
-        report["gate_failures"] = []
+        gate_failures: list[str] = []
         if not counts_match:
-            report["gate_failures"].append(f"Count mismatch in {len(mismatched)} DocType(s): {mismatched}")
+            gate_failures.append(f"DocType count mismatch: {mismatched}")
         if not min_ok:
-            report["gate_failures"].append(
-                f"Minimum count not met: {MIN_COUNTS_DST}"
-            )
+            gate_failures.append(f"Minimum count shortfalls on restored site: {min_shortfalls}")
+        if not invariants_ok:
+            gate_failures.append(f"Relational/milestone invariants failed: p2={p2_rec} plc={plc_row}")
+        if not files_ok:
+            gate_failures.append(f"File integrity mismatch: {file_integrity}")
         if not rbac_ok:
-            failed_rbac = [
-                k for k, v in rbac_checks.items()
-                if isinstance(v, dict) and v.get("status") == "FAIL"
-            ]
-            report["gate_failures"].append(f"RBAC failures: {failed_rbac}")
+            gate_failures.append(f"Mandatory RBAC failed (SKIP=FAIL): {rbac_failures}")
 
+        report["gate_failures"] = gate_failures
+        report["status"] = "PASS" if not gate_failures else "FAIL"
     except Exception as exc:  # noqa: BLE001
         report["status"] = "ERROR"
         report["error"] = type(exc).__name__
         report["message"] = str(exc)
+        _frappe_destroy()
 
-    out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"[NT21] Evidence written to {out_path}")
-    print(f"[NT21] Status: {report['status']}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(report, indent=2, ensure_ascii=False, default=str) + "\n",
+        encoding="utf-8",
+    )
+    print(f"[NT21][verify] Evidence -> {out_path} (status={report.get('status')})")
+    return 0 if report.get("status") == "PASS" else 1
 
-    sys.exit(0 if report.get("status") == "PASS" else 1)
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="NT21 backup-restore-migrate verifier")
+    parser.add_argument("--self-test", action="store_true", help="Run offline SKIP=FAIL unit test")
+    parser.add_argument("--mode", choices=["prepare-source", "verify"], default="verify")
+    parser.add_argument("--src-site", default="")
+    parser.add_argument("--dst-site", default="")
+    parser.add_argument("--bench-dir", default="/workspace/frappe-bench")
+    parser.add_argument("--manifest", default="/tmp/nt21-evidence/nt21-src-manifest.json")
+    parser.add_argument("--out", default="/tmp/nt21-evidence/nt21-verify-result.json")
+    args = parser.parse_args()
+
+    if args.self_test:
+        sys.exit(_run_self_test())
+
+    if args.mode == "prepare-source":
+        if not args.src_site:
+            raise SystemExit("--src-site is required for --mode prepare-source")
+        sys.exit(run_prepare_source(args.bench_dir, args.src_site, Path(args.manifest)))
+
+    if not args.src_site or not args.dst_site:
+        raise SystemExit("--src-site and --dst-site are required for --mode verify")
+    sys.exit(
+        run_verify(
+            args.bench_dir,
+            args.src_site,
+            args.dst_site,
+            Path(args.manifest),
+            Path(args.out),
+        )
+    )
 
 
 if __name__ == "__main__":

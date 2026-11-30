@@ -1,0 +1,10 @@
+# deploy/dev/docker-compose.ci-probes.yml
+#
+# Read-only CI probe mount override for isolated NT06/NT20/NT21 workflow jobs.
+# Keeps the pinned application checkout (`app/` -> `/src:ro`) 100% untouched
+# while mounting CI probe scripts from the workflow checkout at `/ci-probes:ro`.
+
+services:
+  bench:
+    volumes:
+      - ${CI_PROBES_DIR:?set CI_PROBES_DIR to absolute deploy/dev path}:/ci-probes:ro
