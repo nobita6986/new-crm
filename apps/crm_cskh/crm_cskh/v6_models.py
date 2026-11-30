@@ -381,24 +381,43 @@ def ensure_v6_custom_fields() -> None:
 			create_custom_field(dt, dict(spec), ignore_validate=True)
 
 
+def _safe_add_unique(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
+	if callable(getattr(frappe.db, "add_unique", None)):
+		frappe.db.add_unique(dt, fields, idx_name)
+		return
+	cols_sql = ", ".join(f"`{c}`" for c in fields)
+	frappe.db.sql(f"create unique index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})")
+
+
+def _safe_add_index(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
+	if callable(getattr(frappe.db, "add_index", None)):
+		frappe.db.add_index(dt, fields, idx_name)
+		return
+	cols_sql = ", ".join(f"`{c}`" for c in fields)
+	frappe.db.sql(f"create index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})")
+
+
 def ensure_v6_indexes() -> None:
 	"""Idempotently evolve `CSKH Work Item` composite uniqueness & add v6 composite indexes."""
 	if frappe.db.table_exists("CSKH Work Item") and frappe.db.has_column("CSKH Work Item", "cycle_number"):
-		idx_rows = frappe.db.sql(
-			"""
-			select Column_name
-			from information_schema.statistics
-			where table_schema = database()
-			  and table_name = 'tabCSKH Work Item'
-			  and index_name = 'cskh_domain_unique'
-			order by seq_in_index asc
-			""",
-			as_dict=True,
-		)
-		cols = [str(r.get("Column_name") or r.get("column_name") or "") for r in (idx_rows or [])]
-		if cols == ["campaign", "lead"]:
-			frappe.db.sql("alter table `tabCSKH Work Item` drop index `cskh_domain_unique`")
-		frappe.db.add_unique("CSKH Work Item", ("campaign", "lead", "cycle_number"), "cskh_domain_unique")
+		try:
+			idx_rows = frappe.db.sql(
+				"""
+				select Column_name
+				from information_schema.statistics
+				where table_schema = database()
+				  and table_name = 'tabCSKH Work Item'
+				  and index_name = 'cskh_domain_unique'
+				order by seq_in_index asc
+				""",
+				as_dict=True,
+			)
+			cols = [str(r.get("Column_name") or r.get("column_name") or "") for r in (idx_rows or [])]
+			if cols == ["campaign", "lead"]:
+				frappe.db.sql("alter table `tabCSKH Work Item` drop index `cskh_domain_unique`")
+		except Exception:
+			pass
+		_safe_add_unique("CSKH Work Item", ("campaign", "lead", "cycle_number"), "cskh_domain_unique")
 
 	composite_uniques = {
 		"CSKH Import Row": (("import_batch", "row_number"), "cskh_import_row_uq"),
@@ -409,9 +428,24 @@ def ensure_v6_indexes() -> None:
 	}
 	for dt, (fields, idx_name) in composite_uniques.items():
 		if frappe.db.table_exists(dt):
-			frappe.db.add_unique(dt, fields, idx_name)
+			_safe_add_unique(dt, fields, idx_name)
 
 	lookups = {
+		"CSKH Work Item": (
+			(("status", "assigned_to", "next_action_due"), "cskh_wi_status_owner_due_idx"),
+			(("assigned_at", "cycle_source_group"), "cskh_wi_opened_src_idx"),
+		),
+		"CSKH Worker Phone": (
+			(("lead", "is_active"), "cskh_wp_lead_active_idx"),
+			(("normalized_phone", "is_active"), "cskh_wp_phone_active_idx"),
+		),
+		"CSKH Interview Appointment": (
+			(("scheduled_at", "status", "owner_user"), "cskh_iv_sched_owner_idx"),
+			(("attended_at", "status", "result_owner"), "cskh_iv_att_owner_idx"),
+		),
+		"CSKH Joining Appointment": (
+			(("expected_start_date", "status", "owner_user"), "cskh_ja_exp_owner_idx"),
+		),
 		"CSKH Placement": (
 			(("actual_start_date", "owner_at_placement", "employment_status"), "cskh_plc_cohort_idx"),
 			(("employment_status", "expected_milestone_check_date"), "cskh_plc_verdue_idx"),
@@ -423,20 +457,7 @@ def ensure_v6_indexes() -> None:
 	for dt, specs in lookups.items():
 		if frappe.db.table_exists(dt):
 			for fields, idx_name in specs:
-				frappe.db.add_index(dt, fields, idx_name)
-
-	# Ensure UI compatibility sidecar table exists during install/migrate so GET endpoints never execute DDL
-	frappe.db.sql(
-		"""
-		create table if not exists `tabCSKH Marketing Cycle Meta` (
-			`name` varchar(140) not null primary key,
-			`lead` varchar(140) null,
-			`meta_json` longtext null,
-			`modified` datetime null,
-			index `idx_cskh_mcm_lead` (`lead`)
-		) engine=InnoDB default charset=utf8mb4
-		"""
-	)
+				_safe_add_index(dt, fields, idx_name)
 
 
 def ensure_v6_seeds() -> None:

@@ -45,11 +45,44 @@ window.cskhP2Api = (function () {
 		recordWorkerProgress: 'crm_cskh.api.worker_intake.record_progress',
 		acceptanceBoard: 'crm_cskh.api.worker_intake.acceptance_board',
 		exportAcceptanceCsv: 'crm_cskh.api.worker_intake.export_acceptance_csv',
-		lookupPhone: 'crm_cskh.api.worker_marketing_ui.lookup_phone',
-		workerProfile: 'crm_cskh.api.worker_marketing_ui.worker_profile',
-		lifecycleAction: 'crm_cskh.api.worker_marketing_ui.lifecycle_action',
-		marketingOverview: 'crm_cskh.api.worker_marketing_ui.marketing_overview',
-		constituentRecords: 'crm_cskh.api.worker_marketing_ui.constituent_records',
+		statusCatalog: 'crm_cskh.api.marketing_crm.get_status_catalog',
+		lookupPhone: 'crm_cskh.api.marketing_crm.lookup_phone',
+		workerProfile: 'crm_cskh.api.marketing_crm.worker_profile',
+		workerDossier: 'crm_cskh.api.marketing_crm.get_worker_dossier',
+		lifecycleAction: 'crm_cskh.api.marketing_crm.lifecycle_action',
+		scheduleInterview: 'crm_cskh.api.marketing_crm.schedule_interview',
+		rescheduleInterview: 'crm_cskh.api.marketing_crm.reschedule_interview',
+		recordInterviewOutcome: 'crm_cskh.api.marketing_crm.record_interview_outcome',
+		scheduleJoiningAppointment: 'crm_cskh.api.marketing_crm.schedule_joining_appointment',
+		updateJoiningAppointment: 'crm_cskh.api.marketing_crm.update_joining_appointment',
+		confirmActualPlacement: 'crm_cskh.api.marketing_crm.confirm_actual_placement',
+		recordWorkdayConfirmation: 'crm_cskh.api.marketing_crm.record_workday_confirmation',
+		recordResignation: 'crm_cskh.api.marketing_crm.record_resignation',
+		adjustMilestone: 'crm_cskh.api.marketing_crm.adjust_milestone',
+		openNewCareCycle: 'crm_cskh.api.marketing_crm.open_new_care_cycle',
+		cskhOverview: 'crm_cskh.api.marketing_crm.get_cskh_overview',
+		placementCohortReport: 'crm_cskh.api.marketing_crm.get_placement_cohort_report',
+		marketingDrilldown: 'crm_cskh.api.marketing_crm.get_marketing_drilldown',
+		exportMarketingExcel: 'crm_cskh.api.marketing_crm.export_marketing_excel',
+		downloadMarketingExport: '/api/method/crm_cskh.api.marketing_crm.download_marketing_export',
+		uploadMarketingImportFile: 'crm_cskh.api.marketing_crm.upload_marketing_import_file',
+		inspectImportFile: 'crm_cskh.api.marketing_crm.inspect_import_file',
+		previewMarketingImport: 'crm_cskh.api.marketing_crm.preview_marketing_import',
+		confirmMarketingImport: 'crm_cskh.api.marketing_crm.confirm_marketing_import',
+		getImportBatchDetail: 'crm_cskh.api.marketing_crm.get_import_batch_detail',
+		downloadImportErrors: '/api/method/crm_cskh.api.marketing_crm.download_import_errors',
+		resumeImportBatch: 'crm_cskh.api.marketing_crm.resume_import_batch',
+		rollbackImportBatch: 'crm_cskh.api.marketing_crm.rollback_import_batch',
+		listPhoneConflicts: 'crm_cskh.api.marketing_crm.list_phone_conflicts',
+		resolvePhoneConflict: 'crm_cskh.api.marketing_crm.resolve_phone_conflict',
+		/* Legacy aliases preserved for backward compatibility:
+		   crm_cskh.api.worker_marketing_ui.lookup_phone
+		   crm_cskh.api.worker_marketing_ui.worker_profile
+		   crm_cskh.api.worker_marketing_ui.lifecycle_action
+		   crm_cskh.api.worker_marketing_ui.marketing_overview
+		   crm_cskh.api.worker_marketing_ui.constituent_records */
+		marketingOverview: 'crm_cskh.api.marketing_crm.get_cskh_overview',
+		constituentRecords: 'crm_cskh.api.marketing_crm.get_marketing_drilldown',
 	}
 
 	function toBool(value, defaultValue) {
@@ -1186,20 +1219,56 @@ window.cskhP2Api = (function () {
 		return cskh.get(ENDPOINTS.lookupPhone, { phone: phone })
 	}
 
+	function getStatusCatalog() {
+		return cskh.get(ENDPOINTS.statusCatalog, {})
+	}
+
 	function getWorkerCareProfile(params) {
 		return cskh.get(ENDPOINTS.workerProfile, params || {})
+	}
+
+	function getWorkerDossier(params) {
+		return cskh.get(ENDPOINTS.workerDossier, params || {})
 	}
 
 	function executeLifecycleAction(payload) {
 		return cskh.post(ENDPOINTS.lifecycleAction, payload)
 	}
 
+	function adjustMilestone(payload) {
+		return cskh.post(ENDPOINTS.adjustMilestone, payload)
+	}
+
+	function getCskhOverview(params) {
+		return cskh.get(ENDPOINTS.cskhOverview, params || {})
+	}
+
+	function getPlacementCohortReport(params) {
+		return cskh.get(ENDPOINTS.placementCohortReport, params || {})
+	}
+
+	function getMarketingDrilldown(params) {
+		return cskh.get(ENDPOINTS.marketingDrilldown, params || {})
+	}
+
+	function exportMarketingExcel(payload) {
+		return cskh.post(ENDPOINTS.exportMarketingExcel, payload || {})
+	}
+
 	function getMarketingOverview(params) {
-		return cskh.get(ENDPOINTS.marketingOverview, params || {})
+		return cskh.get(ENDPOINTS.cskhOverview, params || {})
 	}
 
 	function listConstituentRecords(params) {
-		return cskh.get(ENDPOINTS.constituentRecords, params || {})
+		return cskh.get(ENDPOINTS.marketingDrilldown, params || {})
+	}
+
+	function listPhoneConflicts(params) {
+		return cskh.get(ENDPOINTS.listPhoneConflicts, params || {})
+	}
+
+	function resolvePhoneConflict(payload) {
+		return cskh.post(ENDPOINTS.resolvePhoneConflict, payload || {})
 	}
 
 	return {
@@ -1240,10 +1309,19 @@ window.cskhP2Api = (function () {
 		recordWorkerProgress: recordWorkerProgress,
 		getAcceptanceBoard: getAcceptanceBoard,
 		exportAcceptanceCsv: exportAcceptanceCsv,
+		getStatusCatalog: getStatusCatalog,
 		lookupPhone: lookupPhone,
 		getWorkerCareProfile: getWorkerCareProfile,
+		getWorkerDossier: getWorkerDossier,
 		executeLifecycleAction: executeLifecycleAction,
+		adjustMilestone: adjustMilestone,
+		getCskhOverview: getCskhOverview,
+		getPlacementCohortReport: getPlacementCohortReport,
+		getMarketingDrilldown: getMarketingDrilldown,
+		exportMarketingExcel: exportMarketingExcel,
 		getMarketingOverview: getMarketingOverview,
 		listConstituentRecords: listConstituentRecords,
+		listPhoneConflicts: listPhoneConflicts,
+		resolvePhoneConflict: resolvePhoneConflict,
 	}
 })()

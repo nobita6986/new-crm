@@ -24,9 +24,9 @@ from datetime import date, datetime, timedelta
 import frappe
 from frappe.utils import add_to_date, cint, get_datetime, getdate, now_datetime
 
-from crm_cskh.api._params import parse_bool, parse_int, parse_optional_str
+from crm_cskh.api._params import parse_bool, parse_int, parse_optional_str, parse_pagination
 from crm_cskh.p1_models import ACTIVE_WORK_ITEM_STATES
-from crm_cskh.p1_permissions import _is_leader, _is_staff, _is_system, _roles, _team_bounds
+from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles, _team_bounds
 from crm_cskh.p2_models import set_lead_dnc_fields
 from crm_cskh.services import contact_attempt, followup, ownership
 from crm_cskh.services.errors import (
@@ -85,14 +85,16 @@ def _actor_and_role(actor: str | None = None, *, allow_bod: bool = False) -> tup
 	if not user or user == "Guest":
 		raise Forbidden("Yêu cầu đăng nhập.")
 	roles = _roles(user)
-	if "CSKH BOD Viewer" in roles and not (_is_system(user) or _is_leader(user) or _is_staff(user)):
+	if _is_system(user) or ROLE_ADMIN in roles:
+		return user, "system"
+	if "CSKH BOD Viewer" in roles and not (_is_leader(user) or _is_staff(user)):
 		if allow_bod:
 			return user, "bod"
 		raise Forbidden("Tài khoản Ban Giám đốc chỉ có quyền xem báo cáo tổng hợp.")
-	if _is_system(user):
-		return user, "system"
 	if _is_leader(user):
-		return user, "team"
+		if _team_bounds(user) is not None:
+			return user, "team"
+		return user, "self"
 	if _is_staff(user):
 		return user, "self"
 	raise Forbidden("Tài khoản không có quyền thao tác nghiệp vụ CSKH.")
@@ -112,14 +114,34 @@ def _assert_work_item_write_access(
 		return wi
 	if role_profile == "team":
 		allowed = _get_authorized_team_users(actor, role_profile) | {actor}
-		owner_candidate = wi.get("assigned_to") or wi.get("owner_at_close") or wi.get("closed_by")
-		if owner_candidate in allowed:
-			return wi
-		if wi.get("status") == "queued" and wi.get("campaign"):
+		st = str(wi.get("status") or "")
+		if st in ("assigned", "in_progress", "on_hold"):
+			if wi.get("assigned_to") in allowed:
+				return wi
+			raise OwnershipChanged("Đợt chăm sóc nằm ngoài phạm vi nhóm quản lý của bạn.")
+		if st == "closed":
+			owner_candidate = wi.get("owner_at_close") or wi.get("closed_by")
+			if owner_candidate in allowed:
+				lead_id = wi.get("lead")
+				if lead_id:
+					active_rows = frappe.db.sql(
+						"""
+						select `assigned_to`
+						from `tabCSKH Work Item`
+						where `lead` = %s and `status` in ('queued', 'assigned', 'in_progress', 'on_hold')
+						""",
+						(lead_id,),
+						as_dict=True,
+					)
+					if any((r.get("assigned_to") or "") not in allowed for r in (active_rows or [])):
+						raise OwnershipChanged("Hồ sơ đã chuyển sang nhóm khác phụ trách.")
+				return wi
+		if st == "queued" and wi.get("campaign"):
 			t_scope = frappe.db.get_value("CSKH Campaign", wi["campaign"], "team_scope")
 			bounds = _team_bounds(actor)
-			if not t_scope or (
-				bounds
+			if (
+				t_scope
+				and bounds
 				and frappe.db.sql(
 					"select 1 from `tabCRM Sales Hierarchy` where `name` = %s and `lft` >= %s and `rgt` <= %s",
 					(t_scope, bounds[0], bounds[1]),
@@ -373,28 +395,66 @@ def list_referrers(
 	*,
 	status: str | None = "Active",
 	search: str | None = None,
+	page: int = 1,
+	page_size: int = 50,
 	actor: str | None = None,
 ) -> dict[str, object]:
-	_actor_and_role(actor, allow_bod=True)
-	filters: dict[str, object] = {}
+	_user, role_profile = _actor_and_role(actor, allow_bod=True)
+	page_num, limit, offset = parse_pagination(page, page_size)
+	if not frappe.db.table_exists("CSKH Referrer"):
+		return {"items": [], "total": 0, "page": page_num, "page_size": limit}
+
+	clauses: list[str] = ["1=1"]
+	params: list[object] = []
 	if status and status != "all":
-		filters["status"] = status
-	rows = frappe.db.get_all(
-		"CSKH Referrer",
-		filters=filters,
-		fields=["referrer_code", "full_name", "phone", "normalized_phone", "status", "team_scope", "notes"],
-		order_by="referrer_code asc",
-	)
+		clauses.append("`status` = %s")
+		params.append(status)
 	if search and str(search).strip():
-		q = str(search).strip().lower()
-		rows = [
-			r
-			for r in rows
-			if q in str(r.get("referrer_code") or "").lower()
-			or q in str(r.get("full_name") or "").lower()
-			or q in str(r.get("phone") or "").lower()
+		like_q = f"%{str(search).strip().lower()}%"
+		if role_profile == "bod":
+			clauses.append("lower(coalesce(`referrer_code`, '')) like %s")
+			params.append(like_q)
+		else:
+			clauses.append(
+				"(lower(coalesce(`referrer_code`, '')) like %s "
+				"or lower(coalesce(`full_name`, '')) like %s "
+				"or lower(coalesce(`phone`, '')) like %s)"
+			)
+			params.extend([like_q, like_q, like_q])
+
+	where_sql = " and ".join(clauses)
+	total = cint(
+		frappe.db.sql(f"select count(*) from `tabCSKH Referrer` where {where_sql}", tuple(params))[0][0]
+	)
+	rows = frappe.db.sql(
+		f"""
+		select `referrer_code`, `full_name`, `phone`, `normalized_phone`, `status`, `team_scope`, `notes`
+		from `tabCSKH Referrer`
+		where {where_sql}
+		order by `referrer_code` asc
+		limit %s offset %s
+		""",
+		(*tuple(params), limit, offset),
+		as_dict=True,
+	)
+	if role_profile == "bod":
+		# 0 PII for BOD: expose only anonymous code & operational status
+		items = [
+			{
+				"referrer_code": r.get("referrer_code"),
+				"full_name": r.get("referrer_code"),
+				"phone": None,
+				"normalized_phone": None,
+				"status": r.get("status"),
+				"team_scope": r.get("team_scope"),
+				"notes": None,
+				"pii_redacted": True,
+			}
+			for r in (rows or [])
 		]
-	return {"items": rows, "total": len(rows)}
+	else:
+		items = list(rows or [])
+	return {"items": items, "total": total, "page": page_num, "page_size": limit}
 
 
 def save_receiving_unit(
@@ -470,37 +530,46 @@ def list_receiving_units(
 	*,
 	status: str | None = "Active",
 	search: str | None = None,
+	page: int = 1,
+	page_size: int = 50,
 	actor: str | None = None,
 ) -> dict[str, object]:
 	_actor_and_role(actor, allow_bod=True)
-	filters: dict[str, object] = {}
+	page_num, limit, offset = parse_pagination(page, page_size)
+	if not frappe.db.table_exists("CSKH Receiving Unit"):
+		return {"items": [], "total": 0, "page": page_num, "page_size": limit}
+
+	clauses: list[str] = ["1=1"]
+	params: list[object] = []
 	if status and status != "all":
-		filters["status"] = status
-	rows = frappe.db.get_all(
-		"CSKH Receiving Unit",
-		filters=filters,
-		fields=[
-			"unit_code",
-			"unit_name",
-			"industrial_zone",
-			"requires_interview",
-			"milestone_check_offset_days",
-			"care_reminder_offsets_csv",
-			"workday_rule_note",
-			"status",
-		],
-		order_by="unit_code asc",
-	)
+		clauses.append("`status` = %s")
+		params.append(status)
 	if search and str(search).strip():
-		q = str(search).strip().lower()
-		rows = [
-			r
-			for r in rows
-			if q in str(r.get("unit_code") or "").lower()
-			or q in str(r.get("unit_name") or "").lower()
-			or q in str(r.get("industrial_zone") or "").lower()
-		]
-	return {"items": rows, "total": len(rows)}
+		like_q = f"%{str(search).strip().lower()}%"
+		clauses.append(
+			"(lower(coalesce(`unit_code`, '')) like %s "
+			"or lower(coalesce(`unit_name`, '')) like %s "
+			"or lower(coalesce(`industrial_zone`, '')) like %s)"
+		)
+		params.extend([like_q, like_q, like_q])
+
+	where_sql = " and ".join(clauses)
+	total = cint(
+		frappe.db.sql(f"select count(*) from `tabCSKH Receiving Unit` where {where_sql}", tuple(params))[0][0]
+	)
+	rows = frappe.db.sql(
+		f"""
+		select `unit_code`, `unit_name`, `industrial_zone`, `requires_interview`,
+		       `milestone_check_offset_days`, `care_reminder_offsets_csv`, `workday_rule_note`, `status`
+		from `tabCSKH Receiving Unit`
+		where {where_sql}
+		order by `unit_code` asc
+		limit %s offset %s
+		""",
+		(*tuple(params), limit, offset),
+		as_dict=True,
+	)
+	return {"items": list(rows or []), "total": total, "page": page_num, "page_size": limit}
 
 
 # ---------------------------------------------------------------------------
@@ -1956,6 +2025,7 @@ def record_workday_confirmation(
 		"closure_type": plc_updates.get("closure_type", plc.get("closure_type") or ""),
 		"milestone_achieved": bool(eff_ms_id),
 		"milestone_event_id": eff_ms_id,
+		"milestone_event": eff_ms_id,
 		"milestone_created_now": milestone_created_now,
 		"idempotent_replay": False,
 	}
@@ -2447,9 +2517,9 @@ def get_worker_dossier(
 			raise NotFound("Không tìm thấy hồ sơ người lao động.")
 		raise Forbidden("Bạn không có quyền xem hồ sơ này.")
 
-	from crm_cskh import permissions as lead_permissions
+	from crm_cskh.v6_permissions import is_worker_lead_readable
 
-	if role_profile != "system" and not lead_permissions.lead_has_permission(lead, "read", user=user):
+	if role_profile != "system" and not is_worker_lead_readable(str(lead), user=user):
 		raise Forbidden("Bạn không có quyền truy cập hồ sơ người lao động này.")
 
 	lead_doc = frappe.get_doc("CRM Lead", lead)

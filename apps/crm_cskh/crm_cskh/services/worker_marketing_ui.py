@@ -54,13 +54,21 @@ VALID_CONFIRMATION_SOURCES = (
 	"factory_hr",
 	"attendance_sheet",
 	"other",
+	"worker_self_report",
+	"coordinator_confirm",
+	"factory_attendance_list",
+	"manager_audit",
 )
 
 CONFIRMATION_SOURCE_LABELS = {
 	"worker": "Người lao động xác nhận",
+	"worker_self_report": "Người lao động cung cấp",
 	"coordinator": "Điều phối / Quản lý tại đơn vị",
+	"coordinator_confirm": "Điều phối đơn vị xác nhận",
 	"factory_hr": "Nhân sự đơn vị tiếp nhận",
 	"attendance_sheet": "Bảng chấm công / Đối soát công",
+	"factory_attendance_list": "Đối chiếu danh sách điểm danh",
+	"manager_audit": "Quản lý xác minh",
 	"other": "Nguồn xác minh khác",
 }
 
@@ -116,39 +124,20 @@ def reset_in_memory_marketing_meta_for_test() -> None:
 
 
 def _ensure_meta_table_if_real_db(*, allow_ddl: bool = False) -> bool:
-	global _META_TABLE_READY
-	if _META_TABLE_READY:
-		return True
+	"""Read-only probe for pre-existing `tabCSKH Marketing Cycle Meta` (F-MKT-01: never creates or mutates table)."""
+	del allow_ddl
 	try:
-		if not hasattr(frappe, "db"):
+		if not hasattr(frappe, "db") or not hasattr(frappe.db, "table_exists"):
 			return False
-		if hasattr(frappe.db, "table_exists") and frappe.db.table_exists("CSKH Marketing Cycle Meta"):
-			_META_TABLE_READY = True
-			return True
-		if not allow_ddl or not hasattr(frappe.db, "sql"):
-			return False
-		probe = frappe.db.sql("select 1")
-		if not probe:
-			return False
-		frappe.db.sql(
-			"""
-			create table if not exists `tabCSKH Marketing Cycle Meta` (
-				`name` varchar(140) not null primary key,
-				`lead` varchar(140) null,
-				`meta_json` longtext null,
-				`modified` datetime null,
-				index `idx_cskh_mcm_lead` (`lead`)
-			) engine=InnoDB default charset=utf8mb4
-			"""
-		)
-		_META_TABLE_READY = True
-		return True
+		return bool(frappe.db.table_exists("CSKH Marketing Cycle Meta"))
 	except Exception:
 		return False
 
 
 def _load_raw_meta(key: str) -> dict:
 	cached = _IN_MEMORY_CYCLE_META.get(key)
+	if not _has_v6_marketing_tables() and isinstance(cached, dict):
+		return dict(cached)
 	if _ensure_meta_table_if_real_db(allow_ddl=False):
 		try:
 			rows = frappe.db.sql(
@@ -158,7 +147,6 @@ def _load_raw_meta(key: str) -> dict:
 			if rows and rows[0] and rows[0][0]:
 				parsed = json.loads(rows[0][0])
 				if isinstance(parsed, dict):
-					_IN_MEMORY_CYCLE_META[key] = parsed
 					return dict(parsed)
 		except Exception:
 			pass
@@ -166,44 +154,48 @@ def _load_raw_meta(key: str) -> dict:
 
 
 def _save_raw_meta(key: str, lead: str | None, meta: dict) -> None:
-	clean_copy = dict(meta)
-	_IN_MEMORY_CYCLE_META[key] = clean_copy
-	if _ensure_meta_table_if_real_db(allow_ddl=True):
-		try:
-			payload_json = json.dumps(clean_copy, ensure_ascii=False, default=str)
-			now_ts = now_datetime()
-			frappe.db.sql(
-				"""
-				insert into `tabCSKH Marketing Cycle Meta` (`name`, `lead`, `meta_json`, `modified`)
-				values (%s, %s, %s, %s)
-				on duplicate key update
-					`lead` = values(`lead`),
-					`meta_json` = values(`meta_json`),
-					`modified` = values(`modified`)
-				""",
-				(key, lead, payload_json, now_ts),
-			)
-		except Exception:
-			pass
+	"""F-MKT-01: Deprecated — canonical v6 DocTypes own all persistent state; zero writes to `tabCSKH Marketing Cycle Meta`."""
+	del lead
+	if not _has_v6_marketing_tables():
+		_IN_MEMORY_CYCLE_META[key] = dict(meta)
 
 
 def _load_lead_origin_meta(lead_name: str, lead_row: dict | None = None) -> dict:
 	key = f"LEAD:{lead_name}"
 	meta = _load_raw_meta(key)
-	if lead_name in _IN_MEMORY_LEAD_META:
+	if not _has_v6_marketing_tables() and lead_name in _IN_MEMORY_LEAD_META:
 		meta.update(_IN_MEMORY_LEAD_META[lead_name])
-	if lead_row:
-		if not meta.get("original_source") and lead_row.get("source"):
-			meta["original_source"] = str(lead_row.get("source") or "")
+	eff_lead = dict(lead_row) if isinstance(lead_row, dict) else {}
+	if not eff_lead and hasattr(frappe, "db"):
+		try:
+			opt_cols = [
+				col
+				for col in (
+					"source",
+					"cskh_initial_source_group",
+					"cskh_initial_source_detail",
+					"cskh_initial_referrer",
+				)
+				if frappe.db.has_column("CRM Lead", col)
+			]
+			if opt_cols:
+				eff_lead = frappe.db.get_value("CRM Lead", lead_name, opt_cols, as_dict=True) or {}
+		except Exception:
+			eff_lead = {}
+	if eff_lead:
 		for col_key, meta_key in (
+			("cskh_initial_source_detail", "original_source"),
+			("cskh_initial_source_group", "original_source"),
+			("source", "original_source"),
 			("cskh_original_source", "original_source"),
+			("cskh_initial_referrer", "original_referrer"),
 			("cskh_original_referrer", "original_referrer"),
 			("cskh_referrer", "original_referrer"),
 			("cskh_desired_area", "desired_area"),
 			("cskh_desired_job", "desired_job"),
 		):
-			if lead_row.get(col_key) and not meta.get(meta_key):
-				meta[meta_key] = str(lead_row.get(col_key))
+			if eff_lead.get(col_key) and not meta.get(meta_key):
+				meta[meta_key] = str(eff_lead.get(col_key))
 	return meta
 
 
@@ -212,8 +204,20 @@ def _save_lead_origin_meta(lead_name: str, updates: dict) -> dict:
 	for k, v in updates.items():
 		if v is not None:
 			cur[k] = v
-	_IN_MEMORY_LEAD_META[lead_name] = dict(cur)
-	_save_raw_meta(f"LEAD:{lead_name}", lead_name, cur)
+	if _has_v6_marketing_tables():
+		lead_updates: dict[str, str] = {}
+		if updates.get("original_source") and frappe.db.has_column("CRM Lead", "cskh_initial_source_detail"):
+			existing_src = frappe.db.get_value("CRM Lead", lead_name, "cskh_initial_source_detail")
+			if not existing_src:
+				lead_updates["cskh_initial_source_detail"] = str(updates["original_source"])[:140]
+		if updates.get("original_referrer") and frappe.db.has_column("CRM Lead", "cskh_initial_referrer"):
+			existing_ref = frappe.db.get_value("CRM Lead", lead_name, "cskh_initial_referrer")
+			if not existing_ref:
+				lead_updates["cskh_initial_referrer"] = str(updates["original_referrer"])[:140]
+		if lead_updates:
+			frappe.db.set_value("CRM Lead", lead_name, lead_updates, update_modified=False)
+	else:
+		_IN_MEMORY_LEAD_META[lead_name] = dict(cur)
 	return cur
 
 
@@ -237,9 +241,244 @@ def _today_in_site_tz() -> date:
 	return getdate(now_datetime())
 
 
+def _has_v6_marketing_tables() -> bool:
+	try:
+		return bool(
+			hasattr(frappe, "db")
+			and hasattr(frappe.db, "table_exists")
+			and frappe.db.table_exists("CSKH Placement")
+			and frappe.db.table_exists("CSKH Milestone Event")
+		)
+	except Exception:
+		return False
+
+
+def _overlay_v6_canonical_records(wi_row: dict, meta: dict) -> dict:
+	"""Overlay canonical `marketing_crm` DocTypes (`CSKH Interview Appointment`, `CSKH Joining Appointment`, `CSKH Placement`, `CSKH Workday Confirmation`, `CSKH Milestone Event`) onto `meta`."""
+	if not _has_v6_marketing_tables():
+		return meta
+	wi_name = str(wi_row.get("work_item") or wi_row.get("work_item_id") or wi_row.get("name") or "")
+	if not wi_name:
+		return meta
+	merged = dict(meta)
+	try:
+		if wi_row.get("cycle_number"):
+			merged["cycle_number"] = cint(wi_row.get("cycle_number"))
+		if wi_row.get("previous_work_item"):
+			merged["previous_cycle"] = str(wi_row.get("previous_work_item"))
+		if wi_row.get("cycle_source_group"):
+			merged.setdefault("cycle_source", str(wi_row.get("cycle_source_group")))
+		if wi_row.get("referrer"):
+			merged["referrer"] = str(wi_row.get("referrer"))
+		if wi_row.get("open_callback_task") and frappe.db.table_exists("CRM Task"):
+			t_title = frappe.db.get_value("CRM Task", wi_row.get("open_callback_task"), "title")
+			if t_title:
+				merged.setdefault("next_action_text", str(t_title))
+
+		if frappe.db.table_exists("CSKH Interview Appointment"):
+			ivs = frappe.db.get_all(
+				"CSKH Interview Appointment",
+				filters={"work_item": wi_name},
+				fields=[
+					"name",
+					"receiving_company",
+					"industrial_zone",
+					"location",
+					"scheduled_at",
+					"attended_at",
+					"status",
+					"reschedule_count",
+					"outcome_reason",
+				],
+				order_by="scheduled_at desc, creation desc",
+			)
+			if ivs:
+				latest_iv = ivs[0]
+				merged["interview_appointment_id"] = str(latest_iv["name"])
+				sched_str = str(latest_iv.get("scheduled_at") or "")
+				if sched_str:
+					merged["interview_date"] = sched_str[:10]
+					if len(sched_str) >= 16:
+						merged["interview_time"] = sched_str[11:16]
+				if latest_iv.get("location"):
+					merged["interview_location"] = str(latest_iv["location"])
+				st_iv = str(latest_iv.get("status") or "pending")
+				merged["interview_status"] = "cancelled" if st_iv == "canceled" else st_iv
+				if latest_iv.get("attended_at"):
+					merged["actual_interview_date"] = str(latest_iv["attended_at"])[:10]
+				merged["interview_reschedule_count"] = cint(latest_iv.get("reschedule_count") or 0)
+				if latest_iv.get("outcome_reason"):
+					merged.setdefault("interview_note", str(latest_iv["outcome_reason"]))
+
+		if frappe.db.table_exists("CSKH Joining Appointment"):
+			jas = frappe.db.get_all(
+				"CSKH Joining Appointment",
+				filters={"work_item": wi_name},
+				fields=[
+					"name",
+					"receiving_company",
+					"industrial_zone",
+					"position_shift",
+					"expected_start_date",
+					"status",
+					"reschedule_count",
+					"skip_interview_reason",
+					"outcome_reason",
+				],
+				order_by="expected_start_date desc, creation desc",
+			)
+			if jas:
+				latest_ja = jas[0]
+				merged["joining_appointment_id"] = str(latest_ja["name"])
+				if latest_ja.get("expected_start_date"):
+					merged["expected_join_date"] = str(latest_ja["expected_start_date"])[:10]
+				st_ja = str(latest_ja.get("status") or "pending")
+				merged["joining_status"] = "cancelled" if st_ja == "canceled" else st_ja
+				if latest_ja.get("skip_interview_reason"):
+					merged["skip_interview_reason"] = str(latest_ja["skip_interview_reason"])
+				if latest_ja.get("position_shift"):
+					merged.setdefault("target_position", str(latest_ja["position_shift"]))
+
+		plcs = frappe.db.get_all(
+			"CSKH Placement",
+			filters={"work_item": wi_name},
+			fields=[
+				"name",
+				"receiving_company",
+				"industrial_zone",
+				"position_shift",
+				"actual_start_date",
+				"owner_at_placement",
+				"employment_status",
+				"latest_confirmed_days",
+				"latest_check_date",
+				"expected_milestone_check_date",
+				"has_effective_milestone",
+				"resigned_date",
+				"resignation_reason",
+				"closure_type",
+				"recare_eligible_from",
+			],
+			order_by="actual_start_date desc, creation desc",
+		)
+		if plcs:
+			plc = plcs[0]
+			plc_id = str(plc["name"])
+			merged["placement_id"] = plc_id
+			if plc.get("receiving_company"):
+				merged["target_factory"] = str(plc["receiving_company"])
+			if plc.get("industrial_zone"):
+				merged["target_industrial_zone"] = str(plc["industrial_zone"])
+			if plc.get("position_shift"):
+				merged["actual_position"] = str(plc["position_shift"])
+				merged.setdefault("target_position", str(plc["position_shift"]))
+			if plc.get("actual_start_date"):
+				merged["actual_start_date"] = str(plc["actual_start_date"])[:10]
+			if plc.get("owner_at_placement"):
+				merged["owner_at_placement"] = str(plc["owner_at_placement"])
+			if plc.get("expected_milestone_check_date"):
+				merged["expected_milestone_check_date"] = str(plc["expected_milestone_check_date"])[:10]
+			merged["confirmed_workdays"] = cint(plc.get("latest_confirmed_days") or 0)
+			if plc.get("latest_check_date"):
+				merged["workday_check_date"] = str(plc["latest_check_date"])[:10]
+			if plc.get("resigned_date"):
+				merged["leave_date"] = str(plc["resigned_date"])[:10]
+			if plc.get("resignation_reason"):
+				merged["leave_reason"] = str(plc["resignation_reason"])
+			if plc.get("recare_eligible_from"):
+				merged["recare_eligible_date"] = str(plc["recare_eligible_from"])[:10]
+
+			if frappe.db.table_exists("CSKH Workday Confirmation"):
+				confs = frappe.db.get_all(
+					"CSKH Workday Confirmation",
+					filters={"placement": plc_id},
+					fields=[
+						"name",
+						"check_date",
+						"confirmed_days",
+						"previous_confirmed_days",
+						"correction_reason",
+						"employment_status",
+						"verified_by",
+						"verified_at",
+						"source_type",
+						"basis_note",
+					],
+					order_by="check_date asc, creation asc",
+				)
+				if confs:
+					mapped_confs = []
+					for cf in confs:
+						st_src = str(cf.get("source_type") or "worker_self_report")
+						mapped_confs.append(
+							{
+								"confirmation_id": str(cf["name"]),
+								"check_date": str(cf.get("check_date") or "")[:10],
+								"confirmed_workdays": cint(cf.get("confirmed_days") or 0),
+								"previous_workdays": cint(cf.get("previous_confirmed_days") or 0),
+								"confirmation_source": st_src,
+								"confirmation_source_label": CONFIRMATION_SOURCE_LABELS.get(st_src, st_src),
+								"evidence_note": str(cf.get("basis_note") or ""),
+								"decrease_reason": str(cf.get("correction_reason") or ""),
+								"confirmed_by": str(cf.get("verified_by") or ""),
+								"confirmed_at": str(cf.get("verified_at") or ""),
+								"over_7_days_qualified": cint(cf.get("confirmed_days") or 0)
+								>= MIN_WORKDAYS_FOR_OVER_7_DAYS,
+							}
+						)
+					merged["workday_confirmations"] = mapped_confs
+					last_cf = mapped_confs[-1]
+					merged["confirmation_source"] = last_cf["confirmation_source"]
+					merged["evidence_note"] = last_cf["evidence_note"]
+
+			ms_rows = frappe.db.get_all(
+				"CSKH Milestone Event",
+				filters={"placement": plc_id},
+				fields=[
+					"name",
+					"status",
+					"confirmed_days_at_milestone",
+					"achieved_date",
+					"confirmed_at",
+					"confirmed_by",
+					"credited_owner",
+					"void_or_adjust_reason",
+				],
+				order_by="confirmed_at desc, creation desc",
+			)
+			merged["milestone_events"] = ms_rows
+			eff_ms = next((m for m in ms_rows if m.get("status") == "effective"), None)
+			if eff_ms and cint(plc.get("has_effective_milestone")):
+				merged["milestone_event_id"] = str(eff_ms["name"])
+				merged["over_7_days_achieved"] = True
+				merged["over_7d_achieved_at"] = str(
+					eff_ms.get("confirmed_at") or eff_ms.get("achieved_date") or ""
+				)
+				merged["over_7d_confirmed_by"] = str(eff_ms.get("confirmed_by") or "")
+				if not merged.get("over_7d_evidence"):
+					merged["over_7d_evidence"] = merged.get("evidence_note") or "Đã xác minh mốc >= 8 ngày"
+			else:
+				merged["over_7_days_achieved"] = False
+				merged["over_7d_achieved_at"] = None
+				if ms_rows:
+					merged["milestone_event_id"] = str(ms_rows[0]["name"])
+					merged["milestone_voided"] = True
+
+			if str(plc.get("employment_status") or "") == "resigned":
+				merged["working_status"] = (
+					"left_after_over_7d" if merged.get("over_7_days_achieved") else "left_before_over_7d"
+				)
+			else:
+				merged["working_status"] = "working"
+	except Exception:
+		pass
+	return merged
+
+
 def _compute_cycle_derived_state(wi_row: dict, meta: dict, today: date | None = None) -> dict:
 	"""Reconcile expected vs actual dates, confirmed workdays, and strict `> 7 days` (`>= 8` days) status."""
 	today = today or _today_in_site_tz()
+	meta = _overlay_v6_canonical_records(wi_row, meta)
 	wi_status = str(wi_row.get("status") or "assigned")
 
 	raw_stage = str(meta.get("worker_stage") or wi_row.get("worker_stage") or "new_contact")
@@ -292,7 +531,8 @@ def _compute_cycle_derived_state(wi_row: dict, meta: dict, today: date | None = 
 	# Strict "> 7 days" rule: ONLY achieved when confirmed_workdays >= 8 (`> 7`) with valid evidence!
 	# 7 workdays (`confirmed_workdays == 7`) NEVER qualifies as "Trên 7 ngày".
 	over_7_days_achieved = bool(
-		confirmed_workdays >= MIN_WORKDAYS_FOR_OVER_7_DAYS
+		not meta.get("milestone_voided")
+		and confirmed_workdays >= MIN_WORKDAYS_FOR_OVER_7_DAYS
 		and (has_valid_evidence or bool(meta.get("over_7_days_achieved")))
 	)
 
@@ -434,6 +674,12 @@ def _compute_cycle_derived_state(wi_row: dict, meta: dict, today: date | None = 
 		"leave_reason": leave_reason,
 		"recare_eligible_date": str(meta.get("recare_eligible_date") or "")[:10] or None,
 		"workday_confirmations": confirmations,
+		"interview_appointment_id": meta.get("interview_appointment_id") or "",
+		"joining_appointment_id": meta.get("joining_appointment_id") or "",
+		"placement_id": meta.get("placement_id") or "",
+		"milestone_event_id": meta.get("milestone_event_id") or "",
+		"milestone_events": meta.get("milestone_events") or [],
+		"milestone_voided": bool(meta.get("milestone_voided")),
 		"cycle_number": cint(meta.get("cycle_number") or 1),
 		"previous_cycle": meta.get("previous_cycle") or "",
 		"cycle_source": meta.get("cycle_source")
@@ -510,10 +756,14 @@ def _can_mutate_work_item_row(wi_row: dict, actor: str) -> tuple[bool, bool, boo
 	if is_admin:
 		return True, True, True
 	assigned_to = wi_row.get("assigned_to") or ""
+	scope = reporting._scope(actor)
 	is_leader_in_scope = bool(
-		_is_leader(actor) and assigned_to and (assigned_to == actor or _in_team(actor, assigned_to))
+		scope.get("scope") == "team"
+		and _is_leader(actor)
+		and assigned_to
+		and (assigned_to == actor or _in_team(actor, assigned_to))
 	)
-	is_owner = bool(_is_staff(actor) and assigned_to == actor)
+	is_owner = bool((_is_staff(actor) or _is_leader(actor)) and assigned_to == actor)
 	return bool(is_owner or is_leader_in_scope), False, is_leader_in_scope
 
 
@@ -553,6 +803,12 @@ def _fetch_lead_work_items(lead_name: str) -> list[dict]:
 		"last_workday_logged_on",
 		"completed_7d_at",
 		"dropout_reason",
+		"cycle_number",
+		"previous_work_item",
+		"cycle_source_group",
+		"referrer",
+		"has_gt7d_milestone",
+		"legacy_7d_rule",
 	):
 		if frappe.db.has_column("CSKH Work Item", opt):
 			cols.append(opt)
@@ -583,10 +839,19 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 	lead_name = intake_svc.identity_service.find_by_phone(
 		normalized
 	) or intake_svc.identity_service.find_lead_by_phone(normalized)
+	if not lead_name and hasattr(frappe, "db") and frappe.db.table_exists("CSKH Worker Phone"):
+		wp_lead = frappe.db.get_value(
+			"CSKH Worker Phone",
+			{"normalized_phone": normalized, "is_active": 1},
+			"lead",
+		)
+		if wp_lead:
+			lead_name = str(wp_lead)
 	if not lead_name:
 		return {
 			"valid": True,
 			"found": False,
+			"exists": False,
 			"status": "available",
 			"can_claim": True,
 			"can_open_new_cycle": True,
@@ -628,6 +893,7 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 		return {
 			"valid": True,
 			"found": True,
+			"exists": True,
 			"status": "protected_other",
 			"can_claim": False,
 			"can_open_new_cycle": False,
@@ -638,6 +904,30 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 			"current_cycle": None,
 			"cycle_history": [],
 		}
+
+	if not active_wi and _has_v6_marketing_tables():
+		from crm_cskh import v6_permissions
+
+		if not v6_permissions.is_worker_lead_readable(str(lead_name), user=actor):
+			can_reopen = False if dnc_flag else True
+			return {
+				"valid": True,
+				"found": True,
+				"exists": True,
+				"status": "do_not_contact" if dnc_flag else "reusable",
+				"can_claim": can_reopen,
+				"can_open_new_cycle": can_reopen,
+				"normalized_phone": normalized,
+				"national_phone": national,
+				"message": (
+					"Hồ sơ đang gắn cờ Không liên hệ lại (DNC)."
+					if dnc_flag
+					else "Hồ sơ lịch sử đã đóng thuộc nhóm khác — có thể mở đợt chăm sóc lại; thông tin cá nhân lịch sử được ẩn theo phạm vi quyền."
+				),
+				"worker": None,
+				"current_cycle": None,
+				"cycle_history": [],
+			}
 
 	# Authorized to view existing worker profile & cycle history (either owned by caller, in team/admin scope, or all cycles are closed)
 	today = _today_in_site_tz()
@@ -710,6 +1000,7 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 	return {
 		"valid": True,
 		"found": True,
+		"exists": True,
 		"status": status,
 		"can_claim": can_open_new,
 		"can_open_new_cycle": can_open_new,
@@ -769,6 +1060,13 @@ def get_worker_care_profile(
 
 	if not _can_access_work_item_row(target_wi, actor, scope):
 		raise Forbidden("Bạn không có quyền truy cập hồ sơ người lao động này.")
+	if _has_v6_marketing_tables():
+		from crm_cskh import v6_permissions
+
+		if not v6_permissions.is_worker_lead_readable(str(lead_id), user=actor):
+			raise Forbidden(
+				"Hồ sơ người lao động này đã bàn giao hoặc thuộc nhóm khác; bạn không có quyền xem thông tin cá nhân."
+			)
 
 	lead_cols = ["name", "lead_name", "first_name", "mobile_no", "source", "status"]
 	for opt_l in (
@@ -902,11 +1200,17 @@ def get_worker_care_profile(
 	has_any_active_cycle = any(c.get("status") in ACTIVE_WORK_ITEM_STATES for c in enriched_cycles)
 
 	lead_origin = _load_lead_origin_meta(lead_id, lead_row)
+	worker_code_val = (
+		lead_row.get("cskh_worker_code") if frappe.db.has_column("CRM Lead", "cskh_worker_code") else None
+	) or f"WKR-{lead_id}"
 	worker_info = {
 		"lead": lead_id,
+		"worker_code": worker_code_val,
 		"display_name": lead_row.get("lead_name") or lead_row.get("first_name") or lead_id,
+		"full_name": lead_row.get("lead_name") or lead_row.get("first_name") or lead_id,
 		"phone": lead_row.get("mobile_no") or "",
 		"national_phone": intake_svc.to_national_phone(lead_row.get("mobile_no")),
+		"primary_phone": intake_svc.to_national_phone(lead_row.get("mobile_no")),
 		"zalo_phone": lead_row.get("cskh_zalo_phone") or "",
 		"birth_year": cint(lead_row.get("cskh_birth_year")) if lead_row.get("cskh_birth_year") else None,
 		"gender": lead_row.get("cskh_gender") or "",
@@ -916,17 +1220,46 @@ def get_worker_care_profile(
 		"id_card_status": lead_row.get("cskh_id_card_status") or "",
 		"worker_tags": lead_row.get("cskh_worker_tags") or "",
 		"original_source": selected_cycle.get("original_source") or lead_row.get("source") or "",
+		"initial_source_group": (
+			lead_row.get("cskh_initial_source_group")
+			if frappe.db.has_column("CRM Lead", "cskh_initial_source_group")
+			else None
+		)
+		or selected_cycle.get("original_source")
+		or "",
 		"original_referrer": selected_cycle.get("original_referrer") or "",
 		"do_not_contact": dnc_flag,
 		"dnc_reason": lead_row.get("cskh_dnc_reason") or "",
 	}
 
+	v6_dossier: dict = {}
+	if _has_v6_marketing_tables():
+		try:
+			from crm_cskh.services import marketing_placement
+
+			v6_dossier = marketing_placement.get_worker_dossier(
+				lead=lead_id, work_item=selected_cycle["work_item"], actor=actor
+			)
+		except Exception:
+			v6_dossier = {}
+
 	return {
-		"worker": worker_info,
+		"worker": {**worker_info, **(v6_dossier.get("worker") or {})},
 		"current_cycle": selected_cycle,
+		"active_cycle": v6_dossier.get("active_cycle") or (selected_cycle if is_active_cycle else None),
 		"cycle_history": list(reversed(enriched_cycles)),
+		"cycles": v6_dossier.get("cycles") or list(reversed(enriched_cycles)),
+		"interviews": v6_dossier.get("interviews") or [],
+		"joining_appointments": v6_dossier.get("joining_appointments") or [],
+		"placements": v6_dossier.get("placements") or [],
+		"workday_confirmations": v6_dossier.get("workday_confirmations")
+		or selected_cycle.get("workday_confirmations")
+		or [],
+		"milestones": v6_dossier.get("milestones") or selected_cycle.get("milestone_events") or [],
+		"audit_events": v6_dossier.get("audit_events") or [],
 		"contact_history": contact_history,
 		"transfer_history": transfer_history,
+		"assignment_history": v6_dossier.get("assignment_history") or transfer_history,
 		"dates_summary": {
 			"expected": {
 				"interview_date": selected_cycle.get("interview_date"),
@@ -954,6 +1287,10 @@ def get_worker_care_profile(
 				"over_7_days_status": selected_cycle.get("over_7_days_status"),
 				"tracking_group": selected_cycle.get("tracking_group"),
 				"milestone_hint": selected_cycle.get("milestone_hint"),
+				"placement_id": selected_cycle.get("placement_id") or "",
+				"milestone_event_id": selected_cycle.get("milestone_event_id") or "",
+				"milestone_events": selected_cycle.get("milestone_events") or [],
+				"milestone_voided": bool(selected_cycle.get("milestone_voided")),
 			},
 		},
 		"capabilities": {
@@ -964,11 +1301,12 @@ def get_worker_care_profile(
 				and (is_active_cycle or is_admin or is_leader_in_scope)
 				and bool(selected_cycle.get("actual_start_date"))
 			),
+			"can_adjust_milestone": bool(is_admin or is_leader_in_scope),
 			"can_open_new_cycle": bool(
 				(not has_any_active_cycle and (not dnc_flag or is_admin))
 				or (is_active_cycle and can_mutate and (not dnc_flag or is_admin))
 			),
-			"can_override_dnc": bool(is_admin),
+			"can_override_dnc": bool(is_admin or is_leader_in_scope),
 			"can_transfer_owner": bool(is_admin or is_leader_in_scope),
 		},
 		"as_of": now_datetime(),
@@ -1010,6 +1348,9 @@ def execute_lifecycle_action(
 	referrer: str | None = None,
 	target_assignee: str | None = None,
 	override_dnc=False,
+	milestone_event_id: str | None = None,
+	milestone_action: str | None = None,
+	new_achieved_date: str | None = None,
 	note: str | None = None,
 	idempotency_key: str | None = None,
 	actor: str | None = None,
@@ -1025,6 +1366,7 @@ def execute_lifecycle_action(
 	  - `record_actual_start`: confirm actual start date at factory (`actual_start_date <= today`), stamp `owner_at_placement`
 	  - `confirm_workdays`: record evidence-backed actual workdays completed (`>= 8` required for `> 7 days` milestone; `7` does NOT qualify)
 	  - `record_resignation`: record resignation (`leave_date`, `leave_reason`, preserve `> 7 days` if already achieved)
+	  - `adjust_milestone`: Manager/Admin milestone correction with reason (`void` | `reinstate` | `update_achieved_date`)
 	  - `reopen_new_cycle` / `switch_factory_new_cycle`: close old cycle if active and open a new care cycle with `0` carried-over workdays
 	"""
 	actor, scope = _assert_read_access(actor, allow_bod=False)
@@ -1038,6 +1380,7 @@ def execute_lifecycle_action(
 		"record_actual_start",
 		"confirm_workdays",
 		"record_resignation",
+		"adjust_milestone",
 		"reopen_new_cycle",
 		"switch_factory_new_cycle",
 	)
@@ -1077,6 +1420,12 @@ def execute_lifecycle_action(
 		"last_workday_logged_on",
 		"completed_7d_at",
 		"dropout_reason",
+		"cycle_number",
+		"previous_work_item",
+		"cycle_source_group",
+		"referrer",
+		"has_gt7d_milestone",
+		"legacy_7d_rule",
 	):
 		if frappe.db.has_column("CSKH Work Item", opt):
 			wi_cols.append(opt)
@@ -1099,7 +1448,7 @@ def execute_lifecycle_action(
 				"Chỉ người phụ trách hiện tại, Trưởng nhóm hoặc Quản trị viên mới được cập nhật tiến trình."
 			)
 		if wi.get("status") not in OWNED_ACTIVE_WORK_ITEM_STATES and not (
-			act_key == "confirm_workdays" and (is_admin or is_leader_in_scope)
+			act_key in ("confirm_workdays", "adjust_milestone") and (is_admin or is_leader_in_scope)
 		):
 			raise WorkItemNotActive(
 				"Đợt chăm sóc này đã kết thúc, không thể cập nhật trực tiếp. Hãy mở đợt chăm sóc lại nếu cần."
@@ -1129,11 +1478,17 @@ def execute_lifecycle_action(
 		meta["target_position"] = pos_val
 		meta["actual_position"] = pos_val
 	if referrer is not None:
-		meta["referrer"] = sanitize_cell(parse_optional_str(referrer, "CTV không hợp lệ.") or "")[:100]
+		clean_ref_val = sanitize_cell(parse_optional_str(referrer, "CTV không hợp lệ.") or "")[:100]
+		meta["referrer"] = clean_ref_val
+		wi_updates["referrer"] = clean_ref_val
 	if cycle_source is not None and str(cycle_source).strip():
 		clean_src = sanitize_cell(parse_optional_str(cycle_source, "Nguồn đợt không hợp lệ.") or "")[:100]
 		meta["cycle_source"] = clean_src
 		wi_updates["acquisition_channel"] = clean_src
+		if _has_v6_marketing_tables():
+			from crm_cskh.services import marketing_import
+
+			wi_updates["cycle_source_group"] = marketing_import._normalize_source_group(clean_src)
 	if next_action_text is not None:
 		meta["next_action_text"] = sanitize_note_text(
 			parse_optional_str(next_action_text, "Việc tiếp theo không hợp lệ."),
@@ -1517,7 +1872,124 @@ def execute_lifecycle_action(
 			frappe.db.delete("CSKH Active Claim", {"work_item": wi.name})
 			ownership._close_open_interval(wi.name, now_dt)
 
+	elif act_key == "adjust_milestone":
+		if not (is_admin or is_leader_in_scope):
+			raise Forbidden("Chỉ Trưởng nhóm hoặc Quản trị viên mới được phép đính chính mốc Trên 7 ngày.")
+		ms_act = (
+			(parse_optional_str(milestone_action, "Hành động đính chính mốc không hợp lệ.") or "")
+			.strip()
+			.lower()
+		)
+		if ms_act not in ("void", "reinstate", "update_achieved_date"):
+			raise InvalidRequest(
+				"Tham số milestone_action chỉ chấp nhận: void, reinstate, update_achieved_date."
+			)
+		adj_reason = clean_note or sanitize_note_text(
+			parse_optional_str(evidence_note or decrease_reason, "Lý do đính chính không hợp lệ."),
+			max_length=1000,
+		)
+		if not adj_reason or len(adj_reason.strip()) < 3:
+			raise InvalidRequest("Đính chính mốc Trên 7 ngày bắt buộc phải nhập lý do rõ ràng.")
+		if _has_v6_marketing_tables():
+			from crm_cskh.services import marketing_placement
+
+			ms_id = parse_optional_str(milestone_event_id, "Mã sự kiện mốc không hợp lệ.") or cur_state.get(
+				"milestone_event_id"
+			)
+			if not ms_id:
+				raise InvalidRequest(
+					"Không tìm thấy sự kiện mốc Trên 7 ngày để đính chính trên đợt chăm sóc này."
+				)
+			marketing_placement.adjust_milestone(
+				milestone_event_id=str(ms_id),
+				action=ms_act,
+				reason=adj_reason,
+				new_achieved_date=new_achieved_date,
+				actor=actor,
+			)
+		if ms_act == "void":
+			meta["over_7_days_achieved"] = False
+			meta["milestone_voided"] = True
+			meta["milestone_adjust_reason"] = adj_reason
+			wi_updates["completed_7d_at"] = None
+			if not str(cur_state.get("working_status") or "").startswith("left"):
+				meta["worker_stage"] = "working_care"
+				wi_updates["worker_stage"] = "working_care"
+		elif ms_act == "reinstate":
+			if cint(cur_state.get("confirmed_workdays") or 0) < MIN_WORKDAYS_FOR_OVER_7_DAYS:
+				raise InvalidRequest(
+					"Không thể khôi phục mốc Trên 7 ngày khi số ngày công xác nhận dưới 8 ngày."
+				)
+			meta["over_7_days_achieved"] = True
+			meta["milestone_voided"] = False
+			meta["milestone_adjust_reason"] = adj_reason
+			meta["worker_stage"] = "completed_7_days"
+			wi_updates["worker_stage"] = "completed_7_days"
+		elif ms_act == "update_achieved_date":
+			ach_d = _parse_iso_date(new_achieved_date, "Ngày thực tế đạt mốc")
+			if not ach_d:
+				raise InvalidRequest("Vui lòng chọn ngày thực tế đạt mốc (>= 8 ngày).")
+			meta["over_7d_achieved_at"] = ach_d.isoformat()
+			meta["milestone_adjust_reason"] = adj_reason
+
 	elif act_key in ("reopen_new_cycle", "switch_factory_new_cycle"):
+		if _has_v6_marketing_tables():
+			from crm_cskh.services import marketing_placement
+
+			reason_txt = clean_note or leave_reason or "Mở đợt chăm sóc lại / Đổi đơn vị tiếp nhận"
+			dnc_flag = bool(
+				frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
+				and cint(frappe.db.get_value("CRM Lead", wi.lead, "cskh_do_not_contact") or 0)
+			)
+			if dnc_flag:
+				if not (is_admin or is_leader_in_scope) or not parse_bool(
+					override_dnc, default=False, field="override_dnc"
+				):
+					raise DoNotContact(
+						"Hồ sơ người lao động đang gắn cờ Không liên hệ lại (DNC). Chỉ Quản lý hoặc Quản trị viên mới được phép mở khóa kèm lý do."
+					)
+				marketing_placement.reopen_dnc_worker(
+					lead=wi.lead,
+					reason=reason_txt,
+					new_basis=reason_txt,
+					open_new_cycle=False,
+					actor=actor,
+				)
+			rtype = (
+				"factory_transfer"
+				if (act_key == "switch_factory_new_cycle" or wi.get("status") in ACTIVE_WORK_ITEM_STATES)
+				else "resigned_recare"
+			)
+			v6_reopen = marketing_placement.open_new_care_cycle(
+				lead=wi.lead,
+				reason_type=rtype,
+				reason=reason_txt,
+				campaign=campaign,
+				source_group=cycle_source,
+				referrer=referrer,
+				assigned_to=target_assignee or wi.get("assigned_to") or actor,
+				target_factory=fac_val,
+				target_industrial_zone=iz_val,
+				actor=actor,
+			)
+			new_wi_name = str(v6_reopen["work_item"])
+			new_wi_row = frappe.db.get_value("CSKH Work Item", new_wi_name, wi_cols, as_dict=True) or {
+				"name": new_wi_name,
+				"work_item": new_wi_name,
+				"lead": wi.lead,
+			}
+			new_wi_row["work_item"] = new_wi_name
+			return {
+				"status": "reopened_new_cycle",
+				"action_type": "reopen_new_cycle",
+				"previous_work_item": wi.name,
+				"work_item": new_wi_name,
+				"lead": wi.lead,
+				"cycle_number": cint(v6_reopen.get("cycle_number") or 2),
+				"confirmed_workdays": 0,
+				"over_7_days_achieved": False,
+				"cycle": enrich_work_item_dict(new_wi_row, today=today),
+			}
 		return _open_new_care_cycle_from_existing(
 			source_wi=wi,
 			actor=actor,
@@ -1533,6 +2005,41 @@ def execute_lifecycle_action(
 			override_dnc=parse_bool(override_dnc, default=False, field="override_dnc"),
 			reason=clean_note or leave_reason or "Mở đợt chăm sóc lại / Đổi đơn vị tiếp nhận",
 			now_dt=now_dt,
+		)
+
+	if _has_v6_marketing_tables():
+		_sync_v6_canonical_lifecycle(
+			wi=wi,
+			act_key=act_key,
+			cur_state=cur_state,
+			meta=meta,
+			fac_val=fac_val,
+			iz_val=iz_val,
+			pos_val=pos_val,
+			interview_date=interview_date,
+			interview_time=interview_time,
+			interview_location=interview_location,
+			interview_status=interview_status,
+			actual_interview_date=actual_interview_date,
+			skip_interview_reason=skip_interview_reason,
+			reschedule_reason=reschedule_reason,
+			expected_join_date=expected_join_date,
+			joining_status=joining_status,
+			actual_start_date=actual_start_date,
+			check_date=check_date,
+			confirmed_workdays=confirmed_workdays,
+			confirmation_source=confirmation_source,
+			evidence_note=evidence_note,
+			decrease_reason=decrease_reason,
+			working_status=working_status,
+			leave_date=leave_date,
+			leave_reason=leave_reason,
+			recare_eligible_date=recare_eligible_date,
+			close_cycle=close_cycle,
+			clean_note=clean_note,
+			idempotency_key=idempotency_key,
+			actor=actor,
+			today=today,
 		)
 
 	_save_raw_meta(wi.name, wi.lead, meta)
@@ -1565,6 +2072,284 @@ def execute_lifecycle_action(
 		"required_over_7_workdays": MIN_WORKDAYS_FOR_OVER_7_DAYS,
 		"milestone_hint": enriched["milestone_hint"],
 	}
+
+
+def _sync_v6_canonical_lifecycle(
+	*,
+	wi: dict,
+	act_key: str,
+	cur_state: dict,
+	meta: dict,
+	fac_val: str,
+	iz_val: str,
+	pos_val: str,
+	interview_date: str | None,
+	interview_time: str | None,
+	interview_location: str | None,
+	interview_status: str | None,
+	actual_interview_date: str | None,
+	skip_interview_reason: str | None,
+	reschedule_reason: str | None,
+	expected_join_date: str | None,
+	joining_status: str | None,
+	actual_start_date: str | None,
+	check_date: str | None,
+	confirmed_workdays,
+	confirmation_source: str | None,
+	evidence_note: str | None,
+	decrease_reason: str | None,
+	working_status: str | None,
+	leave_date: str | None,
+	leave_reason: str | None,
+	recare_eligible_date: str | None,
+	close_cycle,
+	clean_note: str,
+	idempotency_key: str | None,
+	actor: str,
+	today: date,
+) -> None:
+	"""Synchronize lifecycle actions into the canonical `marketing_crm` DocTypes (`CSKH Interview Appointment`, `CSKH Joining Appointment`, `CSKH Placement`, `CSKH Workday Confirmation`, `CSKH Milestone Event`)."""
+	from crm_cskh.services import marketing_placement
+
+	eff_company = (
+		fac_val
+		or cur_state.get("target_factory")
+		or wi.get("target_factory")
+		or (frappe.db.get_value("CSKH Campaign", wi.get("campaign"), "title") if wi.get("campaign") else "")
+		or "Nhà máy KCN"
+	)
+	eff_iz = iz_val or cur_state.get("target_industrial_zone") or wi.get("target_industrial_zone") or ""
+
+	if act_key == "schedule_interview":
+		iv_d = _parse_iso_date(interview_date, "Ngày phỏng vấn dự kiến")
+		if not iv_d:
+			return
+		t_part = (interview_time or meta.get("interview_time") or "08:30").strip()[:5]
+		if len(t_part) != 5 or ":" not in t_part:
+			t_part = "08:30"
+		sched_dt_str = f"{iv_d.isoformat()} {t_part}:00"
+		existing_iv = frappe.db.get_all(
+			"CSKH Interview Appointment",
+			filters={"work_item": wi["name"], "status": "pending"},
+			fields=["name", "scheduled_at"],
+			order_by="scheduled_at desc, creation desc",
+			limit_page_length=1,
+		)
+		if existing_iv and str(existing_iv[0].get("scheduled_at") or "")[:10] != iv_d.isoformat():
+			marketing_placement.reschedule_interview(
+				appointment_id=str(existing_iv[0]["name"]),
+				new_scheduled_at=sched_dt_str,
+				reason=reschedule_reason or clean_note or "Dời lịch phỏng vấn",
+				actor=actor,
+			)
+		elif not existing_iv:
+			res_iv = marketing_placement.schedule_interview(
+				work_item=wi["name"],
+				scheduled_at=sched_dt_str,
+				receiving_company=eff_company,
+				industrial_zone=eff_iz,
+				location=interview_location or meta.get("interview_location") or "",
+				idempotency_key=idempotency_key,
+				actor=actor,
+			)
+			meta["interview_appointment_id"] = res_iv.get("appointment_id")
+
+	elif act_key == "record_interview_result":
+		st_val = (interview_status or "").strip().lower()
+		if st_val == "skipped":
+			return
+		v6_st = "canceled" if st_val == "cancelled" else st_val
+		if v6_st not in ("passed", "failed", "no_show", "canceled"):
+			return
+		ivs = frappe.db.get_all(
+			"CSKH Interview Appointment",
+			filters={"work_item": wi["name"]},
+			fields=["name", "status", "scheduled_at"],
+			order_by="scheduled_at desc, creation desc",
+			limit_page_length=1,
+		)
+		act_iv_d = _parse_iso_date(actual_interview_date or interview_date, "Ngày phỏng vấn thực tế") or today
+		if not ivs:
+			created_iv = marketing_placement.schedule_interview(
+				work_item=wi["name"],
+				scheduled_at=f"{act_iv_d.isoformat()} 08:30:00",
+				receiving_company=eff_company,
+				industrial_zone=eff_iz,
+				actor=actor,
+			)
+			iv_id = str(created_iv["appointment_id"])
+		else:
+			iv_id = str(ivs[0]["name"])
+		if not ivs or ivs[0].get("status") == "pending":
+			marketing_placement.record_interview_outcome(
+				appointment_id=iv_id,
+				status=v6_st,
+				attended_at=f"{act_iv_d.isoformat()} 10:00:00" if v6_st in ("passed", "failed") else None,
+				reason=clean_note or "Ghi nhận kết quả phỏng vấn",
+				actor=actor,
+			)
+
+	elif act_key == "schedule_joining":
+		join_d = _parse_iso_date(expected_join_date, "Ngày hẹn nhận việc dự kiến")
+		j_status = (joining_status or "pending").strip().lower()
+		jas = frappe.db.get_all(
+			"CSKH Joining Appointment",
+			filters={"work_item": wi["name"], "status": "pending"},
+			fields=["name", "expected_start_date"],
+			order_by="expected_start_date desc, creation desc",
+			limit_page_length=1,
+		)
+		if jas and j_status in ("no_show", "cancelled", "canceled", "rescheduled"):
+			act_ja = (
+				"cancel"
+				if j_status in ("cancelled", "canceled")
+				else ("no_show" if j_status == "no_show" else "reschedule")
+			)
+			marketing_placement.update_joining_appointment(
+				joining_appointment_id=str(jas[0]["name"]),
+				action=act_ja,
+				new_expected_start_date=join_d.isoformat() if join_d else None,
+				reason=clean_note or "Cập nhật lịch hẹn nhận việc",
+				actor=actor,
+			)
+		elif join_d and not jas and j_status in ("pending", "rescheduled"):
+			passed_ivs = frappe.db.get_all(
+				"CSKH Interview Appointment",
+				filters={"work_item": wi["name"], "status": "passed"},
+				fields=["name"],
+				order_by="scheduled_at desc, creation desc",
+				limit_page_length=1,
+			)
+			passed_iv_id = str(passed_ivs[0]["name"]) if passed_ivs else None
+			skip_reason = (
+				None
+				if passed_iv_id
+				else (
+					skip_interview_reason
+					or meta.get("skip_interview_reason")
+					or clean_note
+					or "Đơn vị tiếp nhận hẹn nhận việc trực tiếp"
+				)
+			)
+			res_ja = marketing_placement.schedule_joining_appointment(
+				work_item=wi["name"],
+				expected_start_date=join_d.isoformat(),
+				receiving_company=eff_company,
+				industrial_zone=eff_iz,
+				position_shift=pos_val or meta.get("target_position") or "",
+				interview_appointment=passed_iv_id,
+				skip_interview_reason=skip_reason,
+				idempotency_key=idempotency_key,
+				actor=actor,
+			)
+			meta["joining_appointment_id"] = res_ja.get("joining_appointment_id")
+
+	elif act_key == "record_actual_start":
+		start_d = _parse_iso_date(actual_start_date, "Ngày bắt đầu đi làm thực tế")
+		if not start_d:
+			return
+		existing_plc = frappe.db.get_value("CSKH Placement", {"work_item": wi["name"]}, "name")
+		if not existing_plc:
+			jas = frappe.db.get_all(
+				"CSKH Joining Appointment",
+				filters={"work_item": wi["name"], "status": "pending"},
+				fields=["name"],
+				order_by="expected_start_date desc, creation desc",
+				limit_page_length=1,
+			)
+			ja_id = str(jas[0]["name"]) if jas else None
+			init_days = cint(meta.get("confirmed_workdays") or 0)
+			res_plc = marketing_placement.confirm_actual_placement(
+				work_item=wi["name"],
+				actual_start_date=start_d.isoformat(),
+				joining_appointment=ja_id,
+				receiving_company=eff_company,
+				industrial_zone=eff_iz,
+				position_shift=pos_val or meta.get("actual_position") or "",
+				worked_day_one=(init_days == 1),
+				day_one_source_type="worker_self_report",
+				day_one_basis_note="Đi làm ngày đầu tiên" if init_days == 1 else None,
+				idempotency_key=idempotency_key,
+				actor=actor,
+			)
+			meta["placement_id"] = res_plc.get("placement_id")
+
+	elif act_key == "confirm_workdays":
+		plc_id = frappe.db.get_value("CSKH Placement", {"work_item": wi["name"]}, "name")
+		if not plc_id and cur_state.get("actual_start_date"):
+			created_plc = marketing_placement.confirm_actual_placement(
+				work_item=wi["name"],
+				actual_start_date=str(cur_state["actual_start_date"]),
+				receiving_company=eff_company,
+				industrial_zone=eff_iz,
+				position_shift=pos_val or meta.get("actual_position") or "",
+				worked_day_one=False,
+				actor=actor,
+			)
+			plc_id = created_plc.get("placement_id")
+		if plc_id:
+			chk_d = _parse_iso_date(check_date, "Ngày kiểm tra số ngày làm") or today
+			days_val = parse_int(confirmed_workdays, minimum=0, field="confirmed_workdays")
+			src_raw = (confirmation_source or "worker_self_report").strip().lower()
+			src_map = {
+				"worker": "worker_self_report",
+				"coordinator": "coordinator_confirm",
+				"factory_hr": "factory_attendance_list",
+				"attendance_sheet": "factory_attendance_list",
+				"other": "worker_self_report",
+			}
+			v6_src = src_map.get(src_raw, src_raw)
+			ev_txt = (
+				sanitize_note_text(evidence_note or clean_note, max_length=1000)
+				or f"Xác nhận {days_val} ngày đi làm thực tế"
+			)
+			plc_emp_st = frappe.db.get_value("CSKH Placement", plc_id, "employment_status") or "working"
+			wk_raw = (working_status or "").strip().lower()
+			emp_st = "resigned" if (plc_emp_st == "resigned" or wk_raw.startswith("left")) else "working"
+			res_cf = marketing_placement.record_workday_confirmation(
+				placement=str(plc_id),
+				check_date=chk_d.isoformat(),
+				confirmed_days=days_val,
+				employment_status=emp_st,
+				source_type=v6_src,
+				basis_note=ev_txt,
+				correction_reason=decrease_reason or ev_txt,
+				resigned_date=cur_state.get("leave_date") if emp_st == "resigned" else None,
+				resignation_reason=cur_state.get("leave_reason") if emp_st == "resigned" else None,
+				achieved_before_resignation_basis=ev_txt
+				if (emp_st == "resigned" and days_val >= MIN_WORKDAYS_FOR_OVER_7_DAYS)
+				else None,
+				idempotency_key=idempotency_key,
+				actor=actor,
+			)
+			if res_cf.get("milestone_event"):
+				meta["milestone_event_id"] = res_cf.get("milestone_event")
+
+	elif act_key == "record_resignation":
+		plc_id = frappe.db.get_value("CSKH Placement", {"work_item": wi["name"]}, "name")
+		if not plc_id and cur_state.get("actual_start_date"):
+			created_plc = marketing_placement.confirm_actual_placement(
+				work_item=wi["name"],
+				actual_start_date=str(cur_state["actual_start_date"]),
+				receiving_company=eff_company,
+				industrial_zone=eff_iz,
+				worked_day_one=False,
+				actor=actor,
+			)
+			plc_id = created_plc.get("placement_id")
+		if plc_id:
+			lv_d = _parse_iso_date(leave_date, "Ngày nghỉ việc thực tế")
+			recare_d = _parse_iso_date(recare_eligible_date, "Ngày đủ điều kiện chăm sóc lại")
+			if lv_d:
+				marketing_placement.record_resignation(
+					placement=str(plc_id),
+					resigned_date=lv_d.isoformat(),
+					reason=leave_reason or clean_note or "Nghỉ việc",
+					conclusive_early_resignation=True,
+					recare_eligible_from=recare_d.isoformat() if recare_d else None,
+					close_cycle=parse_bool(close_cycle, default=False, field="close_cycle"),
+					actor=actor,
+				)
 
 
 def _open_new_care_cycle_from_existing(
@@ -1915,6 +2700,12 @@ def _collect_scoped_enriched_dataset(
 		"last_workday_logged_on",
 		"completed_7d_at",
 		"dropout_reason",
+		"cycle_number",
+		"previous_work_item",
+		"cycle_source_group",
+		"referrer",
+		"has_gt7d_milestone",
+		"legacy_7d_rule",
 	):
 		if frappe.db.has_column("CSKH Work Item", opt):
 			wi_cols.append(opt)

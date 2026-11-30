@@ -1,9 +1,10 @@
 # Hợp đồng API & Danh mục Trạng thái Chuẩn — Web CRM Marketing & Chăm sóc Người lao động
 
-- **Phiên bản:** `1.0.0` (`2026-11-29`)
-- **Đối tượng áp dụng:** `T1A` (Giao diện Web/UI `/cskh/*`), `T1B` (Nghiệp vụ, API & Migration `crm_cskh`), `T1C` (Kiểm định độc lập `NT01–NT22`)
+- **Phiên bản:** `1.1.0` (`2026-11-30` — Hợp nhất nguồn dữ liệu `v6` & đóng `F-MKT-01`..`F-MKT-06`)
+- **Đối tượng áp dụng:** `T1A` (Giao diện Web/UI `/cskh/*`), `T1B` (Nghiệp vụ, API & Migration `crm_cskh`), `T1C` (Kiểm định độc lập `NT01–NT22` & `F-MKT-01..06`)
 - **Tài liệu gốc:** [`source-plan-20261128.txt`](source-plan-20261128.txt) & [`implementation-plan.md`](implementation-plan.md)
 - **Nền tảng kỹ thuật:** Frappe Framework + Frappe CRM + `crm_cskh` trên MariaDB (múi giờ lưu trữ sự kiện chuẩn UTC / hệ thống hiển thị & ngày nghiệp vụ theo `Asia/Ho_Chi_Minh` `UTC+7`).
+- **Nguồn dữ liệu dùng chung duy nhất (`F-MKT-01`):** Toàn bộ UI `/cskh/*` và API `crm_cskh.api.marketing_crm.*` đọc/ghi trực tiếp trên các DocType quan hệ `v6` (`CSKH Worker Phone`, `CSKH Referrer`, `CSKH Receiving Unit`, `CSKH Work Item`, `CSKH Interview Appointment`, `CSKH Joining Appointment`, `CSKH Placement`, `CSKH Workday Confirmation`, `CSKH Milestone Event`, `CSKH Phone Conflict`, `CSKH Audit Event`, `CSKH Export Job`). Bảng phụ `tabCSKH Marketing Cycle Meta` đã **dừng hoàn toàn mọi lệnh tạo bảng/ghi mới**; dữ liệu đã có (nếu tồn tại) được đối soát & chuyển đổi an toàn, có thể chạy lại nhiều lần qua `crm_cskh.patches.v6_0.marketing_crm_lifecycle.reconcile_and_migrate_legacy_cycle_meta`.
 
 ---
 
@@ -19,8 +20,8 @@
 
 | Vai trò nghiệp vụ | Frappe Role | `scope` | Quyền thao tác chính | Quy tắc PII |
 |---|---|---|---|---|
-| **Quản trị hệ thống / Quản lý cấp cao** | `System Manager`, `CSKH CRM Admin` | `system` | Toàn quyền cấu hình, danh mục, nhập tổng, phân công/chuyển phụ trách, xử lý xung đột SĐT, duyệt nhận việc trễ, đính chính mốc/ngày làm có lý do, mở lại DNC có căn cứ mới, báo cáo & xuất Excel toàn hệ thống. Không xóa lịch sử nghiệp vụ. | Được xem/xuất PII theo nghiệp vụ. |
-| **Quản lý Marketing / Trưởng nhóm CSKH** | `Sales Manager` (có nút `CRM Sales Hierarchy`) | `team` | Xem dữ liệu nhóm quản lý (`lft..rgt`); nhập danh sách nhóm; phân công/chia đều/chuyển phụ trách trong nhóm; xử lý xung đột SĐT thuộc phạm vi nhóm; duyệt xác nhận mốc muộn sau nghỉ & đính chính mốc/ngày làm có lý do; mở lại DNC có căn cứ mới; báo cáo & xuất Excel trong phạm vi nhóm. *(Nếu chưa gắn cây `CRM Sales Hierarchy`, hạ fail-closed về `self`).* | Chỉ xem/xuất PII hồ sơ đang thuộc phạm vi nhóm; hồ sơ đã chuyển sang nhóm khác bị ẩn PII (`pii_redacted_due_to_transfer=true`). |
+| **Quản trị hệ thống / Quản trị CRM thuần (`F-MKT-03`)** | `System Manager` **hoặc** `CSKH CRM Admin` (không cần kèm `System Manager`, ví dụ `crm.admin@dev.local`) | `system` | Đồng bộ `100%` với `get_status_catalog`: toàn quyền danh mục (`can_manage_catalog`), nhập dữ liệu công ty (`can_import_company`), phân công/chuyển phụ trách (`can_manage_team`), xử lý xung đột SĐT (`can_resolve_conflict`), đính chính mốc/ngày làm có lý do (`can_adjust_milestone`), mở lại DNC có căn cứ mới (`can_reopen_dnc`), báo cáo & xuất Excel toàn hệ thống (`can_export`). Không xóa lịch sử nghiệp vụ. | Được xem/xuất PII theo nghiệp vụ. |
+| **Quản lý Marketing / Trưởng nhóm CSKH** | `Sales Manager` (có nút `CRM Sales Hierarchy`) | `team` | Xem dữ liệu nhóm quản lý (`lft..rgt`); nhập danh sách nhóm; phân công/chia đều/chuyển phụ trách trong nhóm; xử lý xung đột SĐT thuộc phạm vi nhóm; duyệt xác nhận mốc muộn sau nghỉ & đính chính mốc/ngày làm có lý do; mở lại DNC có căn cứ mới; báo cáo & xuất Excel trong phạm vi nhóm. *(Nếu tài khoản `Sales Manager` chưa gắn nút `CRM Sales Hierarchy`, cả `get_status_catalog` và backend đều hạ fail-closed về `self`).* | Chỉ xem/xuất PII hồ sơ hiện thuộc phạm vi nhóm; chặn truy cập chéo nhóm (`403`) và ẩn PII hồ sơ đã bàn giao sang nhóm khác (`pii_redacted_due_to_transfer=true`, chặn dò PII qua `search`). |
 | **Nhân viên CSKH** | `Sales User` | `self` | Nhập file/dòng nguồn tự khai thác (giao cho chính mình nếu không xung đột); xem & xử lý hồ sơ đang phụ trách; ghi nhận nhật ký liên hệ, đính chính ghi chú của chính mình có lý do, quản lý lịch hẹn phỏng vấn/nhận việc, xác nhận nhận việc thực tế & số ngày đi làm; xem thống kê cá nhân & xuất Excel phạm vi cá nhân khi chính sách cho phép (`allow_staff_self_export`). Không tự chiếm hồ sơ người khác, không tự chuyển phụ trách, không sửa kết quả lịch sử người khác. | Chỉ xem PII hồ sơ hiện do mình phụ trách (hoặc hồ sơ đóng của mình chưa chuyển sang người khác). Khi kiểm trùng SĐT người khác chỉ nhận trạng thái tối thiểu (`protected_other`), không lộ tên/chủ sở hữu. |
 | **Ban Giám đốc (BOD)** | `CSKH BOD Viewer` | `all` | Chỉ đọc số liệu tổng hợp toàn công ty. Cấm mọi thao tác ghi và cấm xuất/truy vấn PII (`include_pii=1` trả `403 FORBIDDEN_SCOPE`). | `0 PII` tuyệt đối (`pii_redacted=true`). |
 
@@ -139,44 +140,50 @@
 
 ## 3. Đặc tả Hợp đồng các Endpoint API (`crm_cskh.api.marketing_crm.*`)
 
-### 3.1. Nhóm Danh mục & Tra cứu Hồ sơ
+### 3.1. Nhóm Danh mục, Tra cứu SĐT & Hồ sơ Người lao động
 1. `GET crm_cskh.api.marketing_crm.get_status_catalog`
-   - Trả về đầy đủ các bảng mã ở Mục 2 và cờ quyền hiện tại của người dùng (`role_profile`, `can_manage_team`, `can_import_company`, `can_resolve_conflict`, `can_adjust_milestone`, `can_export`).
+   - Trả về đầy đủ các bảng mã ở Mục 2 và cờ quyền hiện tại của người dùng (`role_profile`, `can_manage_team`, `can_import_company`, `can_import_self_sourced`, `can_resolve_conflict`, `can_adjust_milestone`, `can_reopen_dnc`, `can_manage_catalog`, `can_export`, `allow_pii`).
 2. `POST crm_cskh.api.marketing_crm.save_referrer` / `GET crm_cskh.api.marketing_crm.list_referrers`
-   - Quản lý danh mục CTV (`CSKH Referrer`: `referrer_code`, `full_name`, `phone`, `status`, `team_scope`).
+   - Quản lý danh mục CTV (`CSKH Referrer`: `referrer_code`, `full_name`, `phone`, `status`, `team_scope`); `list_referrers` phân trang tại máy chủ (`page`, `page_size`, trả `items`, `total`, `has_more`, che `0 PII` với `BOD`).
 3. `POST crm_cskh.api.marketing_crm.save_receiving_unit` / `GET crm_cskh.api.marketing_crm.list_receiving_units`
-   - Quản lý nhà máy/đơn vị tiếp nhận & KCN (`CSKH Receiving Unit`: `unit_code`, `unit_name`, `industrial_zone`, `requires_interview`, `milestone_check_offset_days`, `workday_rule_note`).
-4. `GET crm_cskh.api.marketing_crm.get_worker_dossier`
-   - **Input**: `lead` (hoặc `work_item`).
-   - **Output**: Hồ sơ người lao động (`worker_code` bất biến, `lead_name`, SĐT chính & phụ `CSKH Worker Phone`, `initial_source_group`, `initial_source_detail`, `initial_referrer`, `do_not_contact`), đợt chăm sóc đang mở (nếu có), lịch sử toàn bộ các đợt trước (`cycles`), lịch phỏng vấn (`interviews`), lịch hẹn nhận việc (`joining_appointments`), các lần nhận việc thực tế (`placements`), lịch sử xác nhận ngày làm (`workday_confirmations`), mốc `>7` ngày (`milestones`), lịch sử phân công (`assignment_history`) và nhật ký thay đổi quan trọng (`audit_events`) theo đúng quyền PII.
+   - Quản lý nhà máy/đơn vị tiếp nhận & KCN (`CSKH Receiving Unit`); `list_receiving_units` phân trang tại máy chủ (`page`, `page_size`, trả `items`, `total`, `has_more`).
+4. `GET crm_cskh.api.marketing_crm.get_worker_dossier` & `GET crm_cskh.api.marketing_crm.worker_profile`
+   - **Input**: `lead`, `work_item` (hoặc `phone` cho `worker_profile`).
+   - **Output**: Hồ sơ người lao động (`worker_code` bất biến, `lead_name`, SĐT chính & phụ `CSKH Worker Phone`, `initial_source_group`, `initial_source_detail`, `initial_referrer`, `do_not_contact`), đợt chăm sóc đang mở, lịch sử toàn bộ các đợt trước (`cycles` / `cycle_history`), lịch phỏng vấn (`interviews`), lịch hẹn nhận việc (`joining_appointments`), nhận việc thực tế (`placements`), lịch sử xác nhận ngày làm (`workday_confirmations`), mốc `>7` ngày (`milestones`), lịch sử phân công (`assignment_history` / `transfer_history`), bảng tách ngày dự kiến/thực tế/số ngày công xác nhận (`dates_summary`) và `audit_events` theo đúng quyền PII (kiểm quyền bằng `v6_permissions.is_worker_lead_readable`, không bao giờ lỗi `500` trên chuỗi ID hoặc điều kiện SQL bảng con).
+5. `GET crm_cskh.api.marketing_crm.lookup_phone`
+   - Kiểm trùng và tra cứu SĐT theo chuẩn di động VN (`0912345678`, `0912 345 678`, `84...`, `+84...`); trả `available`, `owned_by_me`, `active_in_scope`, `reusable`, `do_not_contact`, hoặc `protected_other` (`0 PII` khi hồ sơ đang thuộc người ngoài phạm vi hoặc đã bàn giao sang nhóm khác).
+6. `POST crm_cskh.api.marketing_crm.lifecycle_action`
+   - Điểm điều phối thống nhất cho UI `/cskh/*` (`update_cycle_info`, `schedule_callback`, `schedule_interview`, `record_interview_result`, `schedule_joining`, `record_actual_start`, `confirm_workdays`, `record_resignation`, `adjust_milestone`, `reopen_new_cycle`, `switch_factory_new_cycle`), ghi trực tiếp vào các DocType `v6` chuẩn mà **không cộng lượt liên hệ giả** và **không phát sinh bản ghi vào `tabCSKH Marketing Cycle Meta`**.
+7. `GET crm_cskh.api.marketing_crm.inspect_legacy_cycle_meta`
+   - Chỉ dành cho `System Manager` / `CSKH CRM Admin`: chạy đối soát chỉ đọc (`dry_run=True`) trên bảng lịch sử `tabCSKH Marketing Cycle Meta` (nếu có), trả số bản ghi `LEAD:*`, số chu kỳ, số bản ghi mốc 7 ngày lịch sử (`legacy_7d_preserved`) và số sự kiện mốc `>= 8` ngày.
 
-### 3.2. Nhóm Nhập Excel/CSV (`.xlsx` / `.xls` / `.csv`), Xem trước, Đối soát & Xử lý Xung đột (Pillar 1 — `NT01–NT07`)
+### 3.2. Nhóm Nhập Excel/CSV (`.xlsx` / `.xls` / `.csv`), Xem trước, Đối soát & Xử lý Xung đột (Pillar 1 — `NT01–NT07`, `F-MKT-04`)
 1. `POST crm_cskh.api.marketing_crm.upload_marketing_import_file`
    - Chấp nhận `.xlsx`, `.xls`, `.csv` (mặc định tối đa `10 MB`; lưu `File` private với `owner = Administrator`). Cho phép `CSKH CRM Admin`, `System Manager`, `Sales Manager` (nhập nhóm) và `Sales User` (nhập nguồn tự khai thác); từ chối `CSKH BOD Viewer` (`403`). *(Endpoint P1 cũ `crm_cskh.api.import_files.upload_import_file` giữ nguyên chỉ dành cho `CSKH CRM Admin` để bảo toàn ma trận kiểm thử P1).*
 2. `GET crm_cskh.api.marketing_crm.inspect_import_file`
-   - **Input**: `file_name`, tùy chọn `sheet_name`, `header_row` (`1..50`), `csv_delimiter`, `csv_encoding`.
+   - **Input**: `file_name`, tùy chọn `sheet_name`, `header_row` (`0..50` — `0` nghĩa là tệp **không có dòng tiêu đề**; nếu bỏ trống hệ thống tự nhận diện tệp không tiêu đề khi dòng 1 chứa SĐT/dữ liệu thực tế), `has_header` (`bool`, tùy chọn), `csv_delimiter`, `csv_encoding`.
    - **Output**:
      - `sheets`: danh sách sheet (`[{"name", "row_count_estimate"}]`).
      - `detected_encoding`, `detected_delimiter`, `encoding_confident` (`bool`), `delimiter_confident` (`bool`).
-     - `suggested_header_row`, `columns` (`[{"col_index", "header_label", "sample_values"}]`), `suggested_mapping` (`phone`, `secondary_phone`, `full_name`, `last_name`, `first_name`, `source`, `referrer_code`, `birth_year`, `gender`, `current_area`, `target_factory`, `target_industrial_zone`, `note`), `ambiguous_columns`, `requires_user_mapping_confirmation` (`bool`).
+     - `has_header` (`bool`), `suggested_header_row` (`0` khi không có dòng tiêu đề, bảo toàn dòng 1 làm dữ liệu!), `columns` (`[{"col_index", "column_letter", "position_label", "header_label", "raw_header_cell", "looks_like_id_column", "id_header_hint", "id_value_ratio", "sample_values"}]`), `suggested_mapping`, `ambiguous_columns`, `id_confusion_columns`, `id_confusion_warning`, `warnings` (danh sách cảnh báo có cấu trúc gồm mã `ID_COLUMN_CONFUSION_RISK`, `AMBIGUOUS_PHONE_COLUMNS`, `HEADERLESS_FILE_DETECTED`), `requires_user_mapping_confirmation` (`bool`).
 3. `POST crm_cskh.api.marketing_crm.preview_marketing_import`
    - **Input**:
-     - `file_name` (bắt buộc), `sheet_name` (tùy chọn), `header_row` (mặc định `1`), `csv_delimiter`, `csv_encoding`,
-     - `mapping` (`dict` chỉ số cột hoặc tên cột; hỗ trợ ghép `last_name` + `first_name` và chọn `primary_phone` / `secondary_phone`),
+     - `file_name` (bắt buộc), `sheet_name` (tùy chọn), `header_row` (`0..50` hoặc bỏ trống để tự nhận diện tệp không tiêu đề), `has_header` (`bool`, tùy chọn), `csv_delimiter`, `csv_encoding`,
+     - `mapping` (`dict` ánh xạ trường -> vị trí cột hoặc tên cột: hỗ trợ chỉ số `0`-based `0, 1, "0"`, khóa vị trí `"col_0"`, nhãn 1-based `"Cột 1"`, `"Column 1"`, `"#1"`, chữ cái cột Excel `"A".."AA"`, hoặc `{"col_index": 0}`; hỗ trợ ghép `last_name` + `first_name` và chọn `phone` + `secondary_phone`),
      - `accept_missing_zero_suggestion` (`bool`, mặc định `false` — nếu `false`, SĐT 9 chữ số mất số `0` đầu được cảnh báo yêu cầu xác nhận),
      - `source_group` (`facebook_ads | tiktok_ads | ctv_referral | resigned_recare | self_sourced | other`), `campaign`, `referrer`,
      - `assignment_mode` (`unassigned_pool | self_sourced | explicit_user | round_robin`), `assignment_targets` (danh sách user cho `explicit_user` / `round_robin`),
      - `open_recare_for_resigned` (`bool`, mặc định `false` — **không tự mở đợt mới cho người đã nghỉ trừ khi chủ động chọn `true`**),
      - `idempotency_key` (tùy chọn).
    - **Output**:
-     - `batch_id`, `status: "DRY_RUN"`,
-     - `reconciliation`: `{ "total_data_rows", "new_created", "matched_existing", "pending_conflict", "error", "in_file_duplicate_rows", "missing_zero_warning_rows", "reconciled": true }` *(tổng 4 nhóm = `total_data_rows`)*,
+     - `batch_id`, `status: "DRY_RUN"`, `has_header`, `header_row`, `warnings` (gồm `ID_COLUMN_CONFUSION_RISK` và `SELECTED_PHONE_COLUMN_IS_ID_SUSPECT` nếu cột chọn làm SĐT nghi là CCCD 12 số / CMND 9 số / mã định danh), `id_confusion_columns`, `id_confusion_warning`,
+     - `reconciliation`: `{ "total_data_rows", "new_created", "matched_existing", "pending_conflict", "error", "in_file_duplicate_rows", "missing_zero_warning_rows", "reconciled": true }` *(tổng 4 nhóm = `total_data_rows`, không mất dòng 1 với CSV/Excel không tiêu đề)*,
      - `preview_rows` (200 dòng đầu gồm giá trị gốc, giá trị chuẩn hóa, phân loại, cảnh báo/mã lỗi).
-4. `POST crm_cskh.api.marketing_crm.confirm_marketing_import`
-   - **Input**: `batch_id`, `confirm_token` / `idempotency_key` *(gọi lặp hoặc retry sau lỗi mạng trả nguyên kết quả đã xử lý, không nhân đôi)*.
-   - **Output**: `batch_id`, `status` (`COMPLETED` hoặc `PARTIAL_ERROR`), `reconciliation` (`new_created + matched_existing + pending_conflict + error == total_data_rows`), `assigned_work_items_count`, `queued_unassigned_count`, `conflicts_queued_count`.
+4. `POST crm_cskh.api.marketing_crm.confirm_marketing_import` & `GET crm_cskh.api.marketing_crm.list_import_batches`
+   - **Input (`confirm_marketing_import`)**: `batch_id`, `confirm_token` / `idempotency_key` *(gọi lặp hoặc retry sau lỗi mạng trả nguyên kết quả đã xử lý, không nhân đôi)*.
+   - **Output**: `batch_id`, `status` (`COMPLETED` hoặc `PARTIAL_ERROR`), `reconciliation` (`new_created + matched_existing + pending_conflict + error == total_data_rows`), `assigned_work_items_count`, `queued_unassigned_count`, `conflicts_queued_count`. `list_import_batches` phân trang lịch sử lô nhập theo phạm vi quyền.
 5. `GET crm_cskh.api.marketing_crm.get_import_batch_detail` & `GET crm_cskh.api.marketing_crm.download_import_errors`
-   - Trả chi tiết từng dòng `CSKH Import Row` (phân trang, lọc theo `row_outcome`) và xuất file dòng lỗi (`.xlsx` hoặc `.csv` UTF-8 BOM, giữ nguyên các cột gốc + cột mã lỗi/hướng dẫn sửa, đã khử công thức Excel).
+   - Trả chi tiết từng dòng `CSKH Import Row` (phân trang SQL `LIMIT/OFFSET`, lọc theo `row_outcome`) và xuất file dòng lỗi (`.xlsx` hoặc `.csv` UTF-8 BOM đọc theo lô keyset 500 dòng, giữ nguyên các cột gốc + cột mã lỗi/hướng dẫn sửa, đã khử công thức Excel).
 6. `POST crm_cskh.api.marketing_crm.resume_import_batch` & `POST crm_cskh.api.marketing_crm.rollback_import_batch`
    - Tiếp tục an toàn các dòng chưa xử lý nếu lô dừng giữa chừng (`resume_import_batch`), hoặc hủy có kiểm soát các hồ sơ/đợt mới chưa phát sinh nhật ký/lịch hẹn/nhận việc của lô (`rollback_import_batch`, chỉ Quản lý/Admin, lưu `CSKH Audit Event`).
 7. `GET crm_cskh.api.marketing_crm.list_phone_conflicts` & `POST crm_cskh.api.marketing_crm.resolve_phone_conflict`
@@ -222,30 +229,21 @@
    - `POST crm_cskh.api.marketing_crm.adjust_milestone`: chỉ Quản lý / Admin, bắt buộc `reason` (`action`: `void | reinstate | update_achieved_date`), lưu giá trị trước/sau vào `CSKH Audit Event` và tính lại báo cáo.
    - `POST crm_cskh.api.marketing_crm.open_new_care_cycle`: chủ động mở đợt chăm sóc lại (`reason_type = "resigned_recare"`) hoặc chuyển nhà máy (`reason_type = "factory_transfer"` — tự đóng lần nhận việc & đợt cũ với `closure_type = "transferred_factory"` rồi mở đợt mới liên kết `previous_work_item`; **số ngày đi làm tại đơn vị cũ không cộng sang lần nhận việc mới**).
 
-### 3.5. Nhóm Báo cáo Tổng quan Từng CSKH, Cohort A/B/C/D, Danh sách Chi tiết & Xuất Excel (Pillar 4 — `NT16–NT19`)
+### 3.5. Nhóm Báo cáo Tổng quan Từng CSKH, Cohort A/B/C/D, Danh sách Chi tiết & Xuất Excel (Pillar 4 — `NT16–NT19`, `F-MKT-05`, `F-MKT-06`)
 
-Bộ tham số lọc dùng chung (`CommonFilterParams`) cho cả 4 endpoint dưới đây:
-`date_from` (`YYYY-MM-DD`), `date_to` (`YYYY-MM-DD`), `as_of` (`ISO datetime` hoặc mặc định thời điểm hiện tại), `team`, `staff`, `cycle_source_group` *(mặc định lọc theo nguồn đợt)*, `initial_source_group` *(bộ lọc nguồn gốc ban đầu riêng)*, `campaign`, `referrer`, `receiving_unit`, `industrial_zone`.
+Bộ tham số lọc dùng chung (`CommonFilterParams` — đẩy toàn bộ lọc quyền, kỳ và chiều báo cáo xuống câu truy vấn SQL có tham số hóa, không tải toàn bảng lên Python) cho cả 4 endpoint dưới đây:
+`date_from` (`YYYY-MM-DD`), `date_to` (`YYYY-MM-DD`), `as_of` (`ISO datetime` hoặc mặc định thời điểm hiện tại), `team`, `staff`, `source` + `source_mode` (`"cycle"` | `"original"`), `cycle_source_group`, `initial_source_group`, `campaign`, `referrer`, `receiving_unit`, `receiving_company`, `industrial_zone`.
 
 1. `GET crm_cskh.api.marketing_crm.get_cskh_overview`
    - **Output**:
-     - `filter_echo`, `actor_scope`, `as_of`,
-     - `summary_cards`: từng chỉ số kèm `time_mode` (`"in_period"` | `"point_in_time"`), `unit`, `attribution_rule`, `drilldown_key` (gồm: `new_workers_in_period`, `cycles_opened_in_period`, `active_cycles_now`, `uncontacted_active_cycles_now`, `distinct_workers_contacted_in_period`, `contact_logs_in_period`, `connected_logs_in_period`, `distinct_connected_workers_in_period`, `tasks_due_in_period`, `tasks_overdue_now`, `on_time_task_completion_rate`, `interviews_created_in_period`, `interviews_scheduled_in_period`, `interviews_attended_passed_in_period`, `interviews_attended_failed_in_period`, `joining_appointments_in_period`, `new_placements_in_period`, `monitoring_milestone_now`, `verification_due_now`, `milestones_confirmed_in_period`, `active_working_gt7d_now`, `ever_gt7d_historical`),
-     - `cycle_conversion`: `{ "total_cycles_opened", "cycles_reached_gt7d", "still_in_progress_cycles", "closed_without_gt7d_cycles", "conversion_rate": { "value": float|null, "numerator": int, "denominator": int, "status": "ok"|"insufficient_data", "display_vi": str } }` *(đơn vị: đợt chăm sóc)*,
-     - `per_cskh_rows`: bảng chi tiết từng nhân viên CSKH theo đúng các cột mục 9.6 (hoạt động gắn `performed_by`, tồn việc gắn `current_owner`, nhận việc mới gắn `owner_at_placement`, đạt `>7` ngày trong kỳ gắn `credited_owner`),
-     - `by_source_rows`, `funnel_steps`, `daily_activity_trend`.
+     - `filter_echo`, `filter_options`, `actor_scope`, `allow_pii`, `as_of`,
+     - `summary_cards`: từng chỉ số đếm trực tiếp qua SQL `COUNT(*)` kèm `time_mode` (`"in_period"` | `"point_in_time"`), `unit`, `attribution_rule`, `drilldown_key`,
+     - `cycle_conversion`, `per_cskh_rows` (tổng hợp SQL `GROUP BY` theo đúng nhân viên chịu trách nhiệm của từng nhóm chỉ số), `by_source_rows`, `funnel_steps`, `daily_activity_trend`.
 2. `GET crm_cskh.api.marketing_crm.get_placement_cohort_report` *(báo cáo/tab riêng theo mục 9.4B & 9.6)*
-   - **Quy tắc gắn nhân viên bất biến (`NT17`)**: lọc `staff` và chia dòng `per_cskh_cohort_rows` đồng nhất theo **`owner_at_placement`** cho cả `N` và `A, B, C, D` (chuyển CSKH sau khi nhận việc không làm lệch tử số/mẫu số cohort).
-   - **Output**:
-     - `cohort_totals`: `{ "N": int, "A": int, "B": int, "C": int, "D": int, "concluded_count": int, "reconciled": bool }` (`A + B + C + D == N`),
-     - `rates`:
-       - `concluded_coverage_rate`: `(A + B) / N`
-       - `pass_rate_among_concluded`: `A / (A + B)` *(nhãn `"Tỷ lệ đạt trong nhóm đã có kết luận"`, luôn đi kèm `concluded_count` và `concluded_coverage_rate`)*
-       - `full_cohort_retention_rate`: `A / N` với `"is_finalized": (N > 0 && C == 0 && D == 0)` *(khi `C > 0 || D > 0` trả `status = "provisional_unconcluded"`, không coi `C, D` là thất bại; khi mẫu số `== 0` trả `value = null, status = "insufficient_data", display_vi = "Chưa xác định"`, không bao giờ trả `0%`)*,
-     - `per_cskh_cohort_rows`: từng CSKH với đủ `N, A, B, C, D` và các tỷ lệ tương ứng.
+   - **Quy tắc gắn nhân viên bất biến (`NT17`)**: truy vấn SQL `GROUP BY owner_at_placement` đồng nhất cho cả `N` và `A, B, C, D`, bảo toàn `A + B + C + D == N` trên cả tổng công ty/nhóm và từng dòng CSKH kể cả khi hồ sơ đã bàn giao chủ sở hữu sau ngày nhận việc.
 3. `GET crm_cskh.api.marketing_crm.get_marketing_drilldown`
-   - **Input**: `CommonFilterParams` + `metric_key` *(mọi khóa từ `summary_cards`, `cycle_conversion:*`, hoặc `cohort:N | cohort:A | cohort:B | cohort:C | cohort:D | cohort:concluded`)* + `staff_row` (tùy chọn khi bấm từ dòng nhân viên) + `search`, `page`, `page_size`.
-   - **Output**: Danh sách bản ghi cấu thành khớp `1:1` với con số trên thẻ/bảng (`total == metric_value`), đã áp dụng che PII sau chuyển chủ sở hữu trước khi lọc `search`.
+   - **Input**: `CommonFilterParams` + `metric_key` *(hỗ trợ toàn bộ khóa chuẩn và alias UI trong `DRILLDOWN_METRIC_ALIASES`)* + `staff_row` + `search`, `page`, `page_size`.
+   - **Output**: Sinh từ cùng kế hoạch SQL (`_build_metric_sql_plan`) với Overview/Cohort (`COUNT(*)` + `LIMIT/OFFSET` trên máy chủ, `total == metric_value` khớp `1:1`), kiểm tra điều kiện ẩn PII sau bàn giao ngay trong mệnh đề SQL `WHERE` của `search` để chống dò tên/SĐT hồ sơ đã chuyển sang nhóm khác.
 4. `POST crm_cskh.api.marketing_crm.export_marketing_excel` & `GET crm_cskh.api.marketing_crm.download_marketing_export`
-   - **Input (`export_marketing_excel`)**: `CommonFilterParams` + `export_target` (`overview_per_cskh | placement_cohort | drilldown`) + `metric_key` (khi `export_target = "drilldown"`).
-   - **Hành vi**: Dùng chung chính xác bộ lọc, quyền và công thức với 3 API trên; sinh tệp `.xlsx` thật (`openpyxl`), trung hòa toàn bộ chuỗi có nguy cơ thành công thức Excel (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, kể cả có khoảng trắng đầu dòng); ghi bản ghi nhật ký xuất bất biến vào `CSKH Export Job` (`requested_by`, `requested_at`, `filter_payload_json`, `row_count`, `export_format="xlsx"`) và trả `job_id` + `download_url` được kiểm quyền 3 bước.
+   - **Input (`export_marketing_excel`)**: `CommonFilterParams` + `export_target` (`overview_per_cskh | placement_cohort | drilldown`) + `metric_key` + `staff_row` + `search` + `batch_size` (tùy chọn, mặc định đọc theo lô `EXPORT_DB_BATCH_SIZE = 500` dòng mỗi truy vấn SQL và ghi tuần tự bằng `openpyxl(..., write_only=True)` để giới hạn bộ nhớ).
+   - **Hành vi**: Khớp `1:1` với Overview, Cohort và Drilldown từ cùng quy tắc SQL; trung hòa toàn bộ chuỗi có nguy cơ công thức Excel; che PII với `BOD` và với hồ sơ đã bàn giao ngoài phạm vi; ghi `CSKH Export Job` (kèm `batches_processed`) và trả `job_id` + `download_url` kiểm quyền 3 bước.

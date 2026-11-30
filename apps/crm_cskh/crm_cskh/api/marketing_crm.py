@@ -27,7 +27,7 @@ import frappe
 
 from crm_cskh.api._params import parse_bool, parse_int
 from crm_cskh.api.workflow import _reject_spoofed_identity_fields, _require_post, _run_with_tx_retry
-from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles
+from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles, _team_bounds
 from crm_cskh.p2_permissions import ROLE_BOD
 from crm_cskh.services import (
 	marketing_import,
@@ -86,8 +86,10 @@ def get_status_catalog(**kwargs):
 		raise Forbidden("Bạn cần đăng nhập để truy cập danh mục trạng thái.")
 	roles = _roles(user)
 	is_admin = _is_system(user) or ROLE_ADMIN in roles
-	is_mgr = is_admin or _is_leader(user)
-	is_staff_u = _is_staff(user)
+	is_leader_role = _is_leader(user)
+	is_scoped_leader = bool(is_leader_role and (_team_bounds(user) is not None))
+	is_mgr = is_admin or is_scoped_leader
+	is_staff_u = _is_staff(user) or (is_leader_role and not is_scoped_leader)
 	is_bod = ROLE_BOD in roles
 	if not (is_admin or is_mgr or is_staff_u or is_bod):
 		raise Forbidden("Tài khoản không có quyền truy cập CRM Marketing.")
@@ -101,6 +103,8 @@ def get_status_catalog(**kwargs):
 			"can_import_self_sourced": bool(is_mgr or is_staff_u),
 			"can_resolve_conflict": bool(is_mgr),
 			"can_adjust_milestone": bool(is_mgr),
+			"can_reopen_dnc": bool(is_admin),
+			"can_manage_catalog": bool(is_admin),
 			"can_export": True,
 			"allow_pii": role_profile != "bod",
 		},
@@ -162,9 +166,15 @@ def save_referrer(
 
 
 @frappe.whitelist(methods=["GET"])
-def list_referrers(status="Active", search=None, **kwargs):
+def list_referrers(status="Active", search=None, page=1, page_size=50, **kwargs):
 	_reject_spoofed_identity_fields(kwargs)
-	return marketing_placement.list_referrers(status=status, search=search, actor=frappe.session.user)
+	return marketing_placement.list_referrers(
+		status=status,
+		search=search,
+		page=parse_int(page, minimum=1, field="page"),
+		page_size=parse_int(page_size, minimum=1, maximum=200, field="page_size"),
+		actor=frappe.session.user,
+	)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -199,15 +209,136 @@ def save_receiving_unit(
 
 
 @frappe.whitelist(methods=["GET"])
-def list_receiving_units(status="Active", search=None, **kwargs):
+def list_receiving_units(status="Active", search=None, page=1, page_size=50, **kwargs):
 	_reject_spoofed_identity_fields(kwargs)
-	return marketing_placement.list_receiving_units(status=status, search=search, actor=frappe.session.user)
+	return marketing_placement.list_receiving_units(
+		status=status,
+		search=search,
+		page=parse_int(page, minimum=1, field="page"),
+		page_size=parse_int(page_size, minimum=1, maximum=200, field="page_size"),
+		actor=frappe.session.user,
+	)
 
 
 @frappe.whitelist(methods=["GET"])
 def get_worker_dossier(lead=None, work_item=None, **kwargs):
 	_reject_spoofed_identity_fields(kwargs)
 	return marketing_placement.get_worker_dossier(lead=lead, work_item=work_item, actor=frappe.session.user)
+
+
+@frappe.whitelist(methods=["GET"])
+def lookup_phone(phone=None, **kwargs):
+	"""Canonical phone lookup returning master profile, current cycle, historical cycles, and 0-PII protection."""
+	_reject_spoofed_identity_fields(kwargs)
+	from crm_cskh.services import worker_marketing_ui
+
+	return worker_marketing_ui.lookup_worker_by_phone(phone=phone, actor=frappe.session.user)
+
+
+@frappe.whitelist(methods=["GET"])
+def worker_profile(work_item=None, lead=None, phone=None, **kwargs):
+	"""Canonical worker profile & dossier view combining v6 relational tables and UI dates/cycle summaries."""
+	_reject_spoofed_identity_fields(kwargs)
+	from crm_cskh.services import worker_marketing_ui
+
+	return worker_marketing_ui.get_worker_care_profile(
+		work_item=work_item,
+		lead=lead,
+		phone=phone,
+		actor=frappe.session.user,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def lifecycle_action(
+	work_item=None,
+	action_type=None,
+	interview_date=None,
+	interview_time=None,
+	interview_location=None,
+	interview_status=None,
+	actual_interview_date=None,
+	skip_interview_reason=None,
+	reschedule_reason=None,
+	expected_join_date=None,
+	joining_status=None,
+	target_factory=None,
+	target_industrial_zone=None,
+	target_position=None,
+	actual_start_date=None,
+	actual_position=None,
+	check_date=None,
+	confirmed_workdays=None,
+	confirmation_source=None,
+	evidence_note=None,
+	decrease_reason=None,
+	working_status=None,
+	leave_date=None,
+	leave_reason=None,
+	recare_eligible_date=None,
+	close_cycle=False,
+	next_action_due=None,
+	next_action_text=None,
+	cycle_source=None,
+	campaign=None,
+	referrer=None,
+	target_assignee=None,
+	override_dnc=False,
+	milestone_event_id=None,
+	milestone_action=None,
+	new_achieved_date=None,
+	note=None,
+	idempotency_key=None,
+	**kwargs,
+):
+	"""Unified lifecycle dispatcher writing directly into canonical `marketing_crm` tables."""
+	_require_post()
+	_reject_spoofed_identity_fields(kwargs)
+	from crm_cskh.services import worker_marketing_ui
+
+	return _run_with_tx_retry(
+		lambda: worker_marketing_ui.execute_lifecycle_action(
+			work_item=work_item,
+			action_type=action_type,
+			interview_date=interview_date,
+			interview_time=interview_time,
+			interview_location=interview_location,
+			interview_status=interview_status,
+			actual_interview_date=actual_interview_date,
+			skip_interview_reason=skip_interview_reason,
+			reschedule_reason=reschedule_reason,
+			expected_join_date=expected_join_date,
+			joining_status=joining_status,
+			target_factory=target_factory,
+			target_industrial_zone=target_industrial_zone,
+			target_position=target_position,
+			actual_start_date=actual_start_date,
+			actual_position=actual_position,
+			check_date=check_date,
+			confirmed_workdays=confirmed_workdays,
+			confirmation_source=confirmation_source,
+			evidence_note=evidence_note,
+			decrease_reason=decrease_reason,
+			working_status=working_status,
+			leave_date=leave_date,
+			leave_reason=leave_reason,
+			recare_eligible_date=recare_eligible_date,
+			close_cycle=close_cycle,
+			next_action_due=next_action_due,
+			next_action_text=next_action_text,
+			cycle_source=cycle_source,
+			campaign=campaign,
+			referrer=referrer,
+			target_assignee=target_assignee,
+			override_dnc=override_dnc,
+			milestone_event_id=milestone_event_id,
+			milestone_action=milestone_action,
+			new_achieved_date=new_achieved_date,
+			note=note,
+			idempotency_key=idempotency_key,
+			actor=frappe.session.user,
+		)
+	)
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +351,8 @@ def upload_marketing_import_file(file_name=None, content_base64=None, **kwargs):
 	_require_post()
 	_reject_spoofed_identity_fields(kwargs)
 	uploaded = None
-	files_obj = getattr(getattr(frappe, "request", None), "files", None)
+	req_obj = getattr(getattr(frappe, "local", None), "request", None)
+	files_obj = getattr(req_obj, "files", None)
 	if files_obj and "file" in files_obj:
 		f = files_obj["file"]
 		file_name = file_name or getattr(f, "filename", None)
@@ -243,16 +375,23 @@ def inspect_import_file(
 	file_name=None,
 	sheet_name=None,
 	header_row=None,
+	has_header=None,
 	csv_delimiter=None,
 	csv_encoding=None,
 	**kwargs,
 ):
 	_reject_spoofed_identity_fields(kwargs)
-	hr = parse_int(header_row, minimum=1, maximum=50, field="header_row") if header_row else None
+	hr = (
+		parse_int(header_row, minimum=0, maximum=50, field="header_row")
+		if header_row not in (None, "")
+		else None
+	)
+	hh = parse_bool(has_header, default=True, field="has_header") if has_header not in (None, "") else None
 	return marketing_import.inspect_import_file(
 		str(file_name or ""),
 		sheet_name=sheet_name,
 		header_row=hr,
+		has_header=hh,
 		csv_delimiter=csv_delimiter,
 		csv_encoding=csv_encoding,
 		actor=frappe.session.user,
@@ -264,7 +403,8 @@ def preview_marketing_import(
 	file_name=None,
 	mapping=None,
 	sheet_name=None,
-	header_row=1,
+	header_row=None,
+	has_header=None,
 	csv_delimiter=None,
 	csv_encoding=None,
 	accept_missing_zero_suggestion=False,
@@ -281,12 +421,19 @@ def preview_marketing_import(
 	_reject_spoofed_identity_fields(kwargs)
 	parsed_map = _parse_json_dict_or_none(mapping, "mapping") or {}
 	parsed_targets = _parse_json_list_or_none(assignment_targets, "assignment_targets")
+	hr = (
+		parse_int(header_row, minimum=0, maximum=50, field="header_row")
+		if header_row not in (None, "")
+		else None
+	)
+	hh = parse_bool(has_header, default=True, field="has_header") if has_header not in (None, "") else None
 	return _run_with_tx_retry(
 		lambda: marketing_import.preview_marketing_import(
 			file_name=str(file_name or ""),
 			mapping=parsed_map,
 			sheet_name=sheet_name,
-			header_row=parse_int(header_row, minimum=1, maximum=50, field="header_row"),
+			header_row=hr,
+			has_header=hh,
 			csv_delimiter=csv_delimiter,
 			csv_encoding=csv_encoding,
 			accept_missing_zero_suggestion=parse_bool(
@@ -303,6 +450,17 @@ def preview_marketing_import(
 			idempotency_key=idempotency_key,
 			actor=frappe.session.user,
 		)
+	)
+
+
+@frappe.whitelist(methods=["GET"])
+def list_import_batches(status=None, page=1, page_size=20, **kwargs):
+	_reject_spoofed_identity_fields(kwargs)
+	return marketing_import.list_marketing_import_batches(
+		status=status,
+		page=parse_int(page, minimum=1, field="page"),
+		page_size=parse_int(page_size, minimum=1, maximum=100, field="page_size"),
+		actor=frappe.session.user,
 	)
 
 
@@ -828,6 +986,8 @@ def get_cskh_overview(
 	as_of=None,
 	team=None,
 	staff=None,
+	source=None,
+	source_mode=None,
 	cycle_source_group=None,
 	source_group=None,
 	initial_source_group=None,
@@ -845,6 +1005,8 @@ def get_cskh_overview(
 		as_of=as_of,
 		team=team,
 		staff=staff,
+		source=source,
+		source_mode=source_mode,
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
@@ -864,6 +1026,8 @@ def get_placement_cohort_report(
 	as_of=None,
 	team=None,
 	staff=None,
+	source=None,
+	source_mode=None,
 	cycle_source_group=None,
 	source_group=None,
 	initial_source_group=None,
@@ -881,6 +1045,8 @@ def get_placement_cohort_report(
 		as_of=as_of,
 		team=team,
 		staff=staff,
+		source=source,
+		source_mode=source_mode,
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
@@ -905,6 +1071,8 @@ def get_marketing_drilldown(
 	as_of=None,
 	team=None,
 	staff=None,
+	source=None,
+	source_mode=None,
 	cycle_source_group=None,
 	source_group=None,
 	initial_source_group=None,
@@ -927,6 +1095,8 @@ def get_marketing_drilldown(
 		as_of=as_of,
 		team=team,
 		staff=staff,
+		source=source,
+		source_mode=source_mode,
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
@@ -950,6 +1120,8 @@ def export_marketing_excel(
 	as_of=None,
 	team=None,
 	staff=None,
+	source=None,
+	source_mode=None,
 	cycle_source_group=None,
 	source_group=None,
 	initial_source_group=None,
@@ -958,10 +1130,16 @@ def export_marketing_excel(
 	receiving_unit=None,
 	receiving_company=None,
 	industrial_zone=None,
+	batch_size=None,
 	**kwargs,
 ):
 	_require_post()
 	_reject_spoofed_identity_fields(kwargs)
+	bs = (
+		parse_int(batch_size, minimum=1, maximum=2000, field="batch_size")
+		if batch_size not in (None, "")
+		else None
+	)
 	res = _run_with_tx_retry(
 		lambda: marketing_reporting.export_marketing_excel(
 			export_target=export_target,
@@ -973,6 +1151,8 @@ def export_marketing_excel(
 			as_of=as_of,
 			team=team,
 			staff=staff,
+			source=source,
+			source_mode=source_mode,
 			cycle_source_group=cycle_source_group,
 			source_group=source_group,
 			initial_source_group=initial_source_group,
@@ -981,10 +1161,25 @@ def export_marketing_excel(
 			receiving_unit=receiving_unit,
 			receiving_company=receiving_company,
 			industrial_zone=industrial_zone,
+			batch_size=bs,
 			actor=frappe.session.user,
 		)
 	)
 	return {k: v for k, v in res.items() if k != "xlsx_bytes_for_internal_use"}
+
+
+@frappe.whitelist(methods=["GET"])
+def inspect_legacy_cycle_meta(**kwargs):
+	"""Admin-only read-only inspection/audit of legacy `tabCSKH Marketing Cycle Meta` rows (`dry_run=True`)."""
+	_reject_spoofed_identity_fields(kwargs)
+	user = frappe.session.user
+	if not user or user == "Guest":
+		raise Forbidden("Bạn cần đăng nhập để kiểm tra dữ liệu lịch sử.")
+	if not (_is_system(user) or ROLE_ADMIN in _roles(user)):
+		raise Forbidden("Chỉ Quản trị viên hệ thống / CSKH CRM Admin mới được đối soát bảng lịch sử.")
+	from crm_cskh.patches.v6_0 import marketing_crm_lifecycle
+
+	return marketing_crm_lifecycle.reconcile_and_migrate_legacy_cycle_meta(dry_run=True)
 
 
 @frappe.whitelist(methods=["GET"])

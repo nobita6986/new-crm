@@ -96,6 +96,7 @@ TRANSLATIONS = {
 	"Care overview could not refresh. The last snapshot is still displayed.": "Chưa thể cập nhật tổng quan. Số liệu đang hiển thị là bản chụp lần tải thành công trước.",
 	"Care overview could not load. Refresh to try again.": "Không thể tải tổng quan chăm sóc. Vui lòng thử tải lại.",
 	"Care overview is more than five minutes old. Refresh before acting on these counts.": "Số liệu đã quá 5 phút chưa cập nhật. Hãy cập nhật lại trước khi điều phối theo số lượng này.",
+	"Care overview": "Tổng quan chăm sóc",
 	"Try again": "Thử tải lại",
 	# Detailed Per-CSKH Staff Overview, 7 Filters, Drill-down & Stock vs Period Flow (Requirement 3 & 4)
 	"Detailed CSKH staff overview & '> 7 days' milestone": "Tổng quan chi tiết từng nhân viên CSKH & Mốc Trên 7 ngày",

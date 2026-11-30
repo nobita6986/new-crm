@@ -32,7 +32,7 @@ import frappe
 from frappe.utils import cint, now_datetime
 
 from crm_cskh.p1_models import ACTIVE_WORK_ITEM_STATES
-from crm_cskh.p1_permissions import _is_leader, _is_staff, _is_system, _roles, _team_bounds
+from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles, _team_bounds
 from crm_cskh.services import identity, ownership
 from crm_cskh.services.errors import (
 	Conflict,
@@ -93,7 +93,29 @@ _FULLNAME_KEYWORDS = (
 )
 _LASTNAME_KEYWORDS = ("ho", "họ", "ho dem", "họ đệm", "last name", "lastname")
 _FIRSTNAME_KEYWORDS = ("ten", "tên", "first name", "firstname")
-_ID_CONFUSION_KEYWORDS = ("cccd", "cmnd", "can cuoc", "căn cước", "ma nv", "mã nv", "ma so", "mã số", "id")
+_ID_CONFUSION_PHRASES = (
+	"can cuoc",
+	"căn cước",
+	"chung minh",
+	"chứng minh",
+	"so dinh danh",
+	"số định danh",
+	"ma dinh danh",
+	"mã định danh",
+	"ma nv",
+	"mã nv",
+	"ma nhan vien",
+	"mã nhân viên",
+	"ma ho so",
+	"mã hồ sơ",
+	"ma so",
+	"mã số",
+	"citizen id",
+	"national id",
+	"identity",
+)
+_ID_CONFUSION_EXACT_TOKENS = frozenset(("cccd", "cmnd", "id", "mst", "bhxh", "cic"))
+_ID_CONFUSION_KEYWORDS = _ID_CONFUSION_PHRASES + tuple(_ID_CONFUSION_EXACT_TOKENS)
 _SOURCE_KEYWORDS = ("nguon", "nguồn", "kenh", "kênh", "source", "channel")
 _REFERRER_KEYWORDS = (
 	"ctv",
@@ -172,12 +194,14 @@ def require_marketing_import_actor(actor: str | None = None) -> tuple[str, str]:
 	if not user or user == "Guest":
 		raise Forbidden("Yêu cầu đăng nhập để thực hiện nhập dữ liệu.")
 	roles = _roles(user)
-	if "CSKH BOD Viewer" in roles and not (_is_system(user) or _is_leader(user) or _is_staff(user)):
-		raise Forbidden("Tài khoản Ban Giám đốc chỉ có quyền xem báo cáo tổng hợp, không nhập dữ liệu.")
-	if _is_system(user):
+	if _is_system(user) or ROLE_ADMIN in roles:
 		return user, "system"
+	if "CSKH BOD Viewer" in roles and not (_is_leader(user) or _is_staff(user)):
+		raise Forbidden("Tài khoản Ban Giám đốc chỉ có quyền xem báo cáo tổng hợp, không nhập dữ liệu.")
 	if _is_leader(user):
-		return user, "team"
+		if _team_bounds(user) is not None:
+			return user, "team"
+		return user, "self"
 	if _is_staff(user):
 		return user, "self"
 	raise Forbidden("Tài khoản không có quyền nhập dữ liệu CRM Marketing.")
@@ -185,16 +209,19 @@ def require_marketing_import_actor(actor: str | None = None) -> tuple[str, str]:
 
 def _get_authorized_team_users(actor: str, role_profile: str) -> set[str]:
 	if role_profile == "system":
-		rows = frappe.db.sql(
-			"""
-			select distinct u.name
-			from `tabUser` u
-			inner join `tabHas Role` hr on hr.parent = u.name and hr.parenttype = 'User'
-			where u.enabled = 1 and hr.role = 'Sales User'
-			""",
-			as_dict=True,
-		)
-		return {str(r["name"]) for r in (rows or [])}
+		if frappe.db.table_exists("Has Role"):
+			rows = frappe.db.sql(
+				"""
+				select distinct u.name
+				from `tabUser` u
+				inner join `tabHas Role` hr on hr.parent = u.name and hr.parenttype = 'User'
+				where u.enabled = 1 and hr.role = 'Sales User'
+				""",
+				as_dict=True,
+			)
+			return {str(r["name"]) for r in (rows or [])}
+		u_rows = frappe.db.get_all("User", filters={"enabled": 1}, fields=["name"])
+		return {str(r["name"]) for r in (u_rows or []) if _is_staff(str(r["name"]))}
 	if role_profile == "team":
 		bounds = _team_bounds(actor)
 		if not bounds:
@@ -469,95 +496,285 @@ def _extract_tabular_matrix(
 	}
 
 
+def _col_idx_to_excel_letter(col_idx: int) -> str:
+	"""Convert 0-based column index (`0 -> A`, `25 -> Z`, `26 -> AA`) for positional column mapping."""
+	n = int(col_idx) + 1
+	chars: list[str] = []
+	while n > 0:
+		n, rem = divmod(n - 1, 26)
+		chars.append(chr(ord("A") + rem))
+	return "".join(reversed(chars)) or "A"
+
+
+def _excel_letter_to_col_idx(token: str) -> int | None:
+	s = str(token or "").strip().upper()
+	if not (1 <= len(s) <= 3 and s.isascii() and s.isalpha()):
+		return None
+	val = 0
+	for ch in s:
+		val = val * 26 + (ord(ch) - ord("A") + 1)
+	return val - 1
+
+
+def _is_id_header_label(norm_hdr: str) -> bool:
+	if not norm_hdr:
+		return False
+	tokens = set(norm_hdr.split())
+	if tokens & _ID_CONFUSION_EXACT_TOKENS:
+		return True
+	return any(phrase in norm_hdr for phrase in _ID_CONFUSION_PHRASES)
+
+
+def _cell_looks_like_id_value(raw_val: object) -> bool:
+	if raw_val is None or isinstance(raw_val, bool):
+		return False
+	s = unicodedata.normalize("NFKC", str(raw_val)).strip()
+	if not s:
+		return False
+	if re.fullmatch(r"[0-9]{9,12}\.0+", s):
+		s = s.split(".", 1)[0]
+	stripped = re.sub(r"[\s()._-]", "", s)
+	if not stripped.isdigit():
+		return False
+	# 12-digit Vietnamese CCCD (e.g. 001095012345, 079201009876)
+	if len(stripped) == 12 and not stripped.startswith("84"):
+		return True
+	# 9-digit old CMND starting with 01/02/1/2 (cannot be a 3/5/7/8/9 mobile subscriber)
+	if len(stripped) == 9 and stripped[0] in ("0", "1", "2"):
+		return True
+	return False
+
+
+def _score_header_row_cells(row_vals: list[object]) -> int:
+	norm_cells = [_norm_header(c) for c in row_vals]
+	score = 0
+	for cell_txt in norm_cells:
+		if not cell_txt:
+			continue
+		if any(k in cell_txt for k in _PHONE_HDR_KEYWORDS):
+			score += 5
+		if (
+			any(k in cell_txt for k in _FULLNAME_KEYWORDS)
+			or cell_txt in _LASTNAME_KEYWORDS
+			or cell_txt in _FIRSTNAME_KEYWORDS
+		):
+			score += 4
+		if _is_id_header_label(cell_txt):
+			score += 3
+		if any(k in cell_txt for k in _SOURCE_KEYWORDS + _FACTORY_KEYWORDS + _BIRTH_YEAR_KEYWORDS):
+			score += 2
+	return score
+
+
+def _row_has_data_signal(row_vals: list[object]) -> bool:
+	for c in row_vals:
+		if c is None or str(c).strip() == "":
+			continue
+		pr = parse_marketing_phone_cell(c, accept_missing_zero=True)
+		if pr.get("ok") or pr.get("missing_leading_zero") or pr.get("error_code") == "LOOKS_LIKE_ID_NUMBER":
+			return True
+		if _cell_looks_like_id_value(c):
+			return True
+		s = str(c).strip()
+		if re.fullmatch(r"19[5-9][0-9]|20[01][0-9]", s):
+			return True
+	return False
+
+
+def _build_id_confusion_warnings(
+	columns_meta: list[dict[str, object]],
+	id_confusion_cols: list[int],
+	*,
+	mapped_phone_indices: tuple[int | None, ...] = (),
+) -> tuple[list[dict[str, object]], str | None]:
+	warnings: list[dict[str, object]] = []
+	if not id_confusion_cols:
+		return warnings, None
+
+	col_by_idx = {int(c["col_index"]): c for c in columns_meta}
+	id_col_descriptors = []
+	labels_human: list[str] = []
+	for idx in id_confusion_cols:
+		cmeta = col_by_idx.get(idx) or {
+			"col_index": idx,
+			"position": idx + 1,
+			"column_letter": _col_idx_to_excel_letter(idx),
+			"header_label": f"Cột {idx + 1}",
+		}
+		id_col_descriptors.append(
+			{
+				"col_index": idx,
+				"position": int(cmeta.get("position") or (idx + 1)),
+				"column_letter": str(cmeta.get("column_letter") or _col_idx_to_excel_letter(idx)),
+				"header_label": str(cmeta.get("header_label") or f"Cột {idx + 1}"),
+			}
+		)
+		labels_human.append(
+			f"{cmeta.get('column_letter', _col_idx_to_excel_letter(idx))} ({cmeta.get('header_label', f'Cột {idx + 1}')})"
+		)
+
+	risk_msg = (
+		f"Cảnh báo: Phát hiện cột {', '.join(labels_human)} có tiêu đề hoặc định dạng giống CCCD/CMND/Mã định danh, "
+		"dễ bị chọn nhầm làm Số điện thoại. Vui lòng kiểm tra kỹ cột SĐT trước khi nhập."
+	)
+	warnings.append(
+		{
+			"code": "ID_COLUMN_CONFUSION_RISK",
+			"severity": "warning",
+			"columns": id_col_descriptors,
+			"message": risk_msg,
+		}
+	)
+
+	selected_bad = [idx for idx in mapped_phone_indices if idx is not None and idx in id_confusion_cols]
+	if selected_bad:
+		bad_labels = [
+			f"{_col_idx_to_excel_letter(idx)} ({(col_by_idx.get(idx) or {}).get('header_label', f'Cột {idx + 1}')})"
+			for idx in selected_bad
+		]
+		sel_msg = (
+			f"Cảnh báo nghiêm trọng: Cột đang ánh xạ làm Số điện thoại ({', '.join(bad_labels)}) "
+			"có dấu hiệu là cột CCCD/CMND/ID chứ không phải SĐT di động!"
+		)
+		warnings.append(
+			{
+				"code": "SELECTED_PHONE_COLUMN_IS_ID_SUSPECT",
+				"severity": "high",
+				"columns": [d for d in id_col_descriptors if d["col_index"] in selected_bad],
+				"message": sel_msg,
+			}
+		)
+		return warnings, sel_msg
+
+	return warnings, risk_msg
+
+
 def _suggest_header_row_and_mapping(
-	rows: list[list[object]], explicit_header_row: int | None = None
+	rows: list[list[object]],
+	explicit_header_row: int | None = None,
+	*,
+	has_header: bool | None = None,
 ) -> dict[str, object]:
 	if not rows:
 		return {
-			"suggested_header_row": 1,
+			"has_header": False,
+			"suggested_header_row": 0,
 			"columns": [],
 			"suggested_mapping": {},
 			"phone_candidate_columns": [],
 			"id_confusion_columns": [],
+			"warnings": [],
+			"id_confusion_warning": None,
+			"headerless_suspect": True,
 			"requires_user_mapping_confirmation": True,
 		}
 
-	if explicit_header_row is not None:
-		if explicit_header_row < 1 or explicit_header_row > max(1, min(50, len(rows))):
-			raise InvalidRequest("Dòng tiêu đề (header_row) nằm ngoài phạm vi hợp lệ.")
+	if has_header is False or explicit_header_row == 0:
+		hdr_idx = -1
+	elif explicit_header_row is not None:
+		if explicit_header_row < 0 or explicit_header_row > max(1, min(50, len(rows))):
+			raise InvalidRequest("Dòng tiêu đề (header_row) nằm ngoài phạm vi hợp lệ (0..50).")
 		hdr_idx = explicit_header_row - 1
 	else:
 		best_idx = 0
 		best_score = -1
 		for idx in range(min(15, len(rows))):
-			norm_cells = [_norm_header(c) for c in rows[idx]]
-			score = 0
-			for cell_txt in norm_cells:
-				if not cell_txt:
-					continue
-				if any(k in cell_txt for k in _PHONE_HDR_KEYWORDS):
-					score += 5
-				if (
-					any(k in cell_txt for k in _FULLNAME_KEYWORDS)
-					or cell_txt in _LASTNAME_KEYWORDS
-					or cell_txt in _FIRSTNAME_KEYWORDS
-				):
-					score += 4
-				if any(k in cell_txt for k in _SOURCE_KEYWORDS + _FACTORY_KEYWORDS + _BIRTH_YEAR_KEYWORDS):
-					score += 2
+			score = _score_header_row_cells(rows[idx])
 			if score > best_score:
 				best_score = score
 				best_idx = idx
-		hdr_idx = best_idx
+		# Auto-detect headerless CSV/sheet (`F-MKT-04`): if no row matched any header keyword AND row 0
+		# already holds real worker data (phone/ID/birth-year), do NOT consume row 0 as header!
+		if has_header is not True and best_score <= 0 and _row_has_data_signal(rows[0]):
+			hdr_idx = -1
+		elif (
+			has_header is not True
+			and best_idx < len(rows)
+			and any(
+				parse_marketing_phone_cell(c, accept_missing_zero=False).get("ok") for c in rows[best_idx]
+			)
+		):
+			hdr_idx = -1
+		else:
+			hdr_idx = best_idx
 
-	header_cells = rows[hdr_idx] if hdr_idx < len(rows) else []
-	sample_data_rows = [r for r in rows[hdr_idx + 1 : hdr_idx + 12] if any(str(c or "").strip() for c in r)]
-	max_cols = max([len(header_cells)] + [len(r) for r in sample_data_rows] + [0])
+	is_headerless_mode = hdr_idx < 0
+	if is_headerless_mode:
+		sample_data_rows = [r for r in rows[:12] if any(str(c or "").strip() for c in r)]
+		max_cols = max([len(r) for r in sample_data_rows] + [0])
+		header_cells: list[object] = [f"Cột {i + 1}" for i in range(max_cols)]
+	else:
+		header_cells = rows[hdr_idx] if hdr_idx < len(rows) else []
+		sample_data_rows = [
+			r for r in rows[hdr_idx + 1 : hdr_idx + 12] if any(str(c or "").strip() for c in r)
+		]
+		max_cols = max([len(header_cells)] + [len(r) for r in sample_data_rows] + [0])
 
 	columns_meta: list[dict[str, object]] = []
 	suggested: dict[str, int] = {}
 	phone_candidates: list[int] = []
+	strict_phone_candidates: list[int] = []
+	nine_digit_only_cols: list[int] = []
 	id_confusion_cols: list[int] = []
-	headerless_suspect = False
+	headerless_suspect = is_headerless_mode
 
 	for c_idx in range(max_cols):
-		raw_hdr = header_cells[c_idx] if c_idx < len(header_cells) else ""
+		raw_hdr = "" if is_headerless_mode else (header_cells[c_idx] if c_idx < len(header_cells) else "")
+		col_letter = _col_idx_to_excel_letter(c_idx)
 		hdr_label = str(raw_hdr or "").strip() or f"Cột {c_idx + 1}"
-		nh = _norm_header(raw_hdr)
+		nh = "" if is_headerless_mode else _norm_header(raw_hdr)
 		samples = [
 			str(r[c_idx]).strip()
 			for r in sample_data_rows
 			if c_idx < len(r) and r[c_idx] is not None and str(r[c_idx]).strip()
 		][:5]
 
-		# Check if header itself looks like a phone number (headerless sheet! Plan §6.2, NT01)
-		if parse_marketing_phone_cell(raw_hdr, accept_missing_zero=True).get("ok"):
+		if not is_headerless_mode and parse_marketing_phone_cell(raw_hdr, accept_missing_zero=True).get("ok"):
 			headerless_suspect = True
 
 		phone_hit_ratio = 0.0
+		strict_phone_ratio = 0.0
 		id_hit_ratio = 0.0
+		name_like_hits = 0
 		if samples:
 			p_hits = 0
+			strict_p_hits = 0
 			id_hits = 0
 			for sv in samples:
-				pr = parse_marketing_phone_cell(sv, accept_missing_zero=True)
-				if pr.get("ok"):
+				pr_strict = parse_marketing_phone_cell(sv, accept_missing_zero=False)
+				pr_loose = parse_marketing_phone_cell(sv, accept_missing_zero=True)
+				if pr_strict.get("ok"):
+					strict_p_hits += 1
 					p_hits += 1
-				elif pr.get("error_code") == "LOOKS_LIKE_ID_NUMBER":
+				elif pr_loose.get("ok"):
+					p_hits += 1
+				if pr_loose.get("error_code") == "LOOKS_LIKE_ID_NUMBER" or _cell_looks_like_id_value(sv):
 					id_hits += 1
+				if (
+					not pr_loose.get("ok")
+					and not _cell_looks_like_id_value(sv)
+					and any(ch.isalpha() for ch in sv)
+					and " " in sv.strip()
+				):
+					name_like_hits += 1
 			phone_hit_ratio = p_hits / len(samples)
+			strict_phone_ratio = strict_p_hits / len(samples)
 			id_hit_ratio = id_hits / len(samples)
 
-		is_id_hdr = any(k in nh for k in _ID_CONFUSION_KEYWORDS)
-		if is_id_hdr or id_hit_ratio >= 0.4:
+		is_id_hdr = _is_id_header_label(nh)
+		if is_id_hdr or id_hit_ratio >= 0.3:
 			id_confusion_cols.append(c_idx)
+		elif strict_phone_ratio == 0.0 and phone_hit_ratio >= 0.6:
+			nine_digit_only_cols.append(c_idx)
 
 		if any(k in nh for k in _SEC_PHONE_KEYWORDS):
 			suggested.setdefault("secondary_phone", c_idx)
 		elif (any(k in nh for k in _PHONE_HDR_KEYWORDS) and not is_id_hdr) or (
-			phone_hit_ratio >= 0.6 and not is_id_hdr
+			phone_hit_ratio >= 0.6 and c_idx not in id_confusion_cols
 		):
 			phone_candidates.append(c_idx)
+			if strict_phone_ratio >= 0.6 or any(k in nh for k in _PHONE_HDR_KEYWORDS):
+				strict_phone_candidates.append(c_idx)
 			suggested.setdefault("phone", c_idx)
 		elif any(k in nh for k in _FULLNAME_KEYWORDS):
 			suggested.setdefault("full_name", c_idx)
@@ -581,13 +798,44 @@ def _suggest_header_row_and_mapping(
 			suggested.setdefault("target_industrial_zone", c_idx)
 		elif any(k in nh for k in _NOTE_KEYWORDS):
 			suggested.setdefault("note", c_idx)
+		elif is_headerless_mode and samples and (name_like_hits / len(samples)) >= 0.6:
+			suggested.setdefault("full_name", c_idx)
 
 		columns_meta.append(
 			{
 				"col_index": c_idx,
+				"position": c_idx + 1,
+				"column_letter": col_letter,
 				"header_label": hdr_label,
 				"sample_values": samples,
 				"looks_like_id_column": c_idx in id_confusion_cols,
+			}
+		)
+
+	# If a sheet has BOTH a strict 10-digit `0...` phone column AND a 9-digit-only numeric column (e.g. old 9-digit CMND),
+	# prefer the strict 10-digit phone column and mark the 9-digit-only column as an ID confusion suspect!
+	if strict_phone_candidates and nine_digit_only_cols:
+		suggested["phone"] = strict_phone_candidates[0]
+		for nd_idx in nine_digit_only_cols:
+			if nd_idx not in id_confusion_cols:
+				id_confusion_cols.append(nd_idx)
+			if nd_idx in phone_candidates:
+				phone_candidates.remove(nd_idx)
+			for cm in columns_meta:
+				if cm["col_index"] == nd_idx:
+					cm["looks_like_id_column"] = True
+
+	warnings_list, id_warn_msg = _build_id_confusion_warnings(columns_meta, id_confusion_cols)
+	if is_headerless_mode:
+		warnings_list.append(
+			{
+				"code": "HEADERLESS_FILE_DETECTED",
+				"severity": "info",
+				"columns": [],
+				"message": (
+					"Tệp không có dòng tiêu đề (dòng 1 là dữ liệu thực tế); "
+					"hệ thống bảo toàn dòng 1 và ánh xạ theo vị trí Cột 1..N."
+				),
 			}
 		)
 
@@ -601,14 +849,17 @@ def _suggest_header_row_and_mapping(
 		or not has_name
 		or len(phone_candidates) > 1
 		or headerless_suspect
-		or bool(id_confusion_cols and "phone" not in suggested)
+		or bool(id_confusion_cols)
 	)
 	return {
-		"suggested_header_row": hdr_idx + 1,
+		"has_header": not is_headerless_mode,
+		"suggested_header_row": 0 if is_headerless_mode else (hdr_idx + 1),
 		"columns": columns_meta,
 		"suggested_mapping": suggested,
 		"phone_candidate_columns": phone_candidates,
 		"id_confusion_columns": id_confusion_cols,
+		"warnings": warnings_list,
+		"id_confusion_warning": id_warn_msg,
 		"headerless_suspect": headerless_suspect,
 		"requires_user_mapping_confirmation": uncertain,
 	}
@@ -619,6 +870,7 @@ def inspect_import_file(
 	*,
 	sheet_name: str | None = None,
 	header_row: int | None = None,
+	has_header: bool | None = None,
 	csv_delimiter: str | None = None,
 	csv_encoding: str | None = None,
 	actor: str | None = None,
@@ -632,7 +884,9 @@ def inspect_import_file(
 		csv_delimiter=csv_delimiter,
 		csv_encoding=csv_encoding,
 	)
-	suggestion = _suggest_header_row_and_mapping(matrix["rows"], explicit_header_row=header_row)
+	suggestion = _suggest_header_row_and_mapping(
+		matrix["rows"], explicit_header_row=header_row, has_header=has_header
+	)
 	requires_confirm = bool(
 		suggestion["requires_user_mapping_confirmation"]
 		or not matrix["encoding_confident"]
@@ -653,20 +907,94 @@ def inspect_import_file(
 	}
 
 
-def _resolve_col_idx(mapping: dict[str, object], key: str, header_cells: list[object]) -> int | None:
+def _is_positional_col_spec(val: object) -> bool:
+	if isinstance(val, int) and not isinstance(val, bool):
+		return True
+	if isinstance(val, dict):
+		return any(k in val for k in ("col_index", "position", "column_letter"))
+	s = str(val or "").strip()
+	if not s:
+		return False
+	if s.isdigit():
+		return True
+	if re.fullmatch(r"(?i)(?:col|idx|index)[_:\s-]*[0-9]+", s):
+		return True
+	if re.fullmatch(r"(?i)(?:cột|cot|column|pos|#)[_:\s-]*[0-9]+", s):
+		return True
+	return _excel_letter_to_col_idx(s) is not None
+
+
+def _resolve_col_idx(
+	mapping: dict[str, object],
+	key: str,
+	header_cells: list[object],
+	*,
+	max_cols: int | None = None,
+	has_header: bool = True,
+) -> int | None:
 	if key not in mapping or mapping[key] is None or mapping[key] == "":
 		return None
 	val = mapping[key]
+	upper_bound = max_cols if (max_cols is not None and max_cols > 0) else max(len(header_cells), 256)
+
+	def _checked(idx_val: int) -> int:
+		if idx_val < 0 or idx_val >= upper_bound:
+			raise InvalidRequest(
+				f"Vị trí cột ánh xạ '{key}' ({val!r} -> index {idx_val}) nằm ngoài số cột của tệp (0..{upper_bound - 1})."
+			)
+		return idx_val
+
+	if isinstance(val, dict):
+		if val.get("col_index") is not None and str(val.get("col_index")).strip() != "":
+			return _checked(int(val["col_index"]))
+		if val.get("position") is not None and str(val.get("position")).strip() != "":
+			return _checked(int(val["position"]) - 1)
+		if val.get("column_letter"):
+			l_idx = _excel_letter_to_col_idx(str(val["column_letter"]))
+			if l_idx is not None:
+				return _checked(l_idx)
+		raise InvalidRequest(f"Đối tượng ánh xạ cột '{key}' không hợp lệ.")
+
 	if isinstance(val, int) and not isinstance(val, bool):
-		return val if 0 <= val < max(len(header_cells), 256) else None
+		return _checked(val)
+
 	s = str(val).strip()
-	if s.isdigit():
-		return int(s)
+	if re.fullmatch(r"-?[0-9]+", s):
+		return _checked(int(s))
+
+	# Explicit 0-based prefixes: col_0, idx:0, index_0
+	m0 = re.fullmatch(r"(?i)(?:(?:col|idx|index)[_:\s]+([0-9]+)|col([0-9]+))", s)
+	if m0:
+		num_s = m0.group(1) or m0.group(2)
+		return _checked(int(num_s))
+
+	# Explicit 1-based human column labels: "Cột 1", "Cot 1", "Column 1", "Pos 1", "#1"
+	m1 = re.fullmatch(r"(?i)(?:cột|cot|column|pos)[_:\s]*([0-9]+)|#([0-9]+)", s)
+	if m1:
+		pos_num = int(m1.group(1) or m1.group(2))
+		if pos_num < 1:
+			raise InvalidRequest(f"Số thứ tự cột '{s}' phải bắt đầu từ 1.")
+		return _checked(pos_num - 1)
+
+	# Header text match when `has_header=True`
+	if has_header:
+		target_nh = _norm_header(s)
+		for idx, h in enumerate(header_cells):
+			if _norm_header(h) == target_nh or str(h or "").strip() == s:
+				return _checked(idx)
+
+	# Excel column letters ("A" -> 0, "B" -> 1, ..., "AA" -> 26)
+	letter_idx = _excel_letter_to_col_idx(s)
+	if letter_idx is not None:
+		return _checked(letter_idx)
+
+	# Synthetic fallback match ("Cột 1", "Cột 2") even when has_header=False
 	target_nh = _norm_header(s)
 	for idx, h in enumerate(header_cells):
 		if _norm_header(h) == target_nh or str(h or "").strip() == s:
-			return idx
-	raise InvalidRequest(f"Cột ánh xạ '{key}' ({val!r}) không khớp với dòng tiêu đề đã chọn.")
+			return _checked(idx)
+
+	raise InvalidRequest(f"Cột ánh xạ '{key}' ({val!r}) không khớp với dòng tiêu đề hoặc vị trí cột hợp lệ.")
 
 
 def _cell_at(row: list[object], idx: int | None) -> object:
@@ -778,22 +1106,29 @@ def _parse_and_classify_rows(
 	mapping: dict[str, object],
 	accept_missing_zero: bool,
 	open_recare_for_resigned: bool,
+	has_header: bool | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, int]]:
-	phone_idx = _resolve_col_idx(mapping, "phone", header_cells)
-	sec_phone_idx = _resolve_col_idx(mapping, "secondary_phone", header_cells)
-	full_name_idx = _resolve_col_idx(mapping, "full_name", header_cells)
+	eff_has_hdr = (header_row > 0) if has_header is None else bool(has_header)
+	max_c = max([len(header_cells)] + [len(r) for r in data_rows[:50]] + [0])
+
+	def _rc(k: str) -> int | None:
+		return _resolve_col_idx(mapping, k, header_cells, max_cols=max_c, has_header=eff_has_hdr)
+
+	phone_idx = _rc("phone")
+	sec_phone_idx = _rc("secondary_phone")
+	full_name_idx = _rc("full_name")
 	if full_name_idx is None:
-		full_name_idx = _resolve_col_idx(mapping, "name", header_cells)
-	last_name_idx = _resolve_col_idx(mapping, "last_name", header_cells)
-	first_name_idx = _resolve_col_idx(mapping, "first_name", header_cells)
-	source_idx = _resolve_col_idx(mapping, "source", header_cells)
-	referrer_idx = _resolve_col_idx(mapping, "referrer_code", header_cells)
-	birth_year_idx = _resolve_col_idx(mapping, "birth_year", header_cells)
-	gender_idx = _resolve_col_idx(mapping, "gender", header_cells)
-	area_idx = _resolve_col_idx(mapping, "current_area", header_cells)
-	factory_idx = _resolve_col_idx(mapping, "target_factory", header_cells)
-	iz_idx = _resolve_col_idx(mapping, "target_industrial_zone", header_cells)
-	note_idx = _resolve_col_idx(mapping, "note", header_cells)
+		full_name_idx = _rc("name")
+	last_name_idx = _rc("last_name")
+	first_name_idx = _rc("first_name")
+	source_idx = _rc("source")
+	referrer_idx = _rc("referrer_code")
+	birth_year_idx = _rc("birth_year")
+	gender_idx = _rc("gender")
+	area_idx = _rc("current_area")
+	factory_idx = _rc("target_factory")
+	iz_idx = _rc("target_industrial_zone")
+	note_idx = _rc("note")
 	primary_phone_choice = cint(mapping.get("primary_phone_index") or 0)
 
 	if phone_idx is None:
@@ -1082,7 +1417,8 @@ def preview_marketing_import(
 	file_name: str,
 	mapping: dict[str, object],
 	sheet_name: str | None = None,
-	header_row: int = 1,
+	header_row: int | None = None,
+	has_header: bool | None = None,
 	csv_delimiter: str | None = None,
 	csv_encoding: str | None = None,
 	accept_missing_zero_suggestion: bool = False,
@@ -1098,8 +1434,8 @@ def preview_marketing_import(
 	user, role_profile = require_marketing_import_actor(actor)
 	if not isinstance(mapping, dict) or not mapping:
 		raise InvalidRequest("Cấu hình cột ánh xạ (mapping) phải là một đối tượng JSON không rỗng.")
-	if header_row < 1 or header_row > 50:
-		raise InvalidRequest("Dòng tiêu đề (header_row) phải nằm trong khoảng 1..50.")
+	if header_row is not None and (header_row < 0 or header_row > 50):
+		raise InvalidRequest("Dòng tiêu đề (header_row) phải nằm trong khoảng 0..50 (0 = tệp không tiêu đề).")
 
 	eff_mode, eff_targets = _validate_assignment_plan(
 		actor=user,
@@ -1125,18 +1461,75 @@ def preview_marketing_import(
 		csv_encoding=csv_encoding,
 	)
 	rows = matrix["rows"]
-	if len(rows) < header_row:
-		raise InvalidRequest("Tệp không đủ dòng để đọc dòng tiêu đề đã chọn.")
+	if not rows:
+		raise InvalidRequest("Tệp không có dòng dữ liệu nào.")
 
-	header_cells = rows[header_row - 1]
-	data_rows = rows[header_row:]
+	mapping_col_specs = [
+		v for k, v in mapping.items() if k != "primary_phone_index" and v is not None and str(v).strip() != ""
+	]
+	all_positional_mapping = bool(mapping_col_specs) and all(
+		_is_positional_col_spec(v) for v in mapping_col_specs
+	)
+
+	if has_header is False or header_row == 0:
+		eff_header_row = 0
+	elif header_row is None:
+		auto_sug = _suggest_header_row_and_mapping(rows, explicit_header_row=None, has_header=has_header)
+		eff_header_row = int(auto_sug["suggested_header_row"])
+	elif (
+		header_row == 1
+		and has_header is None
+		and all_positional_mapping
+		and _score_header_row_cells(rows[0]) <= 0
+		and _row_has_data_signal(rows[0])
+	):
+		# Guard against default `header_row=1` eating row 1 on a headerless CSV mapped positionally (`F-MKT-04`)
+		eff_header_row = 0
+	else:
+		eff_header_row = int(header_row)
+
+	eff_has_header = eff_header_row > 0
+	if eff_header_row == 0:
+		max_c = max((len(r) for r in rows[:50]), default=0)
+		header_cells: list[object] = [f"Cột {i + 1}" for i in range(max_c)]
+		data_rows = rows
+	else:
+		if len(rows) < eff_header_row:
+			raise InvalidRequest("Tệp không đủ dòng để đọc dòng tiêu đề đã chọn.")
+		header_cells = rows[eff_header_row - 1]
+		data_rows = rows[eff_header_row:]
+
+	sheet_diag = _suggest_header_row_and_mapping(
+		rows, explicit_header_row=eff_header_row, has_header=eff_has_header
+	)
+	max_cols_for_map = max([len(header_cells)] + [len(r) for r in data_rows[:50]] + [0])
+	resolved_phone_idx = _resolve_col_idx(
+		mapping, "phone", header_cells, max_cols=max_cols_for_map, has_header=eff_has_header
+	)
+	resolved_sec_phone_idx = _resolve_col_idx(
+		mapping, "secondary_phone", header_cells, max_cols=max_cols_for_map, has_header=eff_has_header
+	)
+
 	classified, counts = _parse_and_classify_rows(
 		data_rows=data_rows,
 		header_cells=header_cells,
-		header_row=header_row,
+		header_row=eff_header_row,
 		mapping=mapping,
 		accept_missing_zero=bool(accept_missing_zero_suggestion),
 		open_recare_for_resigned=bool(open_recare_for_resigned),
+		has_header=eff_has_header,
+	)
+
+	id_conf_cols = list(sheet_diag.get("id_confusion_columns") or [])
+	if resolved_phone_idx is not None and classified:
+		id_err_cnt = sum(1 for item in classified if item.get("error_code") == "LOOKS_LIKE_ID_NUMBER")
+		if id_err_cnt > 0 and (id_err_cnt / max(1, len(classified))) >= 0.25:
+			if resolved_phone_idx not in id_conf_cols:
+				id_conf_cols.append(resolved_phone_idx)
+	batch_warnings, id_warn_msg = _build_id_confusion_warnings(
+		list(sheet_diag.get("columns") or []),
+		id_conf_cols,
+		mapped_phone_indices=(resolved_phone_idx, resolved_sec_phone_idx),
 	)
 
 	cfg_fingerprint = hashlib.sha256(
@@ -1144,7 +1537,7 @@ def preview_marketing_import(
 			{
 				"checksum": checksum,
 				"sheet": matrix["selected_sheet"],
-				"header_row": header_row,
+				"header_row": eff_header_row,
 				"delim": matrix["detected_delimiter"],
 				"enc": matrix["detected_encoding"],
 				"mapping": mapping,
@@ -1195,13 +1588,17 @@ def preview_marketing_import(
 	preview_summary = {
 		"file_display_name": file_row["file_name"],
 		"selected_sheet": matrix["selected_sheet"],
-		"header_row": header_row,
+		"has_header": eff_has_header,
+		"header_row": eff_header_row,
 		"source_group": eff_source_group,
 		"campaign": campaign,
 		"referrer": referrer,
 		"assignment_mode": eff_mode,
 		"assignment_targets": eff_targets,
 		"open_recare_for_resigned": bool(open_recare_for_resigned),
+		"id_confusion_columns": id_conf_cols,
+		"id_confusion_warning": id_warn_msg,
+		"warnings": batch_warnings,
 		"reconciliation": {**counts, "reconciled": True},
 		"preview_rows": preview_rows_redacted,
 	}
@@ -1215,7 +1612,7 @@ def preview_marketing_import(
 			"idempotency_key": idem,
 			"status": "DRY_RUN",
 			"sheet_name": matrix["selected_sheet"],
-			"header_row": header_row,
+			"header_row": eff_header_row,
 			"csv_delimiter": matrix["detected_delimiter"] or "",
 			"csv_encoding": matrix["detected_encoding"] or "",
 			"source_group": eff_source_group,
@@ -1474,9 +1871,19 @@ def confirm_marketing_import(
 		csv_delimiter=batch_doc.csv_delimiter or None,
 		csv_encoding=batch_doc.csv_encoding or None,
 	)
-	header_row = cint(batch_doc.header_row or 1)
-	header_cells = matrix["rows"][header_row - 1]
-	data_rows = matrix["rows"][header_row:]
+	prev_meta = json.loads(batch_doc.preview_json or "{}") if getattr(batch_doc, "preview_json", None) else {}
+	raw_hdr_row = getattr(batch_doc, "header_row", None)
+	if prev_meta.get("has_header") is False or raw_hdr_row == 0 or str(raw_hdr_row) == "0":
+		header_row = 0
+	else:
+		header_row = 1 if raw_hdr_row is None else cint(raw_hdr_row)
+	if header_row == 0:
+		max_c = max((len(r) for r in matrix["rows"][:50]), default=0)
+		header_cells = [f"Cột {i + 1}" for i in range(max_c)]
+		data_rows = matrix["rows"]
+	else:
+		header_cells = matrix["rows"][header_row - 1]
+		data_rows = matrix["rows"][header_row:]
 	mapping = json.loads(batch_doc.mapping_json or "{}")
 	open_recare = bool(cint(batch_doc.open_recare_for_resigned))
 	accept_z = bool(cint(batch_doc.accept_missing_zero_suggestion))
@@ -1497,6 +1904,7 @@ def confirm_marketing_import(
 		mapping=mapping,
 		accept_missing_zero=accept_z,
 		open_recare_for_resigned=open_recare,
+		has_header=(header_row > 0),
 	)
 
 	# Already-persisted row numbers (enables safe resume after partial failure — §6.5)
@@ -1907,55 +2315,130 @@ def get_import_batch_detail(
 	}
 
 
+def list_marketing_import_batches(
+	*,
+	status: str | None = None,
+	page: int = 1,
+	page_size: int = 20,
+	actor: str | None = None,
+) -> dict[str, object]:
+	user, role_profile = require_marketing_import_actor(actor)
+	if not frappe.db.table_exists("CSKH Import Batch"):
+		return {"items": [], "total": 0, "page": page, "page_size": page_size}
+	where = ["1=1"]
+	params: list[object] = []
+	if status:
+		where.append("`status` = %s")
+		params.append(status)
+	if role_profile == "self":
+		where.append("`owner` = %s")
+		params.append(user)
+	elif role_profile == "team":
+		allowed = sorted(_get_authorized_team_users(user, role_profile) | {user})
+		placeholders = ", ".join(["%s"] * len(allowed))
+		where.append(f"`owner` in ({placeholders})")
+		params.extend(allowed)
+	where_sql = " and ".join(where)
+	total = cint(
+		frappe.db.sql(
+			f"select count(*) as c from `tabCSKH Import Batch` where {where_sql}",
+			tuple(params),
+			as_dict=True,
+		)[0]["c"]
+	)
+	offset = max(0, (max(1, page) - 1) * page_size)
+	rows = frappe.db.sql(
+		f"""
+		select `name`, `file_display_name`, `source_file`, `status`, `sheet_name`, `header_row`,
+		       `source_group`, `campaign`, `referrer`, `assignment_mode`, `total_rows`, `valid_rows`,
+		       `new_rows`, `created_rows`, `duplicate_rows`, `reused_rows`, `matched_existing_rows`,
+		       `pending_conflict_rows`, `in_file_duplicate_rows`, `error_rows`, `owner`, `creation`, `committed_at`
+		from `tabCSKH Import Batch`
+		where {where_sql}
+		order by `creation` desc
+		limit %s offset %s
+		""",
+		(*params, page_size, offset),
+		as_dict=True,
+	)
+	return {"items": rows, "total": total, "page": page, "page_size": page_size}
+
+
+def _iter_import_error_row_batches(batch_id: str, chunk_size: int = 500):
+	"""Stream `CSKH Import Row` error rows via keyset cursor (`row_number > %s`) without full-table memory load."""
+	last_row_num = -1
+	while True:
+		chunk = frappe.db.sql(
+			"""
+			select `row_number`, `error_code`, `error_message`, `raw_row_json`
+			from `tabCSKH Import Row`
+			where `import_batch` = %s
+			  and `row_outcome` = 'error'
+			  and `row_number` > %s
+			order by `row_number` asc
+			limit %s
+			""",
+			(batch_id, last_row_num, chunk_size),
+			as_dict=True,
+		)
+		if not chunk:
+			break
+		yield chunk
+		last_row_num = cint(chunk[-1]["row_number"])
+		if len(chunk) < chunk_size:
+			break
+
+
 def build_import_error_export(
 	batch_id: str,
 	*,
 	export_format: str = "xlsx",
 	actor: str | None = None,
 ) -> dict[str, object]:
-	"""Generate `.xlsx` or UTF-8-BOM `.csv` containing original columns + error details for repair & re-import (`§6.5`, `NT04`)."""
+	"""Generate `.xlsx` or UTF-8-BOM `.csv` in DB batches containing original columns + error details (`§6.5`, `NT04`)."""
 	user, role_profile = require_marketing_import_actor(actor)
-	detail = get_import_batch_detail(
-		batch_id, row_outcome="error", page=1, page_size=MARKETING_DEFAULT_MAX_ROWS, actor=user
-	)
-	err_rows = frappe.db.sql(
+	detail = get_import_batch_detail(batch_id, row_outcome="error", page=1, page_size=1, actor=user)
+	fmt = str(export_format or "xlsx").lower()
+	if fmt not in ("xlsx", "csv"):
+		raise InvalidRequest("Định dạng tải dòng lỗi chỉ hỗ trợ 'xlsx' hoặc 'csv'.")
+
+	first_chunk_rows = frappe.db.sql(
 		"""
-		select `row_number`, `error_code`, `error_message`, `raw_row_json`
+		select `raw_row_json`
 		from `tabCSKH Import Row`
 		where `import_batch` = %s and `row_outcome` = 'error'
 		order by `row_number` asc
+		limit 50
 		""",
 		(batch_id,),
 		as_dict=True,
 	)
-
 	orig_headers: list[str] = []
-	parsed_raw_dicts: list[dict[str, str]] = []
-	for er in err_rows:
-		d = json.loads(er.get("raw_row_json") or "{}")
-		for k in d.keys():
+	for er0 in first_chunk_rows or []:
+		d0 = json.loads(er0.get("raw_row_json") or "{}")
+		for k in d0.keys():
 			if k not in orig_headers:
 				orig_headers.append(k)
-		parsed_raw_dicts.append(d)
 
 	headers = ["Dòng Excel", *orig_headers, "Mã lỗi", "Hướng dẫn sửa"]
-	fmt = str(export_format or "xlsx").lower()
-	if fmt not in ("xlsx", "csv"):
-		raise InvalidRequest("Định dạng tải dòng lỗi chỉ hỗ trợ 'xlsx' hoặc 'csv'.")
+	exported_count = 0
 
 	if fmt == "csv":
 		buf = io.StringIO()
 		writer = csv.writer(buf)
 		writer.writerow([neutralize_spreadsheet_text(h) for h in headers])
-		for er, raw_d in zip(err_rows, parsed_raw_dicts, strict=False):
-			writer.writerow(
-				[
-					int(er["row_number"]),
-					*[neutralize_spreadsheet_text(raw_d.get(h, "")) for h in orig_headers],
-					neutralize_spreadsheet_text(er.get("error_code") or ""),
-					neutralize_spreadsheet_text(er.get("error_message") or ""),
-				]
-			)
+		for chunk in _iter_import_error_row_batches(batch_id, chunk_size=500):
+			for er in chunk:
+				raw_d = json.loads(er.get("raw_row_json") or "{}")
+				writer.writerow(
+					[
+						int(er["row_number"]),
+						*[neutralize_spreadsheet_text(raw_d.get(h, "")) for h in orig_headers],
+						neutralize_spreadsheet_text(er.get("error_code") or ""),
+						neutralize_spreadsheet_text(er.get("error_message") or ""),
+					]
+				)
+				exported_count += 1
 		payload_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
 		ext = "csv"
 		mime = "text/csv; charset=utf-8"
@@ -1971,17 +2454,20 @@ def build_import_error_export(
 			c.data_type = "s"
 			hdr_cells.append(c)
 		ws.append(hdr_cells)
-		for er, raw_d in zip(err_rows, parsed_raw_dicts, strict=False):
-			row_cells = [WriteOnlyCell(ws, value=int(er["row_number"]))]
-			for h in orig_headers:
-				c = WriteOnlyCell(ws, value=neutralize_spreadsheet_text(raw_d.get(h, "")))
-				c.data_type = "s"
-				row_cells.append(c)
-			for tail_val in (er.get("error_code") or "", er.get("error_message") or ""):
-				c = WriteOnlyCell(ws, value=neutralize_spreadsheet_text(tail_val))
-				c.data_type = "s"
-				row_cells.append(c)
-			ws.append(row_cells)
+		for chunk in _iter_import_error_row_batches(batch_id, chunk_size=500):
+			for er in chunk:
+				raw_d = json.loads(er.get("raw_row_json") or "{}")
+				row_cells = [WriteOnlyCell(ws, value=int(er["row_number"]))]
+				for h in orig_headers:
+					c = WriteOnlyCell(ws, value=neutralize_spreadsheet_text(raw_d.get(h, "")))
+					c.data_type = "s"
+					row_cells.append(c)
+				for tail_val in (er.get("error_code") or "", er.get("error_message") or ""):
+					c = WriteOnlyCell(ws, value=neutralize_spreadsheet_text(tail_val))
+					c.data_type = "s"
+					row_cells.append(c)
+				ws.append(row_cells)
+				exported_count += 1
 		bio = io.BytesIO()
 		wb.save(bio)
 		payload_bytes = bio.getvalue()
@@ -2021,7 +2507,7 @@ def build_import_error_export(
 				"includes_pii": 1,
 				"requested_by": user,
 				"status": "completed",
-				"row_count": len(err_rows),
+				"row_count": exported_count,
 				"requested_at": now_dt,
 				"completed_at": now_dt,
 				"expires_at": frappe.utils.add_to_date(now_dt, hours=1),
@@ -2036,7 +2522,7 @@ def build_import_error_export(
 		"batch_id": batch_id,
 		"export_format": ext,
 		"mime_type": mime,
-		"row_count": len(err_rows),
+		"row_count": exported_count,
 		"file_name": f"import-errors-{batch_id}.{ext}",
 		"content": payload_bytes,
 		"content_bytes": payload_bytes,

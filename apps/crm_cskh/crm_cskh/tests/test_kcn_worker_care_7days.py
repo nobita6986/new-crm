@@ -26,6 +26,13 @@ def _ensure_frappe_stub_if_missing() -> None:
 	try:
 		import frappe
 
+		if not getattr(getattr(frappe, "local", None), "site", None):
+			try:
+				import frappe.utils.data
+
+				frappe.utils.data.get_system_timezone = lambda: "Asia/Ho_Chi_Minh"
+			except Exception:
+				pass
 		return
 	except ImportError:
 		pass

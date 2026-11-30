@@ -62,6 +62,10 @@ class _SqliteFrappeHarness:
 		`name` TEXT PRIMARY KEY, `full_name` TEXT, `enabled` INTEGER DEFAULT 1,
 		`creation` TEXT, `modified` TEXT
 	);
+	CREATE TABLE `tabHas Role` (
+		`name` TEXT PRIMARY KEY, `parent` TEXT, `parenttype` TEXT DEFAULT 'User', `role` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
 	CREATE TABLE `tabCRM Sales Hierarchy` (
 		`name` TEXT PRIMARY KEY, `user` TEXT, `full_name` TEXT, `reports_to` TEXT, `parent_crm_sales_hierarchy` TEXT,
 		`is_group` INTEGER DEFAULT 0, `lft` INTEGER, `rgt` INTEGER, `enabled` INTEGER DEFAULT 1,
@@ -405,8 +409,12 @@ class _SqliteFrappeHarness:
 				self._cols_cache[dt] = existing_cols
 
 	def _seed_base_records(self) -> None:
-		for u in self.roles_by_user:
+		for u, rset in self.roles_by_user.items():
 			self.make_doc({"doctype": "User", "name": u, "full_name": f"User {u}", "enabled": 1}).insert()
+			for rname in sorted(rset):
+				self.make_doc(
+					{"doctype": "Has Role", "parent": u, "parenttype": "User", "role": rname}
+				).insert()
 
 		# Hierarchy: root (1..10) -> Team North `mgr.north@crm.vn` (2..7: `staff.a`, `staff.b`) | Team South (8..9: `staff.other`)
 		for h in (
@@ -717,6 +725,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			has_column=self.h.has_column,
 			exists=self.h.exists,
 			get_value=self.h.get_value,
+			get_single_value=lambda dt, field: (
+				1 if (dt, field) == ("FCRM Settings", "enable_sales_hierarchy") else None
+			),
 			get_all=self.h.get_all,
 			set_value=self.h.set_value,
 			delete=self.h.delete,
@@ -1852,6 +1863,901 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.assertEqual(int(wi_after["has_gt7d_milestone"]), 0)
 		self.assertEqual(wi_after["cycle_source_group"], "facebook_ads")
 		self.assertEqual(int(self.h.get_value("CSKH Outcome Code", "completed_7_days", "enabled")), 0)
+
+	def _seed_dev_demo_accounts(self) -> None:
+		"""Seed exact DEV accounts & hierarchy from `deploy/dev/seed/seed_demo.py` plus an unscoped Sales Manager."""
+		dev_users = {
+			"bod.viewer@dev.local": ("BOD Viewer", {"CSKH BOD Viewer"}),
+			"crm.admin@dev.local": ("CRM Admin", {"CSKH CRM Admin"}),
+			"team1.leader@dev.local": ("Team1 Leader", {"Sales Manager", "Sales User"}),
+			"staff.a@dev.local": ("Staff A", {"Sales User"}),
+			"staff.b@dev.local": ("Staff B", {"Sales User"}),
+			"team2.leader@dev.local": ("Team2 Leader", {"Sales Manager", "Sales User"}),
+			"staff.c@dev.local": ("Staff C", {"Sales User"}),
+			"unscoped.mgr@dev.local": ("Unscoped Manager", {"Sales Manager", "Sales User"}),
+		}
+		for email, (fname, role_set) in dev_users.items():
+			self.h.roles_by_user[email] = set(role_set)
+			if not self.h.exists("User", email):
+				self.h.make_doc({"doctype": "User", "name": email, "full_name": fname, "enabled": 1}).insert()
+			for rname in sorted(role_set):
+				if not self.h.exists("Has Role", {"parent": email, "role": rname}):
+					self.h.make_doc(
+						{"doctype": "Has Role", "parent": email, "parenttype": "User", "role": rname}
+					).insert()
+
+		# Disjoint nested-set intervals for Team 1 (20..25) and Team 2 (26..29)
+		for h_node in (
+			{
+				"name": "Team1 Leader",
+				"full_name": "Team1 Leader",
+				"user": "team1.leader@dev.local",
+				"is_group": 1,
+				"lft": 20,
+				"rgt": 25,
+				"enabled": 1,
+			},
+			{
+				"name": "Staff A",
+				"full_name": "Staff A",
+				"user": "staff.a@dev.local",
+				"parent_crm_sales_hierarchy": "Team1 Leader",
+				"reports_to": "Team1 Leader",
+				"is_group": 0,
+				"lft": 21,
+				"rgt": 22,
+				"enabled": 1,
+			},
+			{
+				"name": "Staff B",
+				"full_name": "Staff B",
+				"user": "staff.b@dev.local",
+				"parent_crm_sales_hierarchy": "Team1 Leader",
+				"reports_to": "Team1 Leader",
+				"is_group": 0,
+				"lft": 23,
+				"rgt": 24,
+				"enabled": 1,
+			},
+			{
+				"name": "Team2 Leader",
+				"full_name": "Team2 Leader",
+				"user": "team2.leader@dev.local",
+				"is_group": 1,
+				"lft": 26,
+				"rgt": 29,
+				"enabled": 1,
+			},
+			{
+				"name": "Staff C",
+				"full_name": "Staff C",
+				"user": "staff.c@dev.local",
+				"parent_crm_sales_hierarchy": "Team2 Leader",
+				"reports_to": "Team2 Leader",
+				"is_group": 0,
+				"lft": 27,
+				"rgt": 28,
+				"enabled": 1,
+			},
+		):
+			if not self.h.exists("CRM Sales Hierarchy", h_node["name"]):
+				self.h.make_doc({"doctype": "CRM Sales Hierarchy", **h_node}).insert()
+
+	def test_f_mkt_01_shared_v6_source_zero_cycle_meta_writes_and_idempotent_migration(self) -> None:
+		"""F-MKT-01: Zero DDL/writes to `CSKH Marketing Cycle Meta`, idempotent migration, and historical 7d preservation."""
+		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import reconcile_and_migrate_legacy_cycle_meta
+		from crm_cskh.v6_models import ensure_v6_indexes
+
+		self._seed_dev_demo_accounts()
+		self.assertFalse(self.h.table_exists("CSKH Marketing Cycle Meta"))
+		ensure_v6_indexes()
+		self.assertFalse(self.h.table_exists("CSKH Marketing Cycle Meta"))
+
+		# UI/RPC lifecycle actions must NEVER create `tabCSKH Marketing Cycle Meta`
+		frappe.session.user = "staff.a@dev.local"
+		intake = worker_intake.add_self_sourced_worker(
+			phone="0917000111",
+			full_name="Nguyễn Văn Chuẩn V6",
+			acquisition_channel="Facebook Ads",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			request_id="req-fmkt01-live",
+			actor="staff.a@dev.local",
+		)
+		mkt_rpc.lifecycle_action(
+			work_item=intake["work_item"],
+			action_type="schedule_interview",
+			interview_date="2026-11-20",
+			interview_time="08:30",
+			target_factory="Canon Quế Võ",
+		)
+		self.assertFalse(self.h.table_exists("CSKH Marketing Cycle Meta"))
+
+		# Now simulate a pre-existing legacy `tabCSKH Marketing Cycle Meta` table with:
+		# (a) LEAD:* origin record, (b) >=8d cycle, and (c) historical 7-day rule cycle (`confirmed_workdays=7`).
+		self.h.conn.execute(
+			"""
+			CREATE TABLE `tabCSKH Marketing Cycle Meta` (
+				`name` TEXT PRIMARY KEY,
+				`lead` TEXT,
+				`meta_json` TEXT,
+				`modified` TEXT
+			)
+			"""
+		)
+		self.h._refresh_schema_cache()
+
+		for lid, lname, phone in (
+			("LEAD-MCM-8D", "Trần Văn Tám Công", "+84917000222"),
+			("LEAD-MCM-7D", "Lê Thị Bảy Công Cũ", "+84917000333"),
+		):
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"name": lid,
+					"first_name": lname,
+					"lead_name": lname,
+					"mobile_no": phone,
+					"lead_owner": "staff.a@dev.local",
+				}
+			).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-MCM-8D",
+				"campaign": "CAMP-KCN-01",
+				"lead": "LEAD-MCM-8D",
+				"status": "in_progress",
+				"worker_stage": "completed_7_days",
+				"assigned_to": "staff.a@dev.local",
+				"workdays_completed": 8,
+				"cycle_number": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-MCM-7D",
+				"campaign": "CAMP-KCN-01",
+				"lead": "LEAD-MCM-7D",
+				"status": "closed",
+				"worker_stage": "completed_7_days",
+				"owner_at_close": "staff.a@dev.local",
+				"workdays_completed": 7,
+				"completed_7d_at": "2026-11-09 17:00:00",
+				"cycle_number": 1,
+			}
+		).insert()
+
+		legacy_rows = [
+			(
+				"LEAD:LEAD-MCM-8D",
+				"LEAD-MCM-8D",
+				json.dumps({"original_source": "TikTok Tuyển Dụng", "original_referrer": "CTV-HOA"}),
+				"2026-11-02 09:00:00",
+			),
+			(
+				"WI-MCM-8D",
+				"LEAD-MCM-8D",
+				json.dumps(
+					{
+						"cycle_number": 1,
+						"cycle_source": "TikTok Ads",
+						"referrer": "CTV-HOA",
+						"target_factory": "Canon Quế Võ",
+						"target_industrial_zone": "KCN Quế Võ",
+						"interview_date": "2026-11-04",
+						"interview_time": "09:00",
+						"interview_status": "passed",
+						"actual_interview_date": "2026-11-04",
+						"expected_join_date": "2026-11-05",
+						"joining_status": "joined",
+						"actual_start_date": "2026-11-05",
+						"owner_at_placement": "staff.a@dev.local",
+						"confirmed_workdays": 8,
+						"workday_check_date": "2026-11-14",
+						"confirmation_source": "attendance_sheet",
+						"evidence_note": "Bảng công chuyền lắp ráp xác nhận đủ 8 công",
+						"over_7_days_achieved": True,
+						"over_7d_achieved_at": "2026-11-14 16:00:00",
+						"over_7d_confirmed_by": "staff.a@dev.local",
+					}
+				),
+				"2026-11-14 16:00:00",
+			),
+			(
+				"WI-MCM-7D",
+				"LEAD-MCM-7D",
+				json.dumps(
+					{
+						"cycle_number": 1,
+						"cycle_source": "Facebook Ads",
+						"target_factory": "Foxconn Bắc Giang",
+						"actual_start_date": "2026-11-01",
+						"owner_at_placement": "staff.a@dev.local",
+						"confirmed_workdays": 7,
+						"workday_check_date": "2026-11-09",
+						"confirmation_source": "worker",
+						"evidence_note": "Mốc 7 ngày cũ trước v6",
+						"over_7_days_achieved": True,
+						"worker_stage": "completed_7_days",
+					}
+				),
+				"2026-11-09 17:00:00",
+			),
+		]
+		self.h.conn.executemany(
+			"INSERT INTO `tabCSKH Marketing Cycle Meta` (`name`, `lead`, `meta_json`, `modified`) VALUES (?, ?, ?, ?)",
+			legacy_rows,
+		)
+
+		# Staff denied on admin audit RPC; pure CRM Admin allowed
+		frappe.session.user = "staff.a@dev.local"
+		with self.assertRaises(Forbidden):
+			mkt_rpc.inspect_legacy_cycle_meta()
+
+		frappe.session.user = "crm.admin@dev.local"
+		dry_report = mkt_rpc.inspect_legacy_cycle_meta()
+		self.assertTrue(dry_report["table_exists"])
+		self.assertTrue(dry_report["dry_run"])
+		self.assertEqual(dry_report["total_rows"], 3)
+		self.assertEqual(dry_report["preserved_legacy_7d"], 1)
+		self.assertEqual(dry_report["migrated_milestones"], 1)
+		self.assertIsNone(self.h.get_value("CSKH Placement", {"work_item": "WI-MCM-8D"}, "name"))
+
+		# Execute migration TWICE to prove idempotent re-run safety (0 duplicate rows)
+		run1 = reconcile_and_migrate_legacy_cycle_meta(dry_run=False)
+		run2 = reconcile_and_migrate_legacy_cycle_meta(dry_run=False)
+		self.assertEqual(run1["migrated_placements"], 2)
+		self.assertEqual(run2["migrated_placements"], 0)
+		self.assertEqual(run2["migrated_milestones"], 0)
+
+		# 8-day cycle has 1 Placement + 1 effective Milestone Event
+		plc_8d = self.h.get_value(
+			"CSKH Placement",
+			{"work_item": "WI-MCM-8D"},
+			["name", "latest_confirmed_days", "has_effective_milestone"],
+			as_dict=True,
+		)
+		self.assertEqual(int(plc_8d["latest_confirmed_days"]), 8)
+		self.assertEqual(int(plc_8d["has_effective_milestone"]), 1)
+		self.assertEqual(
+			len(self.h.get_all("CSKH Milestone Event", filters={"placement": plc_8d["name"]})),
+			1,
+		)
+
+		# Historical 7-day cycle preserves 7 days + `legacy_7d_rule=1`, with ZERO `>=8d` Milestone Event!
+		plc_7d = self.h.get_value(
+			"CSKH Placement",
+			{"work_item": "WI-MCM-7D"},
+			["name", "latest_confirmed_days", "has_effective_milestone"],
+			as_dict=True,
+		)
+		self.assertEqual(int(plc_7d["latest_confirmed_days"]), 7)
+		self.assertEqual(int(plc_7d["has_effective_milestone"]), 0)
+		self.assertEqual(
+			len(self.h.get_all("CSKH Milestone Event", filters={"placement": plc_7d["name"]})),
+			0,
+		)
+		wi_7d_flags = self.h.get_value(
+			"CSKH Work Item", "WI-MCM-7D", ["legacy_7d_rule", "has_gt7d_milestone"], as_dict=True
+		)
+		self.assertEqual(int(wi_7d_flags["legacy_7d_rule"]), 1)
+		self.assertEqual(int(wi_7d_flags["has_gt7d_milestone"]), 0)
+
+		# Raw legacy table preserved intact (3 rows), and new UI lifecycle actions write ZERO rows into it
+		mkt_rpc.lifecycle_action(
+			work_item=intake["work_item"],
+			action_type="record_actual_start",
+			actual_start_date="2026-11-20",
+			target_factory="Canon Quế Võ",
+		)
+		raw_cnt = self.h.sql("SELECT COUNT(*) FROM `tabCSKH Marketing Cycle Meta`")[0][0]
+		self.assertEqual(int(raw_cnt), 3)
+
+	def test_f_mkt_02_and_03_permissions_no_500_pure_crm_admin_dev_accounts_and_post_transfer_redaction(
+		self,
+	) -> None:
+		"""F-MKT-02 & F-MKT-03: Zero HTTP 500s on dossier/phone permissions, pure CSKH CRM Admin parity, cross-team block, and post-transfer PII redaction."""
+		from crm_cskh import permissions as lead_perms
+		from crm_cskh import v6_permissions
+
+		self._seed_dev_demo_accounts()
+
+		# 1. Pure `crm.admin@dev.local` (ONLY `CSKH CRM Admin`, NO `System Manager`) vs Unscoped Manager vs Leaders vs Staff vs BOD
+		frappe.session.user = "crm.admin@dev.local"
+		cat_admin = mkt_rpc.get_status_catalog()
+		self.assertEqual(cat_admin["role_profile"], "system")
+		for cap in (
+			"can_manage_team",
+			"can_import_company",
+			"can_import_self_sourced",
+			"can_resolve_conflict",
+			"can_adjust_milestone",
+			"can_reopen_dnc",
+			"can_manage_catalog",
+			"can_export",
+			"allow_pii",
+		):
+			self.assertTrue(cat_admin["permissions"][cap], f"Expected {cap}=True for pure CSKH CRM Admin")
+
+		# Pure CRM Admin can manage catalog (`save_referrer`, `save_receiving_unit`)
+		ref_saved = mkt_rpc.save_referrer(
+			referrer_code="CTV-DEV-01",
+			full_name="CTV Nguyễn Văn Dev",
+			phone="0918111222",
+		)
+		self.assertEqual(ref_saved["referrer_code"], "CTV-DEV-01")
+		unit_saved = mkt_rpc.save_receiving_unit(
+			unit_code="UNIT-CANON-QV",
+			unit_name="Canon Quế Võ",
+			industrial_zone="KCN Quế Võ",
+		)
+		self.assertEqual(unit_saved["unit_code"], "UNIT-CANON-QV")
+
+		# Unscoped Sales Manager fails closed to `self` in both `get_status_catalog` and backend mutations
+		frappe.session.user = "unscoped.mgr@dev.local"
+		cat_unscoped = mkt_rpc.get_status_catalog()
+		self.assertEqual(cat_unscoped["role_profile"], "self")
+		self.assertFalse(cat_unscoped["permissions"]["can_manage_team"])
+		self.assertFalse(cat_unscoped["permissions"]["can_import_company"])
+
+		# 2. Pure CRM Admin imports company list assigned to Team 1 (`staff.a@dev.local`) and Team 2 (`staff.c@dev.local`)
+		import base64
+
+		csv_company = (
+			"SĐT,Họ tên,Đơn vị tiếp nhận\n"
+			"0918200001,Vũ Văn Nhóm Một,Canon Quế Võ\n"
+			"0918200002,Đặng Thị Nhóm Hai,Canon Quế Võ\n"
+		)
+		frappe.session.user = "unscoped.mgr@dev.local"
+		up_unscoped = mkt_rpc.upload_marketing_import_file(
+			file_name="company.csv",
+			content_base64=base64.b64encode(csv_company.encode("utf-8")).decode("ascii"),
+		)
+		with self.assertRaises(Forbidden):
+			mkt_rpc.preview_marketing_import(
+				file_name=up_unscoped["file_id"],
+				mapping={"phone": 0, "full_name": 1, "target_factory": 2},
+				source_group="facebook_ads",
+				campaign="CAMP-KCN-01",
+				assignment_mode="unassigned_pool",
+			)
+
+		frappe.session.user = "crm.admin@dev.local"
+		prev_a = mkt_rpc.preview_marketing_import(
+			file_name=up_unscoped["file_id"],
+			mapping={"phone": 0, "full_name": 1, "target_factory": 2},
+			source_group="facebook_ads",
+			campaign="CAMP-KCN-01",
+			referrer="CTV-DEV-01",
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@dev.local", "staff.c@dev.local"],
+		)
+		conf_a = mkt_rpc.confirm_marketing_import(batch_id=prev_a["batch_id"])
+		self.assertEqual(conf_a["reconciliation"]["new_created"], 2)
+
+		wi_team1 = self.h.get_value(
+			"CSKH Work Item", {"assigned_to": "staff.a@dev.local", "campaign": "CAMP-KCN-01"}, "name"
+		)
+		lead_team1 = self.h.get_value("CSKH Work Item", wi_team1, "lead")
+		wp_team1 = self.h.get_value("CSKH Worker Phone", {"lead": lead_team1}, "name")
+
+		wi_team2 = self.h.get_value(
+			"CSKH Work Item", {"assigned_to": "staff.c@dev.local", "campaign": "CAMP-KCN-01"}, "name"
+		)
+		lead_team2 = self.h.get_value("CSKH Work Item", wi_team2, "lead")
+		wp_team2 = self.h.get_value("CSKH Worker Phone", {"lead": lead_team2}, "name")
+
+		# 3. F-MKT-02: Test `permissions` & `v6_permissions` hooks directly on None, str, dict AND caller-frame SQL conditions!
+		for actor_u in (
+			"staff.a@dev.local",
+			"team1.leader@dev.local",
+			"team2.leader@dev.local",
+			"crm.admin@dev.local",
+			"bod.viewer@dev.local",
+		):
+			# Simulate Frappe DatabaseQuery("CSKH Worker Phone") local variables `doctype` + `conditions`
+			doctype = "CSKH Worker Phone"  # noqa: F841
+			conditions = ["`tabCSKH Worker Phone`.`is_active` = 1"]
+			wp_sql_cond = v6_permissions.worker_phone_query_conditions(actor_u)
+			self.assertEqual(
+				conditions,
+				["`tabCSKH Worker Phone`.`is_active` = 1"],
+				"Caller conditions list on CSKH Worker Phone must never be mutated with tabCRM Lead columns!",
+			)
+			where_clause = f"({wp_sql_cond})" if wp_sql_cond else "1=1"
+			rows_wp = self.h.sql(
+				f"SELECT `name`, `lead` FROM `tabCSKH Worker Phone` WHERE {where_clause}",
+				as_dict=True,
+			)
+			if actor_u == "bod.viewer@dev.local":
+				self.assertEqual(rows_wp, [])
+			elif actor_u in ("staff.a@dev.local", "team1.leader@dev.local"):
+				self.assertIn(wp_team1, [r["name"] for r in rows_wp])
+				self.assertNotIn(wp_team2, [r["name"] for r in rows_wp])
+			elif actor_u == "team2.leader@dev.local":
+				self.assertIn(wp_team2, [r["name"] for r in rows_wp])
+				self.assertNotIn(wp_team1, [r["name"] for r in rows_wp])
+			elif actor_u == "crm.admin@dev.local":
+				self.assertIn(wp_team1, [r["name"] for r in rows_wp])
+				self.assertIn(wp_team2, [r["name"] for r in rows_wp])
+
+			# None (DocType-level) & str (docname) must NEVER raise AttributeError / TypeError (HTTP 500)
+			dt_perm = v6_permissions.worker_phone_has_permission(None, "read", user=actor_u)
+			str_perm_1 = v6_permissions.worker_phone_has_permission(wp_team1, "read", user=actor_u)
+			str_perm_2 = v6_permissions.worker_phone_has_permission(wp_team2, "read", user=actor_u)
+			lead_str_1 = lead_perms.lead_has_permission(lead_team1, "read", user=actor_u)
+			lead_dt_perm = lead_perms.lead_has_permission(None, "read", user=actor_u)
+			self.assertIn(lead_dt_perm, (True, False, None))
+			if actor_u == "bod.viewer@dev.local":
+				self.assertIs(dt_perm, False)
+				self.assertIs(str_perm_1, False)
+				self.assertIs(lead_str_1, False)
+			elif actor_u in ("staff.a@dev.local", "team1.leader@dev.local"):
+				self.assertIsNone(dt_perm)
+				self.assertIsNone(str_perm_1)
+				self.assertIs(str_perm_2, False)
+				self.assertIs(lead_str_1, True)
+			elif actor_u == "team2.leader@dev.local":
+				self.assertIsNone(dt_perm)
+				self.assertIs(str_perm_1, False)
+				self.assertIsNone(str_perm_2)
+				self.assertIs(lead_str_1, False)
+			elif actor_u == "crm.admin@dev.local":
+				self.assertIsNone(dt_perm)
+				self.assertIsNone(str_perm_1)
+				self.assertIsNone(str_perm_2)
+				self.assertTrue(v6_permissions.is_worker_lead_readable(lead_team1, user=actor_u))
+
+		# 4. Cross-team isolation (`Team 1` denied `403` on `Team 2` dossier/profile/export; `BOD` denied `403` on dossier & referrer PII)
+		frappe.session.user = "team1.leader@dev.local"
+		dos_ok_t1 = mkt_rpc.get_worker_dossier(lead=lead_team1)
+		self.assertEqual(dos_ok_t1["worker"]["lead"], lead_team1)
+		with self.assertRaises(Forbidden):
+			mkt_rpc.get_worker_dossier(lead=lead_team2)
+		with self.assertRaises(Forbidden):
+			mkt_rpc.worker_profile(work_item=wi_team2)
+		with self.assertRaises(Forbidden):
+			mkt_rpc.export_marketing_excel(
+				export_target="drilldown",
+				metric_key="active_cycles_now",
+				staff="staff.c@dev.local",
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+			)
+
+		frappe.session.user = "bod.viewer@dev.local"
+		with self.assertRaises(Forbidden):
+			mkt_rpc.get_worker_dossier(lead=lead_team1)
+		bod_refs = mkt_rpc.list_referrers()
+		self.assertGreaterEqual(bod_refs["total"], 1)
+		self.assertIsNone(bod_refs["items"][0]["phone"])
+		self.assertEqual(bod_refs["items"][0]["full_name"], "CTV-DEV-01")
+
+		# 5. Post-transfer PII redaction: `staff.a@dev.local` places `lead_team1`, then `crm.admin@dev.local` transfers cycle to `staff.c@dev.local` (Team 2)
+		self.h.now = datetime(2026, 11, 12, 9, 0, 0)
+		frappe.session.user = "staff.a@dev.local"
+		plc_t1 = mkt_rpc.confirm_actual_placement(
+			work_item=wi_team1,
+			actual_start_date="2026-11-12",
+			receiving_unit="UNIT-CANON-QV",
+			receiving_company="Canon Quế Võ",
+		)
+		self.assertEqual(plc_t1["owner_at_placement"], "staff.a@dev.local")
+
+		frappe.session.user = "crm.admin@dev.local"
+		mkt_rpc.transfer_care_cycle(
+			work_item=wi_team1,
+			to_user="staff.c@dev.local",
+			reason="Điều chuyển sang Nhóm 2 theo ca nhà máy",
+		)
+
+		# Former owner (`staff.a@dev.local`) and former leader (`team1.leader@dev.local`) are now denied dossier & profile
+		for former_u in ("staff.a@dev.local", "team1.leader@dev.local"):
+			frappe.session.user = former_u
+			with self.assertRaises(Forbidden):
+				mkt_rpc.get_worker_dossier(lead=lead_team1)
+			with self.assertRaises(Forbidden):
+				mkt_rpc.worker_profile(work_item=wi_team1)
+			self.assertIs(v6_permissions.worker_phone_has_permission(wp_team1, "read", user=former_u), False)
+
+			# Yet Cohort & Placement Drilldown still credit `owner_at_placement = staff.a@dev.local` WITH redacted PII and search-oracle protection!
+			coh_t1 = mkt_rpc.get_placement_cohort_report(
+				date_from="2026-11-01", date_to="2026-11-30", as_of="2026-11-15"
+			)
+			self.assertEqual(coh_t1["cohort_totals"]["N"], 1)
+			dd_t1 = mkt_rpc.get_marketing_drilldown(
+				metric_key="new_placements_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-15",
+			)
+			self.assertEqual(dd_t1["total"], 1)
+			self.assertTrue(dd_t1["items"][0]["pii_redacted_due_to_transfer"])
+			self.assertEqual(dd_t1["items"][0]["full_name"], "[Đã ẩn PII sau bàn giao]")
+			self.assertEqual(dd_t1["items"][0]["primary_phone"], "[Đã ẩn PII]")
+
+			# Probing transferred worker's phone or name via `search` returns 0 rows
+			for secret_probe in ("0918200001", "Vũ Văn Nhóm Một"):
+				dd_probe = mkt_rpc.get_marketing_drilldown(
+					metric_key="new_placements_in_period",
+					search=secret_probe,
+					date_from="2026-11-01",
+					date_to="2026-11-30",
+					as_of="2026-11-15",
+				)
+				self.assertEqual(dd_probe["total"], 0)
+
+		# New team (`team2.leader@dev.local`, `staff.c@dev.local`) and pure `crm.admin@dev.local` CAN read full dossier
+		for new_owner_u in ("staff.c@dev.local", "team2.leader@dev.local", "crm.admin@dev.local"):
+			frappe.session.user = new_owner_u
+			dos_t2 = mkt_rpc.get_worker_dossier(lead=lead_team1)
+			self.assertEqual(dos_t2["worker"]["full_name"], "Vũ Văn Nhóm Một")
+
+		# Pure `crm.admin@dev.local` can also resolve phone conflict, adjust milestone, and reopen DNC
+		frappe.session.user = "staff.c@dev.local"
+		self.h.now = datetime(2026, 11, 20, 14, 0, 0)
+		cf_ok = mkt_rpc.record_workday_confirmation(
+			placement=plc_t1["placement_id"],
+			check_date="2026-11-20",
+			confirmed_days=8,
+			source_type="factory_attendance_list",
+			basis_note="Bảng chấm công Canon 8 ngày",
+		)
+		self.assertTrue(cf_ok["milestone_achieved"])
+		frappe.session.user = "crm.admin@dev.local"
+		adj_admin = mkt_rpc.adjust_milestone(
+			milestone_event_id=cf_ok["milestone_event"],
+			action="update_achieved_date",
+			new_achieved_date="2026-11-19",
+			reason="Đối soát bảng công ngày đạt công thứ 8 là 19/11",
+		)
+		self.assertEqual(adj_admin["achieved_date"], "2026-11-19")
+
+		mkt_rpc.record_contact_log(
+			work_item=wi_team2,
+			channel="phone_call",
+			outcome_code="do_not_contact",
+			note="NLĐ báo tạm ngừng liên hệ",
+		)
+		reopen_admin = mkt_rpc.reopen_dnc_worker(
+			lead=lead_team2,
+			reason="NLĐ chủ động gọi lại đăng ký đợt mới",
+			new_basis="Tin nhắn Zalo xác nhận của NLĐ ngày 20/11",
+			open_new_cycle=True,
+			campaign="CAMP-KCN-01",
+			assigned_to="staff.c@dev.local",
+		)
+		self.assertTrue(reopen_admin["new_work_item"])
+
+	def test_f_mkt_04_headerless_csv_auto_and_positional_mapping_plus_cccd_cmnd_warnings(self) -> None:
+		"""F-MKT-04: Headerless CSV preserves row 1 on auto-detect & positional mapping; CCCD/CMND columns trigger structured warnings."""
+		import base64
+
+		self._seed_dev_demo_accounts()
+		frappe.session.user = "staff.a@dev.local"
+
+		# Row 1 IS real worker data (no header!), Col 3 has 12-digit CCCD & 9-digit CMND
+		raw_csv = (
+			"0916222333,Phạm Văn Dòng Đầu,001095012345,Canon Quế Võ\n"
+			"0916222444,Lê Thị Dòng Hai,012345678,Foxconn Bắc Giang\n"
+		)
+		up = mkt_rpc.upload_marketing_import_file(
+			file_name="headerless_workers.csv",
+			content_base64=base64.b64encode(raw_csv.encode("utf-8")).decode("ascii"),
+		)
+
+		# 1. Auto-detect (`header_row` omitted!) detects `has_header=False`, `suggested_header_row=0`, and flags CCCD/CMND column 2
+		insp = mkt_rpc.inspect_import_file(file_name=up["file_id"])
+		self.assertFalse(insp["has_header"])
+		self.assertEqual(insp["suggested_header_row"], 0)
+		self.assertIn(2, insp["id_confusion_columns"])
+		warn_codes = {w["code"] for w in insp["warnings"]}
+		self.assertIn("ID_COLUMN_CONFUSION_RISK", warn_codes)
+		self.assertIn("HEADERLESS_FILE_DETECTED", warn_codes)
+		self.assertEqual(insp["columns"][0]["sample_values"][0], "0916222333")
+
+		# 2. Selecting the CCCD/CMND column (`col 2` / `"C"`) as `phone` emits `SELECTED_PHONE_COLUMN_IS_ID_SUSPECT`
+		prev_bad_col = mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			mapping={"phone": "C", "full_name": "B"},
+			source_group="self_sourced",
+			assignment_mode="self_sourced",
+		)
+		bad_warn_codes = {w["code"] for w in prev_bad_col["warnings"]}
+		self.assertIn("SELECTED_PHONE_COLUMN_IS_ID_SUSPECT", bad_warn_codes)
+		self.assertEqual(prev_bad_col["reconciliation"]["total_data_rows"], 2)
+		self.assertEqual(prev_bad_col["reconciliation"]["error"], 2)
+
+		# 3. Previewing WITHOUT `header_row` using positional descriptors (`"Cột 1"`, `"B"`, `"col_3"`) preserves row 1!
+		prev_ok = mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			mapping={"phone": "Cột 1", "full_name": "B", "target_factory": "col_3"},
+			source_group="self_sourced",
+			assignment_mode="self_sourced",
+		)
+		self.assertFalse(prev_ok["has_header"])
+		self.assertEqual(prev_ok["header_row"], 0)
+		self.assertEqual(prev_ok["reconciliation"]["total_data_rows"], 2)
+		self.assertEqual(prev_ok["reconciliation"]["new_created"], 2)
+
+		conf_ok = mkt_rpc.confirm_marketing_import(batch_id=prev_ok["batch_id"])
+		self.assertEqual(conf_ok["reconciliation"]["new_created"], 2)
+
+		# Verify row 1 (`0916222333` — `Phạm Văn Dòng Đầu`) was imported intact
+		lk_row1 = mkt_rpc.lookup_phone(phone="0916222333")
+		self.assertTrue(lk_row1["exists"])
+		self.assertEqual(lk_row1["worker"]["display_name"], "Phạm Văn Dòng Đầu")
+
+	def test_f_mkt_05_and_06_sql_pushdown_pagination_batched_xlsx_and_1_to_1_parity(self) -> None:
+		"""F-MKT-05 & F-MKT-06: SQL pushdown (no full-table scan), server pagination, batched .xlsx export, and 1:1 Overview/Cohort/Drilldown/Excel parity."""
+		import base64
+
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 11, 20, 15, 0, 0)
+
+		# Import 5 workers across `staff.a@dev.local` (4 workers -> Cohort A, B, C, D) and `staff.c@dev.local` (1 worker -> Cohort A)
+		csv_five = (
+			"SĐT,Họ tên,Nhà máy\n"
+			"0919300001,NLĐ Nhóm A Đạt Mốc,Canon Quế Võ\n"
+			"0919300002,NLĐ Nhóm B Nghỉ Sớm,Canon Quế Võ\n"
+			"0919300003,NLĐ Nhóm C Đang Làm,Canon Quế Võ\n"
+			"0919300004,NLĐ Nhóm D Chờ Xác Minh,Foxconn Bắc Giang\n"
+			"0919300005,NLĐ Đội Hai Đạt Mốc,Luxshare Vân Trung\n"
+		)
+		frappe.session.user = "crm.admin@dev.local"
+		up = mkt_rpc.upload_marketing_import_file(
+			file_name="cohort5.csv",
+			content_base64=base64.b64encode(csv_five.encode("utf-8")).decode("ascii"),
+		)
+		prev = mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			mapping={"phone": 0, "full_name": 1, "target_factory": 2},
+			source_group="facebook_ads",
+			campaign="CAMP-KCN-01",
+			assignment_mode="explicit_user",
+			assignment_targets=["staff.a@dev.local"],
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+
+		wis = [
+			r["name"]
+			for r in self.h.sql(
+				"SELECT `name` FROM `tabCSKH Work Item` WHERE `import_batch` = %s ORDER BY `name` ASC",
+				(prev["batch_id"],),
+				as_dict=True,
+			)
+		]
+		self.assertEqual(len(wis), 5)
+		mkt_rpc.transfer_care_cycle(
+			work_item=wis[4], to_user="staff.c@dev.local", reason="Giao Đội 2 phụ trách"
+		)
+
+		# Worker 0 (`wis[0]`, staff.a): placed 2026-11-10, confirmed 8 days -> Bucket A
+		frappe.session.user = "staff.a@dev.local"
+		mkt_rpc.record_contact_log(
+			work_item=wis[0],
+			channel="phone_call",
+			outcome_code="interested_callback",
+			next_followup_at="2026-11-21 09:00:00",
+			note="Tư vấn thành công",
+		)
+		iv0 = mkt_rpc.schedule_interview(
+			work_item=wis[0], scheduled_at="2026-11-09 08:30:00", receiving_company="Canon Quế Võ"
+		)
+		mkt_rpc.record_interview_outcome(
+			appointment_id=iv0["appointment_id"], status="passed", attended_at="2026-11-09 10:00:00"
+		)
+		ja0 = mkt_rpc.schedule_joining_appointment(
+			work_item=wis[0],
+			expected_start_date="2026-11-10",
+			receiving_company="Canon Quế Võ",
+			interview_appointment=iv0["appointment_id"],
+		)
+		plc0 = mkt_rpc.confirm_actual_placement(
+			work_item=wis[0],
+			actual_start_date="2026-11-10",
+			joining_appointment=ja0["joining_appointment_id"],
+			receiving_company="Canon Quế Võ",
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=plc0["placement_id"],
+			check_date="2026-11-19",
+			confirmed_days=8,
+			source_type="factory_attendance_list",
+			basis_note="Bảng công Canon 8 ngày",
+		)
+
+		# Transfer `wis[0]` AFTER placement to `staff.b@dev.local` to prove `owner_at_placement` stays `staff.a@dev.local`!
+		frappe.session.user = "team1.leader@dev.local"
+		mkt_rpc.transfer_care_cycle(
+			work_item=wis[0],
+			to_user="staff.b@dev.local",
+			reason="Chuyển theo dõi sau nhận việc trong Nhóm 1",
+		)
+
+		# Worker 1 (`wis[1]`, staff.a): placed 2026-11-11, resigned early 2026-11-14 -> Bucket B
+		frappe.session.user = "staff.a@dev.local"
+		plc1 = mkt_rpc.confirm_actual_placement(
+			work_item=wis[1], actual_start_date="2026-11-11", receiving_company="Canon Quế Võ"
+		)
+		mkt_rpc.record_resignation(
+			placement=plc1["placement_id"],
+			resigned_date="2026-11-14",
+			reason="Việc gia đình nghỉ sớm",
+			conclusive_early_resignation=True,
+		)
+
+		# Worker 2 (`wis[2]`, staff.a): placed 2026-11-18 (check due 2026-11-26 > as_of 2026-11-20) -> Bucket C
+		mkt_rpc.confirm_actual_placement(
+			work_item=wis[2], actual_start_date="2026-11-18", receiving_company="Canon Quế Võ"
+		)
+
+		# Worker 3 (`wis[3]`, staff.a): placed 2026-11-10 (check due 2026-11-18 <= as_of 2026-11-20), 7 days confirmed -> Bucket D
+		plc3 = mkt_rpc.confirm_actual_placement(
+			work_item=wis[3], actual_start_date="2026-11-10", receiving_company="Foxconn Bắc Giang"
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=plc3["placement_id"],
+			check_date="2026-11-19",
+			confirmed_days=7,
+			source_type="worker_self_report",
+			basis_note="Mới đủ 7 công, chưa đủ 8 công",
+		)
+
+		# Worker 4 (`wis[4]`, staff.c): placed 2026-11-11, confirmed 8 days -> Bucket A for Team 2
+		frappe.session.user = "staff.c@dev.local"
+		plc4 = mkt_rpc.confirm_actual_placement(
+			work_item=wis[4], actual_start_date="2026-11-11", receiving_company="Luxshare Vân Trung"
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=plc4["placement_id"],
+			check_date="2026-11-20",
+			confirmed_days=8,
+			source_type="coordinator_confirm",
+			basis_note="Điều phối Luxshare xác nhận 8 công",
+		)
+
+		# Instrument SQL queries executed during Overview, Cohort, Paginated Drilldown, and Batched Excel Export
+		executed_sql: list[str] = []
+		orig_sql = self.h.sql
+
+		def _recording_sql(query: str, params=(), as_dict: bool = False, pluck: bool = False):
+			executed_sql.append(" ".join(query.strip().split()).lower())
+			return orig_sql(query, params, as_dict=as_dict, pluck=pluck)
+
+		frappe.session.user = "team1.leader@dev.local"
+		frappe.db["sql"] = _recording_sql
+		try:
+			ov_t1 = mkt_rpc.get_cskh_overview(
+				date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20"
+			)
+			coh_t1 = mkt_rpc.get_placement_cohort_report(
+				date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20"
+			)
+			dd_p1 = mkt_rpc.get_marketing_drilldown(
+				metric_key="new_placements_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20",
+				page=1,
+				page_size=2,
+			)
+			dd_p2 = mkt_rpc.get_marketing_drilldown(
+				metric_key="new_placements_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20",
+				page=2,
+				page_size=2,
+			)
+			exp_drill = mkt_rpc.export_marketing_excel(
+				export_target="drilldown",
+				metric_key="new_placements_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20",
+				batch_size=2,
+			)
+		finally:
+			frappe.db["sql"] = orig_sql
+
+		# Verify SQL pushdown: every query against Work Item / Placement / Contact Attempt has a `where` clause,
+		# and paginated drilldown uses `limit ? offset ?` / `limit %s offset %s`!
+		for q in executed_sql:
+			for fact_tbl in ("`tabcskh work item`", "`tabcskh placement`", "`tabcskh contact attempt`"):
+				if f"from {fact_tbl}" in q:
+					self.assertIn(" where ", q, f"Unfiltered full-table query detected: {q}")
+		self.assertTrue(any("limit %s offset %s" in q for q in executed_sql))
+
+		# Verify server-side pagination (`page_size=2` across 4 Team 1 placements -> 2 + 2 disjoint rows)
+		self.assertEqual(dd_p1["total"], 4)
+		self.assertEqual(len(dd_p1["items"]), 2)
+		self.assertTrue(dd_p1["has_more"])
+		self.assertEqual(dd_p2["total"], 4)
+		self.assertEqual(len(dd_p2["items"]), 2)
+		self.assertFalse(dd_p2["has_more"])
+		self.assertEqual(
+			len({r["work_item"] for r in dd_p1["items"]} | {r["work_item"] for r in dd_p2["items"]}),
+			4,
+		)
+
+		# Verify batched Excel streaming (`batch_size=2` for 4 rows -> `batches_processed == 2`)
+		self.assertEqual(exp_drill["row_count"], 4)
+		self.assertGreaterEqual(exp_drill["batches_processed"], 2)
+
+		# Verify Cohort `A + B + C + D = N` AND `owner_at_placement` attribution (`staff.a@dev.local` gets all 4 even after `wis[0]` transferred to `staff.b`)
+		ct = coh_t1["cohort_totals"]
+		self.assertEqual((ct["N"], ct["A"], ct["B"], ct["C"], ct["D"]), (4, 1, 1, 1, 1))
+		self.assertTrue(ct["reconciled"])
+		row_staff_a = next(
+			r for r in coh_t1["per_cskh_cohort_rows"] if r["staff_user"] == "staff.a@dev.local"
+		)
+		self.assertEqual(
+			(row_staff_a["N"], row_staff_a["A"], row_staff_a["B"], row_staff_a["C"], row_staff_a["D"]),
+			(4, 1, 1, 1, 1),
+		)
+
+		# Verify strict 1:1 parity across Overview == Cohort == Drilldown == Excel `.xlsx`!
+		dl_drill = mkt_rpc.download_marketing_export(job_id=exp_drill["job_id"])
+		wb_drill = openpyxl.load_workbook(io.BytesIO(dl_drill["content"]))
+		self.assertEqual(len(list(wb_drill.active.iter_rows(values_only=True))) - 1, dd_p1["total"])
+
+		exp_ov = mkt_rpc.export_marketing_excel(
+			export_target="overview_per_cskh",
+			date_from="2026-11-01",
+			date_to="2026-11-20",
+			as_of="2026-11-20",
+		)
+		dl_ov = mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+		wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+		self.assertEqual(
+			len(list(wb_ov.active.iter_rows(values_only=True))) - 1,
+			len(ov_t1["per_cskh_rows"]),
+		)
+
+		exp_coh = mkt_rpc.export_marketing_excel(
+			export_target="placement_cohort",
+			date_from="2026-11-01",
+			date_to="2026-11-20",
+			as_of="2026-11-20",
+		)
+		dl_coh = mkt_rpc.download_marketing_export(job_id=exp_coh["job_id"])
+		wb_coh = openpyxl.load_workbook(io.BytesIO(dl_coh["content"]))
+		self.assertEqual(
+			len(list(wb_coh.active.iter_rows(values_only=True))) - 1,
+			len(coh_t1["per_cskh_cohort_rows"]),
+		)
+
+		for check_metric, expected_val in (
+			("active_cycles_now", ov_t1["summary_cards"]["active_cycles_now"]["value"]),
+			("contact_logs_in_period", ov_t1["summary_cards"]["contact_logs_in_period"]["value"]),
+			(
+				"interviews_scheduled_in_period",
+				ov_t1["summary_cards"]["interviews_scheduled_in_period"]["value"],
+			),
+			(
+				"joining_appointments_in_period",
+				ov_t1["summary_cards"]["joining_appointments_in_period"]["value"],
+			),
+			("new_placements_in_period", ov_t1["summary_cards"]["new_placements_in_period"]["value"]),
+			(
+				"milestones_confirmed_in_period",
+				ov_t1["summary_cards"]["milestones_confirmed_in_period"]["value"],
+			),
+			("cohort:A", ct["A"]),
+			("cohort:B", ct["B"]),
+			("cohort:C", ct["C"]),
+			("cohort:D", ct["D"]),
+		):
+			dd_m = mkt_rpc.get_marketing_drilldown(
+				metric_key=check_metric,
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20",
+			)
+			self.assertEqual(dd_m["total"], expected_val, f"1:1 parity mismatch on {check_metric}")
 
 
 def test_phone_cell_parser_unit_cases() -> None:

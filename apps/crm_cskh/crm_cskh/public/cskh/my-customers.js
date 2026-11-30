@@ -758,6 +758,66 @@
 				]),
 				cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [saveProfBtn]),
 			]),
+			cskh.capabilities() && (cskh.capabilities().leader || cskh.capabilities().admin)
+				? (function () {
+						const msActSel = cskh.el('select', { class: 'cskh-select' }, [
+							cskh.el('option', { value: 'void', text: 'Hủy hiệu lực mốc Trên 7 ngày (void)' }),
+							cskh.el('option', {
+								value: 'update_achieved_date',
+								text: 'Đính chính ngày đạt mốc >= 8 ngày',
+							}),
+							cskh.el('option', {
+								value: 'reinstate',
+								text: 'Khôi phục hiệu lực mốc Trên 7 ngày (reinstate)',
+							}),
+						])
+						const msDateIn = cskh.el('input', {
+							class: 'cskh-input',
+							type: 'date',
+							value: todayIso,
+						})
+						const msReasonIn = cskh.el('input', {
+							class: 'cskh-input',
+							type: 'text',
+							placeholder: 'Lý do đính chính mốc Trên 7 ngày (bắt buộc)...',
+						})
+						return cskh.el('details', { style: 'margin-top: 8px;' }, [
+							cskh.el('summary', {
+								style: 'cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--cskh-warning, #b45309);',
+								text: 'Đính chính mốc Trên 7 ngày (Quản lý / Quản trị viên — Có lý do kiểm toán)',
+							}),
+							cskh.el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+								cskh.el('label', { class: 'cskh-field' }, [
+									cskh.el('span', { text: 'Thao tác đính chính' }),
+									msActSel,
+								]),
+								cskh.el('label', { class: 'cskh-field' }, [
+									cskh.el('span', { text: 'Ngày thực tế đạt mốc' }),
+									msDateIn,
+								]),
+								cskh.el('label', { class: 'cskh-field' }, [
+									cskh.el('span', { text: 'Lý do đính chính (bắt buộc)' }),
+									msReasonIn,
+								]),
+							]),
+							cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+								cskh.el('button', {
+									type: 'button',
+									class: 'cskh-btn is-small',
+									text: 'Lưu đính chính mốc Trên 7 ngày',
+									onclick: function () {
+										fireLifecycle('adjust_milestone', {
+											milestone_event_id: wi.milestone_event_id || null,
+											milestone_action: msActSel.value,
+											new_achieved_date: msDateIn.value || null,
+											note: msReasonIn.value.trim(),
+										})
+									},
+								}),
+							]),
+						])
+					})()
+				: null,
 		])
 	}
 

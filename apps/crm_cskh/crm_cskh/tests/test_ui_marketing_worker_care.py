@@ -870,13 +870,15 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 		index_html = _read("www/cskh/index.html")
 		my_cust_html = _read("www/cskh/my-customers.html")
 		work_item_html = _read("www/cskh/work-item.html")
+		import_html = _read("www/cskh/import.html")
 		overview_js = _read("public/cskh/worker-overview.js")
 		my_cust_js = _read("public/cskh/my-customers.js")
 		work_item_js = _read("public/cskh/work-item.js")
+		import_js = _read("public/cskh/import.js")
 		cskh_js = _read("public/cskh/cskh.js")
 		p2_api_js = _read("public/cskh/p2-api.js")
 
-		# 1. `/cskh/index.html` & `worker-overview.js`: 7 filters, Stock vs Period vs Cohort, 13-col staff table, drill-down & drawer
+		# 1. `/cskh/index.html` & `worker-overview.js`: 7 filters, Stock vs Period vs Cohort, 13-col staff table, drill-down, drawer & .xlsx export
 		for token in (
 			'id="care-marketing-filters"',
 			'id="mkt-date-from"',
@@ -893,14 +895,18 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 			'id="care-accept-staff"',
 			'id="mkt-drilldown-card"',
 			'id="mkt-record-drawer"',
+			'id="mkt-export-overview-xlsx"',
+			'id="mkt-export-cohort-xlsx"',
 		):
 			self.assertIn(token, index_html, f"Missing {token} in www/cskh/index.html")
 
 		for token in (
-			"crm_cskh.api.worker_marketing_ui.marketing_overview",
-			"crm_cskh.api.worker_marketing_ui.constituent_records",
-			"crm_cskh.api.worker_marketing_ui.worker_profile",
-			"crm_cskh.api.worker_marketing_ui.lifecycle_action",
+			"crm_cskh.api.marketing_crm.get_cskh_overview",
+			"crm_cskh.api.marketing_crm.get_placement_cohort_report",
+			"crm_cskh.api.marketing_crm.get_marketing_drilldown",
+			"crm_cskh.api.marketing_crm.export_marketing_excel",
+			"crm_cskh.api.marketing_crm.worker_profile",
+			"crm_cskh.api.marketing_crm.lifecycle_action",
 			"cskh_marketing_overview_filters_v1",
 			"openConstituentDrilldown",
 			"openInlineRecordDrawer",
@@ -929,7 +935,7 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 		):
 			self.assertIn(token, my_cust_js, f"Missing {token} in public/cskh/my-customers.js")
 
-		# 3. `/cskh/work-item.html` & `work-item.js`: Expected vs Actual vs Confirmed Workdays split, Cycle & Transfer history, return_to
+		# 3. `/cskh/work-item.html` & `work-item.js`: Expected vs Actual vs Confirmed Workdays split, Cycle & Transfer history, Milestone adjustment
 		for token in (
 			'id="wi-back-link"',
 			'id="wi-dates-split"',
@@ -946,11 +952,36 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 			"getWorkerCareProfile",
 			"executeLifecycleAction",
 			"openKcnProgressDrawer",
+			"adjust_milestone",
 			"return_to",
 		):
 			self.assertIn(token, work_item_js, f"Missing {token} in public/cskh/work-item.js")
 
-		# 4. Shared helpers in `cskh.js` and `p2-api.js`
+		# 4. `/cskh/import.html` & `import.js`: .xlsx/.xls/.csv, sheet/header row, headerless mode, ID warning, conflict queue
+		for token in (
+			'accept=".csv,.xlsx,.xls"',
+			'id="import-sheet-select"',
+			'id="import-header-row"',
+			'id="import-no-header"',
+			'id="import-id-warning"',
+			'id="import-confirm-mapping"',
+			'id="import-conflict-queue-card"',
+		):
+			self.assertIn(token, import_html, f"Missing {token} in www/cskh/import.html")
+
+		for token in (
+			"crm_cskh.api.marketing_crm.upload_marketing_import_file",
+			"crm_cskh.api.marketing_crm.inspect_import_file",
+			"crm_cskh.api.marketing_crm.preview_marketing_import",
+			"crm_cskh.api.marketing_crm.confirm_marketing_import",
+			"crm_cskh.api.marketing_crm.get_import_batch_detail",
+			"crm_cskh.api.marketing_crm.download_import_errors",
+			"crm_cskh.api.marketing_crm.list_phone_conflicts",
+			"crm_cskh.api.marketing_crm.resolve_phone_conflict",
+		):
+			self.assertIn(token, import_js, f"Missing {token} in public/cskh/import.js")
+
+		# 5. Shared helpers in `cskh.js` and `p2-api.js`
 		for token in (
 			"loadPersistedFilters",
 			"savePersistedFilters",
@@ -959,15 +990,20 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 		):
 			self.assertIn(token, cskh_js)
 		for token in (
-			"crm_cskh.api.worker_marketing_ui.lookup_phone",
-			"crm_cskh.api.worker_marketing_ui.worker_profile",
-			"crm_cskh.api.worker_marketing_ui.lifecycle_action",
-			"crm_cskh.api.worker_marketing_ui.marketing_overview",
-			"crm_cskh.api.worker_marketing_ui.constituent_records",
+			"crm_cskh.api.marketing_crm.lookup_phone",
+			"crm_cskh.api.marketing_crm.worker_profile",
+			"crm_cskh.api.marketing_crm.lifecycle_action",
+			"crm_cskh.api.marketing_crm.get_cskh_overview",
+			"crm_cskh.api.marketing_crm.get_placement_cohort_report",
+			"crm_cskh.api.marketing_crm.get_marketing_drilldown",
+			"crm_cskh.api.marketing_crm.export_marketing_excel",
+			"crm_cskh.api.marketing_crm.adjust_milestone",
+			"crm_cskh.api.marketing_crm.list_phone_conflicts",
+			"crm_cskh.api.marketing_crm.resolve_phone_conflict",
 		):
 			self.assertIn(token, p2_api_js)
 
-		# 5. Verify Vietnamese translations (`translations/vi.csv`) contain all new UI strings
+		# 6. Verify Vietnamese translations (`translations/vi.csv`) contain all new UI strings
 		vi_csv_path = os.path.join(cskh_root, "translations", "vi.csv")
 		with open(vi_csv_path, encoding="utf-8") as f:
 			rows = {row[0]: row[1] for row in csv.reader(f) if len(row) >= 2}
@@ -982,6 +1018,258 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 		):
 			self.assertIn(required_en, rows, f"Missing Vietnamese translation for '{required_en}'")
 			self.assertTrue(rows[required_en].strip())
+
+
+class TestMarketingUIOnCanonicalRelationalContract(unittest.TestCase):
+	"""End-to-end verification that UI APIs and `marketing_crm` APIs share 100% of relational data & reports."""
+
+	def setUp(self) -> None:
+		from crm_cskh.api import marketing_crm as mkt_rpc
+		from crm_cskh.services import (
+			contact_attempt,
+			correction,
+			followup,
+			marketing_import,
+			marketing_placement,
+			marketing_reporting,
+			read_model,
+		)
+		from crm_cskh.tests.test_marketing_crm_plan import _SqliteFrappeHarness
+
+		self.mkt_rpc = mkt_rpc
+		self.h = _SqliteFrappeHarness()
+		self.patchers: list[mock._patch] = []
+		fake_db = frappe._dict(
+			sql=self.h.sql,
+			get_value=self.h.get_value,
+			set_value=self.h.set_value,
+			exists=self.h.exists,
+			get_all=self.h.get_all,
+			table_exists=self.h.table_exists,
+			has_column=self.h.has_column,
+			savepoint=lambda name: self.h.conn.execute(f"SAVEPOINT `{name}`"),
+			rollback=lambda save_point=None: (
+				self.h.conn.execute(f"ROLLBACK TO SAVEPOINT `{save_point}`")
+				if save_point
+				else self.h.conn.rollback()
+			),
+			commit=lambda: self.h.conn.commit(),
+			after_commit=frappe._dict(add=lambda fn: None),
+			after_rollback=frappe._dict(add=lambda fn: None),
+		)
+		self.patchers.extend(
+			[
+				mock.patch.object(frappe, "db", fake_db, create=True),
+				mock.patch.object(frappe, "flags", frappe._dict(), create=True),
+				mock.patch.object(
+					frappe, "session", frappe._dict(user="staff.a@crm.vn", sid="sid-ui"), create=True
+				),
+				mock.patch.object(
+					frappe,
+					"local",
+					frappe._dict(request=frappe._dict(method="POST"), form_dict=frappe._dict()),
+					create=True,
+				),
+				mock.patch.object(frappe, "response", frappe._dict(), create=True),
+				mock.patch.object(frappe, "get_doc", self.h.get_doc, create=True),
+				mock.patch.object(frappe, "get_all", self.h.get_all, create=True),
+				mock.patch.object(frappe, "get_list", self.h.get_all, create=True),
+				mock.patch.object(
+					frappe,
+					"get_roles",
+					lambda user=None: list(self.h.roles_by_user.get(user or frappe.session.user, set())),
+					create=True,
+				),
+				mock.patch.object(
+					runtime_cache,
+					"get_roles_set",
+					lambda user=None: set(self.h.roles_by_user.get(user or frappe.session.user, set())),
+				),
+				mock.patch.object(runtime_cache, "has_column", self.h.has_column),
+				mock.patch.object(runtime_cache, "is_runtime_db_cache_active", lambda: False),
+				mock.patch.object(runtime_cache, "bump_cache_domain", lambda *_a, **_kw: None),
+				mock.patch.object(ownership, "_sync_docshares", lambda *_a, **_kw: None),
+				mock.patch.object(ownership, "_assert_final_owner", lambda *_a, **_kw: None),
+			]
+		)
+		for mod in (
+			marketing_import,
+			marketing_placement,
+			marketing_reporting,
+			read_model,
+			followup,
+			contact_attempt,
+			correction,
+			worker_intake,
+			worker_lifecycle,
+			worker_marketing_ui,
+		):
+			if hasattr(mod, "now_datetime"):
+				self.patchers.append(mock.patch.object(mod, "now_datetime", lambda: self.h.now))
+		for p in self.patchers:
+			p.start()
+
+	def tearDown(self) -> None:
+		for p in reversed(self.patchers):
+			p.stop()
+		self.h.conn.close()
+
+	def test_unified_ui_and_marketing_crm_lifecycle_headerless_import_and_milestone_adjust(self) -> None:
+		"""Verify Requirements 1-4: Headerless import, UI lifecycle -> canonical tables, 7d vs 8d, adjust_milestone, overview/cohort/drilldown/xlsx."""
+		import base64
+		import io
+
+		import openpyxl
+
+		# 1. Headerless CSV import (`header_row = 0`) + ID column confusion warning
+		csv_content = "0915111222,Nguyễn Văn Không Tiêu Đề,001201099887,Canon Quế Võ\n"
+		b64 = base64.b64encode(csv_content.encode("utf-8")).decode("ascii")
+		frappe.session.user = "staff.a@crm.vn"
+		up = self.mkt_rpc.upload_marketing_import_file(file_name="no_header.csv", content_base64=b64)
+		insp = self.mkt_rpc.inspect_import_file(file_name=up["file_id"], header_row=0)
+		self.assertEqual(insp["suggested_header_row"], 0)
+		self.assertIn(2, insp["id_confusion_columns"])
+		self.assertTrue(insp["requires_user_mapping_confirmation"])
+
+		prev = self.mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			header_row=0,
+			mapping={"phone": 0, "full_name": 1, "target_factory": 3},
+			source_group="self_sourced",
+			assignment_mode="self_sourced",
+		)
+		self.assertEqual(prev["reconciliation"]["total_data_rows"], 1)
+		self.assertEqual(prev["reconciliation"]["new_created"], 1)
+		cfb = self.mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+		self.assertEqual(cfb["reconciliation"]["new_created"], 1)
+
+		# 2. Phone lookup via `marketing_crm.lookup_phone` finds the imported worker
+		lk = self.mkt_rpc.lookup_phone(phone="0915 111 222")
+		self.assertTrue(lk["exists"])
+		wi_id = lk["work_item"]
+
+		# 3. Drive lifecycle through `marketing_crm.lifecycle_action` (used by `/cskh/work-item` & `/cskh/my-customers`)
+		self.h.now = datetime(2026, 11, 20, 10, 0, 0)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="schedule_interview",
+			interview_date="2026-11-20",
+			interview_time="08:30",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+		)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="record_interview_result",
+			interview_status="passed",
+			actual_interview_date="2026-11-20",
+		)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="schedule_joining",
+			expected_join_date="2026-11-20",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+		)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-12",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+		)
+
+		# Verify canonical relational records exist in `CSKH Interview Appointment`, `CSKH Joining Appointment`, `CSKH Placement`
+		dos_before = self.mkt_rpc.get_worker_dossier(work_item=wi_id)
+		self.assertEqual(len(dos_before["interviews"]), 1)
+		self.assertEqual(len(dos_before["joining_appointments"]), 1)
+		self.assertEqual(len(dos_before["placements"]), 1)
+
+		# 4. Confirm 7 days -> NOT achieved `> 7 days` in profile, dossier, overview, or cohort
+		res7 = self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="confirm_workdays",
+			check_date="2026-11-19",
+			confirmed_workdays=7,
+			confirmation_source="worker",
+			evidence_note="Gọi điện kiểm tra 7 ngày",
+		)
+		self.assertFalse(res7["over_7_days_achieved"])
+
+		ov7 = self.mkt_rpc.get_cskh_overview(date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20")
+		self.assertEqual(ov7["summary_cards"]["milestones_confirmed_in_period"]["value"], 0)
+		coh7 = self.mkt_rpc.get_placement_cohort_report(
+			date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20"
+		)
+		self.assertEqual(coh7["cohort_totals"]["A"], 0)
+
+		# 5. Confirm 8 days -> Achieved `> 7 days` (`>= 8` days) across profile, dossier, overview, cohort, drilldown, and .xlsx export!
+		res8 = self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="confirm_workdays",
+			check_date="2026-11-20",
+			confirmed_workdays=8,
+			confirmation_source="attendance_sheet",
+			evidence_note="Bảng chấm công Canon đủ 8 ngày",
+		)
+		self.assertTrue(res8["over_7_days_achieved"])
+
+		prof8 = self.mkt_rpc.worker_profile(work_item=wi_id)
+		self.assertTrue(prof8["current_cycle"]["over_7_days_achieved"])
+		self.assertEqual(prof8["current_cycle"]["confirmed_workdays"], 8)
+		self.assertTrue(prof8["current_cycle"]["milestone_event_id"])
+
+		ov8 = self.mkt_rpc.get_cskh_overview(date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20")
+		self.assertEqual(ov8["summary_cards"]["milestones_confirmed_in_period"]["value"], 1)
+		coh8 = self.mkt_rpc.get_placement_cohort_report(
+			date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20"
+		)
+		self.assertEqual(coh8["cohort_totals"]["A"], 1)
+
+		dd8 = self.mkt_rpc.get_marketing_drilldown(
+			metric_key="milestones_confirmed_in_period",
+			date_from="2026-11-01",
+			date_to="2026-11-20",
+			as_of="2026-11-20",
+		)
+		self.assertEqual(dd8["total"], 1)
+		self.assertEqual(dd8["items"][0]["work_item"], wi_id)
+		self.assertEqual(dd8["items"][0]["confirmed_workdays"], 8)
+
+		exp_job = self.mkt_rpc.export_marketing_excel(
+			export_target="drilldown",
+			metric_key="milestones_confirmed_in_period",
+			date_from="2026-11-01",
+			date_to="2026-11-20",
+			as_of="2026-11-20",
+		)
+		dl = self.mkt_rpc.download_marketing_export(job_id=exp_job["job_id"])
+		wb = openpyxl.load_workbook(io.BytesIO(dl["content"]))
+		ws = wb.active
+		rows_xlsx = list(ws.iter_rows(values_only=True))
+		self.assertEqual(len(rows_xlsx), 2)
+		self.assertIn("Nguyễn Văn Không Tiêu Đề", [str(c or "") for c in rows_xlsx[1]])
+
+		# 6. Role-gated milestone correction (`adjust_milestone`) with mandatory reason
+		ms_id = prof8["current_cycle"]["milestone_event_id"]
+		frappe.session.user = "mgr.north@crm.vn"
+		void_res = self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="adjust_milestone",
+			milestone_event_id=ms_id,
+			milestone_action="void",
+			note="Đính chính kiểm toán: cần đối chiếu lại bảng công tháng 11",
+		)
+		self.assertFalse(void_res["over_7_days_achieved"])
+
+		reinstate_res = self.mkt_rpc.lifecycle_action(
+			work_item=wi_id,
+			action_type="adjust_milestone",
+			milestone_event_id=ms_id,
+			milestone_action="reinstate",
+			note="Đã đối chiếu bảng công Canon hợp lệ 8 công, khôi phục mốc >7 ngày",
+		)
+		self.assertTrue(reinstate_res["over_7_days_achieved"])
 
 
 if __name__ == "__main__":

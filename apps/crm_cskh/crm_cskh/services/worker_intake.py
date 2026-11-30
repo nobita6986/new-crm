@@ -500,6 +500,17 @@ def add_self_sourced_worker(
 
 		# Phone is completely free to claim! Apply profile details on `CRM Lead`.
 		_apply_lead_profile_fields(lead_name, cleaned, overwrite_existing=created_new_lead)
+		if frappe.db.table_exists("CSKH Worker Phone"):
+			from crm_cskh.services import marketing_import
+
+			marketing_import._record_worker_phones(
+				lead_id=lead_name,
+				primary_raw=str(raw_phone).strip()[:64],
+				primary_canonical=normalized,
+				secondary_raw=cleaned.get("zalo_phone") or None,
+				secondary_canonical=None,
+				actor=actor,
+			)
 
 		now = now_datetime()
 		# Check closed history on this Lead (`NT06`, `NT08`, `NT12`)
@@ -616,7 +627,10 @@ def add_self_sourced_worker(
 			pub_reason = ownership.public_history_reason("assign")
 
 		# Remove any stale orphan claim row and insert authoritative `CSKH Active Claim`
-		frappe.db.delete("CSKH Active Claim", {"lead": lead_name})
+		if callable(getattr(frappe.db, "delete", None)):
+			frappe.db.delete("CSKH Active Claim", {"lead": lead_name})
+		else:
+			frappe.db.sql("delete from `tabCSKH Active Claim` where `lead` = %s", (lead_name,))
 		claim_doc = frappe.get_doc(
 			{
 				"doctype": "CSKH Active Claim",

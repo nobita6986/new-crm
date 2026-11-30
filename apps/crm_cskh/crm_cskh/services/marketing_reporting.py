@@ -1,31 +1,27 @@
 """CRM Marketing per-CSKH Overview, Placement Retention Cohort (A/B/C/D), Constituent Drilldown & .xlsx Export.
 
-Implements Plan §8, §9 and Acceptance Criteria NT16-NT19:
-- Shared filter parser, RBAC scope resolver (`system | team | self | bod`), and unified item-set builders
-  guaranteeing 1:1 count parity between summary cards, per-CSKH rows, Cohort A/B/C/D, constituent drilldown,
-  and `.xlsx` Excel exports.
-- Strict rate semantics (`NT16`):
-  * Denominator == 0 -> `value = None, pct = None, status = "insufficient_data", display_vi = "Chưa xác định"`
-    (never `0%`).
+Implements Plan §8, §9, Acceptance Criteria NT16-NT19, and Remediation Findings `F-MKT-05` & `F-MKT-06`:
+- Database-pushed filtering (`SQL WHERE` pushdown) for RBAC scope (`system | team | self | bod`), date/datetime
+  periods, and all 7 report dimensions (zero full-table Python scans).
+- Unified canonical SQL query definitions shared 1:1 across Overview summary cards, per-CSKH rows, Placement
+  Retention Cohort (`A + B + C + D = N`), server-paginated constituent drilldown (`COUNT(*)` + `LIMIT/OFFSET`),
+  and batched streaming `.xlsx` Excel exports (`EXPORT_DB_BATCH_SIZE = 500`).
+- Strict rate & Cohort semantics (`NT16`, `NT17`):
+  * Denominator == 0 -> `value = None, pct = None, status = "insufficient_data", display_vi = "Chưa xác định"`.
   * Cycle conversion (`Plan §9.4A`): `cycles_reached_gt7d / total_cycles_opened`, always accompanied by
-    `still_in_progress_cycles` (e.g. `14 / 200 = 7.0%`).
+    `still_in_progress_cycles`.
   * Placement retention cohort (`Plan §9.4B`): `N = A + B + C + D` grouped by `Placement.actual_start_date`
     and attributed **uniformly to `owner_at_placement`** even after CareCycle transfer (`NT17`);
     `concluded_coverage_rate = (A + B) / N`;
-    `pass_rate_among_concluded = A / (A + B)` (e.g. `14 / 20 = 70.0%`);
-    `full_cohort_retention_rate = A / N` with `is_finalized = (N > 0 and C == 0 and D == 0)`
-    (`status = "provisional_unconcluded"` whenever `C > 0` or `D > 0`).
-- Live PII redaction (`NT18`):
+    `pass_rate_among_concluded = A / (A + B)`;
+    `full_cohort_retention_rate = A / N` finalized only when `N > 0 and C == 0 and D == 0`.
+- Live PII redaction (`NT18`, `F-MKT-02`):
   * `CSKH BOD Viewer` receives `0 PII` (`allow_pii = False`) across all endpoints and exports.
-  * When a CareCycle is transferred from `Staff A` to `Staff B`, `Staff A` retains Cohort attribution via
-    `owner_at_placement`, while constituent drilldown and export redact worker name/phone (`pii_redacted = True`)
-    **before** applying `search` so `Staff A` cannot probe post-transfer PII.
-- Excel `.xlsx` export (`NT19`):
-  * Built with `openpyxl` (`write_only=True`), neutralizing formula-injection prefixes (`=`, `+`, `-`, `@`,
-    `\t`, `\r`, `\n`, including leading whitespace) with explicit string data type (`data_type='s'`).
-  * Persists an immutable `CSKH Export Job` (`export_format='xlsx'`, `filter_payload_json`, `row_count`,
-    `requested_by`, `requested_at`), stores private `File` with `owner='Administrator'`, and enforces
-    3-stage RBAC on download.
+  * Post-transfer former owners (`Staff A` / `Team 1` after `A -> B` transfer) retain historical `owner_at_placement`
+    attribution while SQL `search` and row serialization redact live PII (`[Đã ẩn PII sau bàn giao]`).
+- Batched Excel `.xlsx` export (`NT19`, `F-MKT-05`):
+  * Streams rows from SQL in chunks of `EXPORT_DB_BATCH_SIZE` directly into `openpyxl.Workbook(write_only=True)`
+    with formula-injection neutralization (`data_type='s'`), logs `CSKH Export Job`, and enforces 3-stage RBAC on download.
 """
 
 from __future__ import annotations
@@ -35,6 +31,8 @@ import io
 import json
 import os
 import secrets
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
@@ -60,10 +58,73 @@ from crm_cskh.services.marketing_import import (
 	normalize_source_group,
 )
 from crm_cskh.services.phone_identity import to_national_vn_phone
-from crm_cskh.v6_models import MIN_MILESTONE_CONFIRMED_WORKDAYS
 
 REDACTED_NAME_AFTER_TRANSFER = "[Đã ẩn PII sau bàn giao]"
 REDACTED_PHONE_AFTER_TRANSFER = "[Đã ẩn PII]"
+EXPORT_DB_BATCH_SIZE = 500
+
+DRILLDOWN_METRIC_ALIASES: dict[str, str] = {
+	"on_time_task_completion_rate": "tasks_completed_on_time_in_period",
+	"conversion_rate": "cycle_conversion:gt7d",
+	"active_cycles": "active_cycles_now",
+	"uncontacted_cycles": "uncontacted_active_cycles_now",
+	"distinct_workers_contacted": "distinct_workers_contacted_in_period",
+	"recorded_attempts": "contact_logs_in_period",
+	"connected_attempts": "connected_logs_in_period",
+	"due_overdue_tasks": "tasks_overdue_now",
+	"interviews_scheduled": "interviews_scheduled_in_period",
+	"interviews_actual": "interviews_attended_actual_in_period",
+	"joining_scheduled": "joining_appointments_in_period",
+	"placements_actual": "new_placements_in_period",
+	"tracking_active": "monitoring_milestone_now",
+	"due_unverified": "verification_due_now",
+	"achieved_over_7_days": "milestones_confirmed_in_period",
+	"cohort_n": "cohort:N",
+	"cohort_a": "cohort:A",
+	"cohort_b": "cohort:B",
+	"cohort_c": "cohort:C",
+	"cohort_d": "cohort:D",
+}
+
+CANONICAL_METRIC_KEYS = frozenset(
+	(
+		"new_workers_in_period",
+		"cycles_opened_in_period",
+		"active_cycles_now",
+		"uncontacted_active_cycles_now",
+		"distinct_workers_contacted_in_period",
+		"contact_logs_in_period",
+		"connected_logs_in_period",
+		"distinct_connected_workers_in_period",
+		"tasks_due_in_period",
+		"tasks_overdue_now",
+		"tasks_completed_on_time_in_period",
+		"interviews_created_in_period",
+		"interviews_scheduled_in_period",
+		"interviews_attended_passed_in_period",
+		"interviews_attended_failed_in_period",
+		"interviews_attended_actual_in_period",
+		"joining_appointments_in_period",
+		"new_placements_in_period",
+		"monitoring_milestone_now",
+		"verification_due_now",
+		"milestones_confirmed_in_period",
+		"resigned_before_milestone_in_period",
+		"active_working_gt7d_now",
+		"ever_gt7d_historical",
+		"cycle_conversion:total",
+		"cycle_conversion:placed",
+		"cycle_conversion:gt7d",
+		"cycle_conversion:in_progress",
+		"cycle_conversion:closed_without_gt7d",
+		"cohort:N",
+		"cohort:A",
+		"cohort:B",
+		"cohort:C",
+		"cohort:D",
+		"cohort:concluded",
+	)
+)
 
 
 @dataclass(frozen=True)
@@ -97,8 +158,10 @@ def _resolve_reporting_actor(actor: str | None = None) -> tuple[str, str, bool, 
 	if _is_system(user) or ROLE_ADMIN in roles:
 		return user, "system", True, None
 	if _is_leader(user):
-		team_users = set(_get_authorized_team_users(user, "team")) | {user}
-		return user, "team", True, team_users
+		if _team_bounds(user) is not None:
+			team_users = set(_get_authorized_team_users(user, "team")) | {user}
+			return user, "team", True, team_users
+		return user, "self", True, {user}
 	if _is_staff(user):
 		return user, "self", True, {user}
 	if ROLE_BOD in roles:
@@ -130,6 +193,8 @@ def build_filter_spec(
 	cycle_source_group: str | None = None,
 	source_group: str | None = None,
 	initial_source_group: str | None = None,
+	source: str | None = None,
+	source_mode: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	receiving_unit: str | None = None,
@@ -158,15 +223,24 @@ def build_filter_spec(
 
 	team_val = parse_optional_str(team, "Tham số team không hợp lệ.")
 	staff_val = parse_optional_str(staff, "Tham số staff không hợp lệ.")
+	src_unified = parse_optional_str(source, "Tham số source không hợp lệ.")
+	src_mode_val = (
+		(parse_optional_str(source_mode, "Tham số source_mode không hợp lệ.") or "cycle").strip().lower()
+	)
 	cyc_src = parse_optional_str(cycle_source_group or source_group, "Tham số nguồn đợt không hợp lệ.")
 	init_src = parse_optional_str(initial_source_group, "Tham số nguồn gốc ban đầu không hợp lệ.")
+	if src_unified:
+		if src_mode_val == "original" and not init_src:
+			init_src = src_unified
+		elif src_mode_val != "original" and not cyc_src:
+			cyc_src = src_unified
+
 	camp_val = parse_optional_str(campaign, "Tham số chiến dịch không hợp lệ.")
 	ref_val = parse_optional_str(referrer, "Tham số CTV không hợp lệ.")
 	unit_val = parse_optional_str(receiving_unit, "Tham số đơn vị tiếp nhận không hợp lệ.")
 	comp_val = parse_optional_str(receiving_company, "Tham số công ty tiếp nhận không hợp lệ.")
 	iz_val = parse_optional_str(industrial_zone, "Tham số khu công nghiệp không hợp lệ.")
 
-	# Enforce team filter narrowing
 	eff_allowed = set(allowed_users) if allowed_users is not None else None
 	if team_val:
 		if frappe.db.table_exists("CRM Sales Hierarchy") and frappe.db.exists(
@@ -178,7 +252,7 @@ def build_filter_spec(
 					"""
 					select distinct `user`
 					from `tabCRM Sales Hierarchy`
-					where `lft` >= %s and `rgt` <= %s and `enabled` = 1 and coalesce(`user`, '') != ''
+					where `lft` >= %s and `rgt` <= %s and coalesce(`user`, '') != ''
 					""",
 					(bounds["lft"], bounds["rgt"]),
 					as_dict=True,
@@ -197,6 +271,10 @@ def build_filter_spec(
 		eff_allowed = {user}
 	elif staff_val:
 		if eff_allowed is not None and staff_val not in eff_allowed:
+			if role_profile == "team" and not team_val:
+				raise Forbidden(
+					"Quản lý nhóm chỉ được truy vấn hoặc xuất dữ liệu của nhân viên thuộc nhóm mình."
+				)
 			eff_allowed = set()
 		else:
 			eff_allowed = {staff_val}
@@ -221,6 +299,16 @@ def build_filter_spec(
 		role_profile=role_profile,
 		allow_pii=allow_pii,
 		allowed_users=eff_allowed,
+	)
+
+
+def _with_staff_override(spec: MarketingFilterSpec, staff_override: str | None) -> MarketingFilterSpec:
+	if not staff_override:
+		return spec
+	if spec.allowed_users is not None and staff_override not in spec.allowed_users:
+		return MarketingFilterSpec(**{**spec.__dict__, "staff": staff_override, "allowed_users": set()})
+	return MarketingFilterSpec(
+		**{**spec.__dict__, "staff": staff_override, "allowed_users": {staff_override}}
 	)
 
 
@@ -284,821 +372,1186 @@ def _user_in_scope(user_id: str | None, spec: MarketingFilterSpec) -> bool:
 	return str(user_id) in spec.allowed_users
 
 
-def _dt_in_period(val: object, spec: MarketingFilterSpec) -> bool:
-	if not val:
-		return False
-	try:
-		dt = get_datetime(val) if not isinstance(val, datetime) else val
-	except Exception:
-		return False
-	if dt is None:
-		return False
-	return spec.period_start_dt <= dt < spec.period_end_dt_exclusive
+# ---------------------------------------------------------------------------
+# Portable SQL Expressions & Predicates (MariaDB 11.8 + SQLite Test Harness)
+# ---------------------------------------------------------------------------
 
 
-def _date_in_period(val: object, spec: MarketingFilterSpec) -> bool:
-	if not val:
-		return False
-	try:
-		d = getdate(val)
-	except Exception:
-		return False
-	if d is None:
-		return False
-	return spec.date_from <= d <= spec.date_to
+def _col(doctype: str, alias: str, field: str, default_sql: str = "null") -> str:
+	if frappe.db.table_exists(doctype) and frappe.db.has_column(doctype, field):
+		return f"`{alias}`.`{field}`"
+	return default_sql
 
 
-def _load_marketing_dataset(spec: MarketingFilterSpec) -> dict[str, object]:
-	"""Load relational tables for unified filtering across Overview, Cohort, Drilldown, and Export."""
-	lead_cols = ["name", "lead_name", "first_name", "mobile_no", "source", "creation"]
-	for c in (
-		"cskh_worker_code",
-		"cskh_initial_source_group",
-		"cskh_initial_source_detail",
-		"cskh_initial_referrer",
-		"cskh_do_not_contact",
-	):
-		if frappe.db.has_column("CRM Lead", c):
-			lead_cols.append(c)
-	leads_raw = frappe.db.get_all("CRM Lead", fields=lead_cols) if frappe.db.table_exists("CRM Lead") else []
-	leads_by_id = {str(r["name"]): r for r in (leads_raw or [])}
-
-	wi_cols = [
-		"name",
-		"lead",
-		"campaign",
-		"status",
-		"assigned_to",
-		"assigned_at",
-		"owner_at_close",
-		"closed_by",
-		"closed_at",
-		"attempt_count",
-		"connected_attempt_count",
-		"next_action_due",
-		"creation",
-	]
-	for c in (
-		"cycle_number",
-		"cycle_source_group",
-		"source_type",
-		"acquisition_channel",
-		"referrer",
-		"receiving_unit",
-		"target_factory",
-		"target_industrial_zone",
-		"worker_stage",
-		"placement",
-		"has_gt7d_milestone",
-		"legacy_7d_rule",
-		"workdays_completed",
-	):
-		if frappe.db.has_column("CSKH Work Item", c):
-			wi_cols.append(c)
-	wis_raw = (
-		frappe.db.get_all("CSKH Work Item", fields=wi_cols)
-		if frappe.db.table_exists("CSKH Work Item")
-		else []
-	)
-	wis_by_id = {str(r["name"]): r for r in (wis_raw or [])}
-
-	placements_raw = (
-		frappe.db.get_all(
-			"CSKH Placement",
-			fields=[
-				"name",
-				"work_item",
-				"lead",
-				"campaign",
-				"cycle_source_group",
-				"referrer",
-				"joining_appointment",
-				"receiving_unit",
-				"receiving_company",
-				"industrial_zone",
-				"position_shift",
-				"actual_start_date",
-				"owner_at_placement",
-				"team_at_placement",
-				"employment_status",
-				"latest_confirmed_days",
-				"latest_check_date",
-				"expected_milestone_check_date",
-				"has_effective_milestone",
-				"effective_milestone",
-				"resigned_date",
-				"resignation_reason",
-				"closure_type",
-				"creation",
-			],
-		)
-		if frappe.db.table_exists("CSKH Placement")
-		else []
-	)
-	placements_by_id = {str(r["name"]): r for r in (placements_raw or [])}
-	placement_by_wi = {str(r["work_item"]): r for r in (placements_raw or []) if r.get("work_item")}
-
-	milestones_raw = (
-		frappe.db.get_all(
-			"CSKH Milestone Event",
-			filters={"status": "effective"},
-			fields=[
-				"name",
-				"placement",
-				"work_item",
-				"lead",
-				"confirmed_days_at_milestone",
-				"achieved_date",
-				"confirmed_at",
-				"confirmed_by",
-				"credited_owner",
-				"is_late_post_resignation",
-			],
-		)
-		if frappe.db.table_exists("CSKH Milestone Event")
-		else []
-	)
-	milestone_by_placement = {str(r["placement"]): r for r in (milestones_raw or []) if r.get("placement")}
-
-	interviews_raw = (
-		frappe.db.get_all(
-			"CSKH Interview Appointment",
-			fields=[
-				"name",
-				"work_item",
-				"lead",
-				"campaign",
-				"receiving_unit",
-				"receiving_company",
-				"industrial_zone",
-				"scheduled_at",
-				"attended_at",
-				"status",
-				"owner_user",
-				"result_owner",
-				"reschedule_count",
-				"creation",
-			],
-		)
-		if frappe.db.table_exists("CSKH Interview Appointment")
-		else []
-	)
-
-	joinings_raw = (
-		frappe.db.get_all(
-			"CSKH Joining Appointment",
-			fields=[
-				"name",
-				"work_item",
-				"lead",
-				"campaign",
-				"receiving_unit",
-				"receiving_company",
-				"industrial_zone",
-				"expected_start_date",
-				"status",
-				"owner_user",
-				"placement",
-				"creation",
-			],
-		)
-		if frappe.db.table_exists("CSKH Joining Appointment")
-		else []
-	)
-
-	att_cols = [
-		"name",
-		"work_item",
-		"lead",
-		"campaign",
-		"performed_by",
-		"owner_at_attempt",
-		"occurred_at",
-		"recorded_at",
-		"channel",
-		"outcome_code",
-		"connected_snapshot",
-		"contact_attempt_snapshot",
-	]
-	attempts_raw = (
-		frappe.db.get_all("CSKH Contact Attempt", fields=att_cols)
-		if frappe.db.table_exists("CSKH Contact Attempt")
-		else []
-	)
-	# Exclude voided attempts if `CSKH Attempt Correction` exists
-	voided_attempts: set[str] = set()
-	if frappe.db.table_exists("CSKH Attempt Correction"):
-		void_rows = frappe.db.get_all(
-			"CSKH Attempt Correction",
-			filters={"action": "void", "status": "approved"},
-			pluck="attempt",
-		)
-		voided_attempts = {str(a) for a in (void_rows or []) if a}
-	effective_attempts = [a for a in (attempts_raw or []) if str(a["name"]) not in voided_attempts]
-
-	task_cols = ["name", "status", "due_date", "assigned_to", "modified", "creation"]
-	for c in ("cskh_work_item", "cskh_is_followup", "cskh_task_type", "cskh_completed_attempt"):
-		if frappe.db.has_column("CRM Task", c):
-			task_cols.append(c)
-	tasks_raw = (
-		frappe.db.get_all("CRM Task", filters={"cskh_is_followup": 1}, fields=task_cols)
-		if frappe.db.table_exists("CRM Task") and frappe.db.has_column("CRM Task", "cskh_is_followup")
-		else []
-	)
-
-	user_names: dict[str, str] = {}
-	if frappe.db.table_exists("User"):
-		for u in frappe.db.get_all("User", fields=["name", "full_name", "enabled"]):
-			user_names[str(u["name"])] = str(u.get("full_name") or u["name"])
-
-	return {
-		"leads_by_id": leads_by_id,
-		"wis_by_id": wis_by_id,
-		"placements_by_id": placements_by_id,
-		"placement_by_wi": placement_by_wi,
-		"milestones": milestones_raw or [],
-		"milestone_by_placement": milestone_by_placement,
-		"interviews": interviews_raw or [],
-		"joinings": joinings_raw or [],
-		"attempts": effective_attempts,
-		"tasks": tasks_raw or [],
-		"user_names": user_names,
-	}
+def _sql_source_group_expr(primary_expr: str, fallback_expr: str = "''") -> str:
+	"""SQL equivalent of `normalize_source_group(primary, fallback)` for DB-side filter & GROUP BY pushdown."""
+	probe = f"lower(coalesce(nullif({fallback_expr}, ''), {primary_expr}, ''))"
+	return f"""(case
+		when coalesce({primary_expr}, '') in ('facebook_ads', 'tiktok_ads', 'ctv_referral', 'resigned_recare', 'self_sourced', 'other')
+			then {primary_expr}
+		when {probe} like '%%facebook%%' or {probe} in ('fb', 'fb ads') then 'facebook_ads'
+		when {probe} like '%%tiktok%%' or {probe} like '%%tik tok%%' then 'tiktok_ads'
+		when {probe} like '%%ctv%%' or {probe} like '%%cong tac vien%%' or {probe} like '%%cộng tác viên%%'
+			or {probe} like '%%gioi thieu%%' or {probe} like '%%giới thiệu%%' then 'ctv_referral'
+		when {probe} like '%%cham soc lai%%' or {probe} like '%%chăm sóc lại%%' or {probe} like '%%recare%%'
+			or {probe} like '%%da nghi%%' or {probe} like '%%đã nghỉ%%' then 'resigned_recare'
+		when coalesce({primary_expr}, '') = 'self_sourced' or {probe} like '%%tu khai thac%%'
+			or {probe} like '%%tự khai thác%%' or {probe} like '%%self%%' then 'self_sourced'
+		else 'other'
+	end)"""
 
 
-def _cycle_matches_dimension_filters(
-	wi: dict,
-	lead: dict | None,
-	plc: dict | None,
+def _sql_cycle_source_expr(wi_alias: str = "wi") -> str:
+	c_sg = _col("CSKH Work Item", wi_alias, "cycle_source_group", "''")
+	c_st = _col("CSKH Work Item", wi_alias, "source_type", "''")
+	c_ac = _col("CSKH Work Item", wi_alias, "acquisition_channel", "''")
+	return _sql_source_group_expr(f"coalesce(nullif({c_sg}, ''), {c_st})", c_ac)
+
+
+def _sql_initial_source_expr(lead_alias: str = "l") -> str:
+	l_isg = _col("CRM Lead", lead_alias, "cskh_initial_source_group", "''")
+	l_src = _col("CRM Lead", lead_alias, "source", "''")
+	return _sql_source_group_expr(l_isg, l_src)
+
+
+def _sql_cohort_bucket_expr(
+	plc_alias: str = "p", ms_alias: str = "ms", *, as_of_iso: str
+) -> tuple[str, list[object]]:
+	"""Canonical SQL `CASE` classifying `CSKH Placement` into mutually exclusive `A | B | C | D` (`NT16`, `NT17`)."""
+	expr = f"""(case
+		when `{ms_alias}`.`name` is not null or coalesce(`{plc_alias}`.`has_effective_milestone`, 0) = 1 then 'A'
+		when coalesce(`{plc_alias}`.`employment_status`, 'working') = 'resigned'
+			and coalesce(`{plc_alias}`.`closure_type`, '') in ('resigned_before_milestone', 'transferred_factory') then 'B'
+		when coalesce(`{plc_alias}`.`closure_type`, '') = 'resigned_unverified' then 'D'
+		when `{plc_alias}`.`expected_milestone_check_date` is not null
+			and `{plc_alias}`.`expected_milestone_check_date` != ''
+			and `{plc_alias}`.`expected_milestone_check_date` <= %s then 'D'
+		else 'C'
+	end)"""
+	return expr, [as_of_iso]
+
+
+def _append_owner_scope_sql(
+	clauses: list[str],
+	params: list[object],
+	owner_expr: str,
 	spec: MarketingFilterSpec,
-) -> bool:
-	if spec.campaign and str(wi.get("campaign") or "") != spec.campaign:
-		return False
-	eff_cyc_src = normalize_source_group(
-		wi.get("cycle_source_group") or wi.get("source_type"),
-		wi.get("acquisition_channel"),
-	)
-	if spec.cycle_source_group and eff_cyc_src != spec.cycle_source_group:
-		return False
+) -> None:
+	if spec.allowed_users is None:
+		return
+	if not spec.allowed_users:
+		clauses.append("1=0")
+		return
+	ordered = sorted(spec.allowed_users)
+	if len(ordered) == 1:
+		clauses.append(f"{owner_expr} = %s")
+		params.append(ordered[0])
+	else:
+		ph = ", ".join(["%s"] * len(ordered))
+		clauses.append(f"{owner_expr} in ({ph})")
+		params.extend(ordered)
+
+
+def _append_dimension_filters_sql(
+	clauses: list[str],
+	params: list[object],
+	spec: MarketingFilterSpec,
+	*,
+	wi_alias: str = "wi",
+	lead_alias: str = "l",
+	plc_alias: str = "p",
+	has_plc_join: bool = True,
+) -> None:
+	if spec.campaign:
+		clauses.append(f"coalesce(`{wi_alias}`.`campaign`, '') = %s")
+		params.append(spec.campaign)
+	if spec.cycle_source_group:
+		clauses.append(f"{_sql_cycle_source_expr(wi_alias)} = %s")
+		params.append(spec.cycle_source_group)
 	if spec.initial_source_group:
-		init_raw = (lead or {}).get("cskh_initial_source_group") or (lead or {}).get("source")
-		eff_init_src = normalize_source_group(init_raw)
-		if eff_init_src != spec.initial_source_group:
-			return False
+		clauses.append(f"{_sql_initial_source_expr(lead_alias)} = %s")
+		params.append(spec.initial_source_group)
 	if spec.referrer:
-		wi_ref = str(wi.get("referrer") or (plc or {}).get("referrer") or "")
-		if wi_ref != spec.referrer:
-			return False
+		wi_ref = _col("CSKH Work Item", wi_alias, "referrer", "''")
+		plc_ref = _col("CSKH Placement", plc_alias, "referrer", "''") if has_plc_join else "''"
+		clauses.append(f"coalesce(nullif({wi_ref}, ''), nullif({plc_ref}, ''), '') = %s")
+		params.append(spec.referrer)
 	if spec.receiving_unit:
-		u = str((plc or {}).get("receiving_unit") or wi.get("receiving_unit") or "")
-		if u != spec.receiving_unit:
-			return False
+		wi_u = _col("CSKH Work Item", wi_alias, "receiving_unit", "''")
+		plc_u = _col("CSKH Placement", plc_alias, "receiving_unit", "''") if has_plc_join else "''"
+		clauses.append(f"coalesce(nullif({plc_u}, ''), nullif({wi_u}, ''), '') = %s")
+		params.append(spec.receiving_unit)
 	if spec.receiving_company:
-		comp = str((plc or {}).get("receiving_company") or wi.get("target_factory") or "").strip().lower()
-		if spec.receiving_company.strip().lower() not in comp:
-			return False
+		wi_fc = _col("CSKH Work Item", wi_alias, "target_factory", "''")
+		plc_fc = _col("CSKH Placement", plc_alias, "receiving_company", "''") if has_plc_join else "''"
+		clauses.append(f"lower(coalesce(nullif({plc_fc}, ''), nullif({wi_fc}, ''), '')) like %s")
+		params.append(f"%{spec.receiving_company.strip().lower()}%")
 	if spec.industrial_zone:
-		iz = str((plc or {}).get("industrial_zone") or wi.get("target_industrial_zone") or "").strip().lower()
-		if spec.industrial_zone.strip().lower() not in iz:
-			return False
-	return True
+		wi_iz = _col("CSKH Work Item", wi_alias, "target_industrial_zone", "''")
+		plc_iz = _col("CSKH Placement", plc_alias, "industrial_zone", "''") if has_plc_join else "''"
+		clauses.append(f"lower(coalesce(nullif({plc_iz}, ''), nullif({wi_iz}, ''), '')) like %s")
+		params.append(f"%{spec.industrial_zone.strip().lower()}%")
 
 
-def _classify_placement_cohort_bucket(
-	plc: dict,
-	eff_ms: dict | None,
-	as_of_date: date,
+def _sql_live_pii_visible_pred(spec: MarketingFilterSpec, wi_alias: str = "wi") -> tuple[str, list[object]]:
+	"""SQL predicate matching `_can_actor_see_live_pii` so DB-side `search` NEVER leaks post-transfer PII (`NT18`)."""
+	if not spec.allow_pii or spec.role_profile == "bod":
+		return "1=0", []
+	if spec.role_profile == "system":
+		return "1=1", []
+	owner_close_col = _col("CSKH Work Item", wi_alias, "owner_at_close", "''")
+	closed_by_col = _col("CSKH Work Item", wi_alias, "closed_by", "''")
+	if spec.role_profile == "team":
+		# Team scope comes from actor's own team hierarchy (NOT narrowed `spec.allowed_users` when filtering a staff row)
+		actor_team_users = sorted(set(_get_authorized_team_users(spec.actor, "team")) | {spec.actor})
+		ph = ", ".join(["%s"] * len(actor_team_users))
+		sql_pred = (
+			f"((`{wi_alias}`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold') "
+			f"and coalesce(`{wi_alias}`.`assigned_to`, '') in ({ph})) "
+			f"or (`{wi_alias}`.`status` not in ('queued', 'assigned', 'in_progress', 'on_hold') "
+			f"and coalesce(nullif(`{wi_alias}`.`assigned_to`, ''), nullif({owner_close_col}, ''), {closed_by_col}, '') in ({ph})))"
+		)
+		return sql_pred, [*actor_team_users, *actor_team_users]
+	# `self` (Staff): ONLY sees PII if currently assigned (`assigned_to == actor`) or closed with `owner_at_close == actor`
+	sql_pred = (
+		f"((`{wi_alias}`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold') "
+		f"and coalesce(`{wi_alias}`.`assigned_to`, '') = %s) "
+		f"or (`{wi_alias}`.`status` not in ('queued', 'assigned', 'in_progress', 'on_hold') "
+		f"and coalesce(nullif({owner_close_col}, ''), {closed_by_col}, '') = %s))"
+	)
+	return sql_pred, [spec.actor, spec.actor]
+
+
+def _append_redaction_safe_search_sql(
+	clauses: list[str],
+	params: list[object],
+	search: str | None,
+	spec: MarketingFilterSpec,
+	*,
+	wi_alias: str = "wi",
+	lead_alias: str = "l",
+	plc_alias: str = "p",
+	has_plc_join: bool = True,
+) -> None:
+	if not search or not str(search).strip():
+		return
+	q = str(search).strip().lower()
+	like_q = f"%{q}%"
+
+	w_code_col = _col("CRM Lead", lead_alias, "cskh_worker_code", "''")
+	wi_fc = _col("CSKH Work Item", wi_alias, "target_factory", "''")
+	wi_iz = _col("CSKH Work Item", wi_alias, "target_industrial_zone", "''")
+	plc_fc = _col("CSKH Placement", plc_alias, "receiving_company", "''") if has_plc_join else "''"
+	plc_iz = _col("CSKH Placement", plc_alias, "industrial_zone", "''") if has_plc_join else "''"
+
+	or_parts = [
+		f"lower(coalesce(nullif({w_code_col}, ''), 'WKR-' || `{lead_alias}`.`name`)) like %s"
+		if False
+		else f"lower(coalesce({w_code_col}, '')) like %s",
+		f"lower(coalesce(`{lead_alias}`.`name`, '')) like %s",
+		f"lower(coalesce(`{wi_alias}`.`name`, '')) like %s",
+		f"lower(coalesce(nullif({plc_fc}, ''), {wi_fc}, '')) like %s",
+		f"lower(coalesce(nullif({plc_iz}, ''), {wi_iz}, '')) like %s",
+	]
+	sub_params: list[object] = [like_q, like_q.replace("wkr-", ""), like_q, like_q, like_q]
+
+	if spec.allow_pii and spec.role_profile != "bod":
+		pii_pred, pii_params = _sql_live_pii_visible_pred(spec, wi_alias=wi_alias)
+		or_parts.append(
+			f"({pii_pred} and ("
+			f"lower(coalesce(nullif(`{lead_alias}`.`lead_name`, ''), `{lead_alias}`.`first_name`, '')) like %s "
+			f"or lower(coalesce(`{lead_alias}`.`mobile_no`, '')) like %s "
+			f"or replace(coalesce(`{lead_alias}`.`mobile_no`, ''), '+84', '0') like %s))"
+		)
+		sub_params.extend([*pii_params, like_q, like_q, like_q])
+		if q in REDACTED_NAME_AFTER_TRANSFER.lower() or q in REDACTED_PHONE_AFTER_TRANSFER.lower():
+			inv_pred, inv_params = _sql_live_pii_visible_pred(spec, wi_alias=wi_alias)
+			or_parts.append(f"(not ({inv_pred}))")
+			sub_params.extend(inv_params)
+
+	clauses.append("(" + " or ".join(or_parts) + ")")
+	params.extend(sub_params)
+
+
+def _base_cycle_joins_sql(
+	*,
+	include_plc: bool = True,
+	include_eff_ms: bool = True,
+	plc_inner: bool = False,
 ) -> str:
-	"""Classify a `CSKH Placement` into mutually exclusive Cohort buckets `A | B | C | D` (`Plan §9.4B`)."""
-	has_ms = bool(eff_ms) or bool(cint(plc.get("has_effective_milestone")))
+	has_lead = frappe.db.table_exists("CRM Lead")
+	has_plc = include_plc and frappe.db.table_exists("CSKH Placement")
+	has_ms = has_plc and include_eff_ms and frappe.db.table_exists("CSKH Milestone Event")
+
+	parts = []
+	if has_lead:
+		parts.append("left join `tabCRM Lead` `l` on `l`.`name` = `wi`.`lead`")
+	if has_plc:
+		join_kw = "inner join" if plc_inner else "left join"
+		parts.append(f"{join_kw} `tabCSKH Placement` `p` on `p`.`work_item` = `wi`.`name`")
 	if has_ms:
-		return "A"
-	emp_st = str(plc.get("employment_status") or "working")
-	c_type = str(plc.get("closure_type") or "")
-	if emp_st == "resigned" and c_type in ("resigned_before_milestone", "transferred_factory"):
-		return "B"
-	if c_type == "resigned_unverified":
-		return "D"
-	exp_chk = plc.get("expected_milestone_check_date")
-	if exp_chk:
-		try:
-			if as_of_date >= getdate(exp_chk):
-				return "D"
-		except Exception:
-			pass
-	return "C"
+		parts.append(
+			"left join `tabCSKH Milestone Event` `ms` on `ms`.`placement` = `p`.`name` and `ms`.`status` = 'effective'"
+		)
+	return "\n".join(parts)
 
 
-def _can_actor_see_live_pii(wi: dict | None, spec: MarketingFilterSpec) -> bool:
-	"""Enforce `0 PII` for BOD and post-transfer PII redaction for former owners (`NT18`, `§9.6`)."""
+@dataclass
+class _MetricSqlPlan:
+	available: bool
+	from_sql: str
+	where_sql: str
+	params: list[object]
+	attributed_user_expr: str
+	cohort_bucket_expr: str
+	order_by_sql: str
+	has_plc_join: bool
+	has_ms_join: bool
+	extra_select_sql: str = ""
+
+
+def _resolve_metric_key(raw_key: str) -> str:
+	resolved = DRILLDOWN_METRIC_ALIASES.get(raw_key, raw_key)
+	if resolved not in CANONICAL_METRIC_KEYS:
+		raise InvalidRequest(f"Mã chỉ số drilldown '{raw_key}' không hợp lệ.")
+	return resolved
+
+
+def _build_metric_sql_plan(
+	resolved_key: str,
+	spec: MarketingFilterSpec,
+	*,
+	staff_override: str | None = None,
+	search: str | None = None,
+) -> _MetricSqlPlan:
+	"""Construct the single authoritative parameterized SQL plan for `resolved_key` (`F-MKT-05`, `F-MKT-06`)."""
+	eff_spec = _with_staff_override(spec, staff_override)
+	if not frappe.db.table_exists("CSKH Work Item"):
+		return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+	if eff_spec.allowed_users is not None and len(eff_spec.allowed_users) == 0:
+		return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+
+	p_start_str = eff_spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+	p_end_str = eff_spec.period_end_dt_exclusive.strftime("%Y-%m-%d %H:%M:%S")
+	d_from_str = eff_spec.date_from.isoformat()
+	d_to_str = eff_spec.date_to.isoformat()
+	as_of_dt_str = eff_spec.as_of_dt.strftime("%Y-%m-%d %H:%M:%S")
+	as_of_d_str = eff_spec.as_of_date.isoformat()
+
+	has_plc = frappe.db.table_exists("CSKH Placement")
+	has_ms = has_plc and frappe.db.table_exists("CSKH Milestone Event")
+	dnc_col = _col("CRM Lead", "l", "cskh_do_not_contact", "0")
+	owner_close_col = _col("CSKH Work Item", "wi", "owner_at_close", "''")
+	closed_by_col = _col("CSKH Work Item", "wi", "closed_by", "''")
+	hist_owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), nullif({closed_by_col}, ''), '')"
+	opened_dt_expr = "coalesce(nullif(`wi`.`assigned_at`, ''), `wi`.`creation`)"
+
+	clauses: list[str] = ["1=1"]
+	params: list[object] = []
+
+	# --- Family 1: CareCycle-anchored metrics ---
+	if resolved_key in (
+		"cycles_opened_in_period",
+		"cycle_conversion:total",
+		"cycle_conversion:placed",
+		"cycle_conversion:gt7d",
+		"cycle_conversion:in_progress",
+		"cycle_conversion:closed_without_gt7d",
+		"new_workers_in_period",
+		"active_cycles_now",
+		"uncontacted_active_cycles_now",
+		"ever_gt7d_historical",
+	):
+		from_sql = f"`tabCSKH Work Item` `wi`\n{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
+
+		if resolved_key == "new_workers_in_period":
+			if not frappe.db.table_exists("CRM Lead"):
+				return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+			attr_expr = hist_owner_expr
+			clauses.append(f"{opened_dt_expr} >= %s and {opened_dt_expr} < %s")
+			params.extend([p_start_str, p_end_str])
+			clauses.append("`l`.`creation` >= %s and `l`.`creation` < %s")
+			params.extend([p_start_str, p_end_str])
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+			# Deduplicate 1 row per `lead` in SQL (earliest opened qualifying cycle in period)
+			sub_clauses: list[str] = ["`wi_d`.`lead` = `wi`.`lead`"]
+			sub_params: list[object] = []
+			sub_opened = "coalesce(nullif(`wi_d`.`assigned_at`, ''), `wi_d`.`creation`)"
+			sub_clauses.append(f"{sub_opened} >= %s and {sub_opened} < %s")
+			sub_params.extend([p_start_str, p_end_str])
+			sub_owner_close = _col("CSKH Work Item", "wi_d", "owner_at_close", "''")
+			sub_closed_by = _col("CSKH Work Item", "wi_d", "closed_by", "''")
+			sub_hist_owner = f"coalesce(nullif(`wi_d`.`assigned_to`, ''), nullif({sub_owner_close}, ''), nullif({sub_closed_by}, ''), '')"
+			_append_owner_scope_sql(sub_clauses, sub_params, sub_hist_owner, eff_spec)
+			_append_dimension_filters_sql(
+				sub_clauses,
+				sub_params,
+				eff_spec,
+				wi_alias="wi_d",
+				lead_alias="l",
+				plc_alias="p_d",
+				has_plc_join=has_plc,
+			)
+			plc_sub_join = (
+				"left join `tabCSKH Placement` `p_d` on `p_d`.`work_item` = `wi_d`.`name`" if has_plc else ""
+			)
+			clauses.append(
+				f"`wi`.`name` = (select `wi_d`.`name` from `tabCSKH Work Item` `wi_d` {plc_sub_join} "
+				f"where {' and '.join(sub_clauses)} order by {sub_opened} asc, `wi_d`.`name` asc limit 1)"
+			)
+			params.extend(sub_params)
+			order_by = f"{opened_dt_expr} desc, `wi`.`name` desc"
+
+		elif resolved_key in (
+			"cycles_opened_in_period",
+			"cycle_conversion:total",
+			"cycle_conversion:placed",
+			"cycle_conversion:gt7d",
+			"cycle_conversion:in_progress",
+			"cycle_conversion:closed_without_gt7d",
+		):
+			attr_expr = hist_owner_expr
+			clauses.append(f"{opened_dt_expr} >= %s and {opened_dt_expr} < %s")
+			params.extend([p_start_str, p_end_str])
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+			has_gt7d_sql = (
+				"(`ms`.`name` is not null or coalesce(`p`.`has_effective_milestone`, 0) = 1)"
+				if has_ms
+				else ("coalesce(`p`.`has_effective_milestone`, 0) = 1" if has_plc else "1=0")
+			)
+			in_prog_sql = "`wi`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold') " + (
+				"and (`p`.`name` is null or coalesce(`p`.`employment_status`, 'working') = 'working')"
+				if has_plc
+				else ""
+			)
+			if resolved_key == "cycle_conversion:placed":
+				if not has_plc:
+					return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+				clauses.append("`p`.`name` is not null")
+			elif resolved_key == "cycle_conversion:gt7d":
+				clauses.append(has_gt7d_sql)
+			elif resolved_key == "cycle_conversion:in_progress":
+				clauses.append(f"(not ({has_gt7d_sql}) and ({in_prog_sql}))")
+			elif resolved_key == "cycle_conversion:closed_without_gt7d":
+				clauses.append(f"(not ({has_gt7d_sql}) and not ({in_prog_sql}))")
+			order_by = f"{opened_dt_expr} desc, `wi`.`name` desc"
+
+		elif resolved_key in ("active_cycles_now", "uncontacted_active_cycles_now"):
+			attr_expr = "coalesce(`wi`.`assigned_to`, '')"
+			clauses.append("`wi`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold')")
+			clauses.append(f"coalesce({dnc_col}, 0) = 0")
+			if resolved_key == "uncontacted_active_cycles_now":
+				clauses.append("coalesce(`wi`.`attempt_count`, 0) = 0")
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+			order_by = "coalesce(`wi`.`assigned_at`, `wi`.`creation`) desc, `wi`.`name` desc"
+
+		else:  # ever_gt7d_historical
+			wi_ms_col = _col("CSKH Work Item", "wi", "has_gt7d_milestone", "0")
+			if has_ms:
+				attr_expr = f"coalesce(nullif(`ms`.`credited_owner`, ''), nullif(`p`.`owner_at_placement`, ''), {hist_owner_expr})"
+				clauses.append(f"(`ms`.`name` is not null or coalesce({wi_ms_col}, 0) = 1)")
+			elif has_plc:
+				attr_expr = f"coalesce(nullif(`p`.`owner_at_placement`, ''), {hist_owner_expr})"
+				clauses.append(f"coalesce({wi_ms_col}, 0) = 1")
+			else:
+				attr_expr = hist_owner_expr
+				clauses.append(f"coalesce({wi_ms_col}, 0) = 1")
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+			order_by = "`wi`.`creation` desc, `wi`.`name` desc"
+
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
+		return _MetricSqlPlan(
+			True, from_sql, " and ".join(clauses), params, attr_expr, "null", order_by, has_plc, has_ms
+		)
+
+	# --- Family 2: Contact Attempts in period (`performed_by`) ---
+	if resolved_key in (
+		"contact_logs_in_period",
+		"connected_logs_in_period",
+		"distinct_workers_contacted_in_period",
+		"distinct_connected_workers_in_period",
+	):
+		if not frappe.db.table_exists("CSKH Contact Attempt"):
+			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+		from_sql = (
+			"`tabCSKH Contact Attempt` `att`\n"
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `att`.`work_item`\n"
+			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		)
+		att_snap_col = _col("CSKH Contact Attempt", "att", "contact_attempt_snapshot", "1")
+		conn_snap_col = _col("CSKH Contact Attempt", "att", "connected_snapshot", "0")
+		attr_expr = "coalesce(`att`.`performed_by`, '')"
+
+		clauses.append(f"coalesce({att_snap_col}, 1) = 1")
+		clauses.append("`att`.`occurred_at` >= %s and `att`.`occurred_at` < %s")
+		params.extend([p_start_str, p_end_str])
+		if frappe.db.table_exists("CSKH Attempt Correction"):
+			clauses.append(
+				"not exists (select 1 from `tabCSKH Attempt Correction` `ac_v` "
+				"where `ac_v`.`attempt` = `att`.`name` and `ac_v`.`action` = 'void' and `ac_v`.`status` = 'approved')"
+			)
+		if resolved_key in ("connected_logs_in_period", "distinct_connected_workers_in_period"):
+			clauses.append(f"coalesce({conn_snap_col}, 0) = 1")
+		_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
+
+		if resolved_key in ("distinct_workers_contacted_in_period", "distinct_connected_workers_in_period"):
+			sub_c: list[str] = [
+				"`wi2`.`lead` = `wi`.`lead`",
+				f"coalesce({_col('CSKH Contact Attempt', 'att2', 'contact_attempt_snapshot', '1')}, 1) = 1",
+				"`att2`.`occurred_at` >= %s and `att2`.`occurred_at` < %s",
+			]
+			sub_p: list[object] = [p_start_str, p_end_str]
+			if frappe.db.table_exists("CSKH Attempt Correction"):
+				sub_c.append(
+					"not exists (select 1 from `tabCSKH Attempt Correction` `ac_v2` "
+					"where `ac_v2`.`attempt` = `att2`.`name` and `ac_v2`.`action` = 'void' and `ac_v2`.`status` = 'approved')"
+				)
+			if resolved_key == "distinct_connected_workers_in_period":
+				sub_c.append(
+					f"coalesce({_col('CSKH Contact Attempt', 'att2', 'connected_snapshot', '0')}, 0) = 1"
+				)
+			_append_owner_scope_sql(sub_c, sub_p, "coalesce(`att2`.`performed_by`, '')", eff_spec)
+			_append_dimension_filters_sql(
+				sub_c, sub_p, eff_spec, wi_alias="wi2", lead_alias="l", plc_alias="p2", has_plc_join=has_plc
+			)
+			plc2_join = (
+				"left join `tabCSKH Placement` `p2` on `p2`.`work_item` = `wi2`.`name`" if has_plc else ""
+			)
+			clauses.append(
+				f"`att`.`name` = (select `att2`.`name` from `tabCSKH Contact Attempt` `att2` "
+				f"inner join `tabCSKH Work Item` `wi2` on `wi2`.`name` = `att2`.`work_item` {plc2_join} "
+				f"where {' and '.join(sub_c)} order by `att2`.`occurred_at` desc, `att2`.`name` desc limit 1)"
+			)
+			params.extend(sub_p)
+
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
+		att_note_col = _col("CSKH Contact Attempt", "att", "note", "''")
+		att_oc_col = _col("CSKH Contact Attempt", "att", "outcome_code", "''")
+		att_ch_col = _col("CSKH Contact Attempt", "att", "channel", "''")
+		extra_sel = (
+			f", `att`.`name` as `extra_attempt_id`, `att`.`occurred_at` as `extra_occurred_at`, "
+			f"{att_note_col} as `extra_attempt_note`, {att_oc_col} as `extra_outcome_code`, "
+			f"{att_ch_col} as `extra_channel`"
+		)
+		return _MetricSqlPlan(
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			"null",
+			"`att`.`occurred_at` desc, `att`.`name` desc",
+			has_plc,
+			has_ms,
+			extra_select_sql=extra_sel,
+		)
+
+	# --- Family 3: Follow-up & Care Tasks (`CRM Task`) ---
+	if resolved_key in ("tasks_overdue_now", "tasks_due_in_period", "tasks_completed_on_time_in_period"):
+		if not (
+			frappe.db.table_exists("CRM Task")
+			and frappe.db.has_column("CRM Task", "cskh_is_followup")
+			and frappe.db.has_column("CRM Task", "cskh_work_item")
+		):
+			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+		from_sql = (
+			"`tabCRM Task` `t`\n"
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `t`.`cskh_work_item`\n"
+			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		)
+		attr_expr = "coalesce(nullif(`t`.`assigned_to`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		clauses.append("coalesce(`t`.`cskh_is_followup`, 0) = 1")
+		clauses.append("`t`.`due_date` is not null and `t`.`due_date` != ''")
+		_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
+
+		if resolved_key == "tasks_overdue_now":
+			clauses.append("`t`.`status` in ('Backlog', 'Todo', 'In Progress')")
+			clauses.append(f"coalesce({dnc_col}, 0) = 0")
+			clauses.append("`t`.`due_date` < %s")
+			params.append(as_of_dt_str)
+		elif resolved_key == "tasks_due_in_period":
+			clauses.append("`t`.`due_date` >= %s and `t`.`due_date` < %s")
+			params.extend([p_start_str, p_end_str])
+		else:  # tasks_completed_on_time_in_period
+			clauses.append("`t`.`due_date` >= %s and `t`.`due_date` < %s")
+			params.extend([p_start_str, p_end_str])
+			clauses.append("`t`.`status` = 'Done'")
+			clauses.append("coalesce(nullif(`t`.`modified`, ''), `t`.`due_date`) <= `t`.`due_date`")
+
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
+		extra_sel = ", `t`.`name` as `extra_task_id`, `t`.`due_date` as `extra_due_date`, `t`.`status` as `extra_task_status`"
+		return _MetricSqlPlan(
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			"null",
+			"`t`.`due_date` asc, `t`.`name` asc",
+			has_plc,
+			has_ms,
+			extra_select_sql=extra_sel,
+		)
+
+	# --- Family 4: Interview Appointments (`NT11`) ---
+	if resolved_key in (
+		"interviews_created_in_period",
+		"interviews_scheduled_in_period",
+		"interviews_attended_passed_in_period",
+		"interviews_attended_failed_in_period",
+		"interviews_attended_actual_in_period",
+	):
+		if not frappe.db.table_exists("CSKH Interview Appointment"):
+			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+		from_sql = (
+			"`tabCSKH Interview Appointment` `iv`\n"
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `iv`.`work_item`\n"
+			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		)
+		iv_owner_expr = "coalesce(nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		res_owner_expr = "coalesce(nullif(`iv`.`result_owner`, ''), nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		if resolved_key == "interviews_created_in_period":
+			attr_expr = iv_owner_expr
+			clauses.append("`iv`.`creation` >= %s and `iv`.`creation` < %s")
+			params.extend([p_start_str, p_end_str])
+		elif resolved_key == "interviews_scheduled_in_period":
+			attr_expr = iv_owner_expr
+			clauses.append("coalesce(`iv`.`status`, '') != 'canceled'")
+			clauses.append("`iv`.`scheduled_at` >= %s and `iv`.`scheduled_at` < %s")
+			params.extend([p_start_str, p_end_str])
+		elif resolved_key == "interviews_attended_passed_in_period":
+			attr_expr = res_owner_expr
+			clauses.append(
+				"`iv`.`status` = 'passed' and `iv`.`attended_at` is not null and `iv`.`attended_at` != ''"
+			)
+			clauses.append("`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s")
+			params.extend([p_start_str, p_end_str])
+		elif resolved_key == "interviews_attended_failed_in_period":
+			attr_expr = res_owner_expr
+			clauses.append(
+				"`iv`.`status` = 'failed' and `iv`.`attended_at` is not null and `iv`.`attended_at` != ''"
+			)
+			clauses.append("`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s")
+			params.extend([p_start_str, p_end_str])
+		else:  # interviews_attended_actual_in_period (passed + failed)
+			attr_expr = res_owner_expr
+			clauses.append(
+				"`iv`.`status` in ('passed', 'failed') and `iv`.`attended_at` is not null and `iv`.`attended_at` != ''"
+			)
+			clauses.append("`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s")
+			params.extend([p_start_str, p_end_str])
+
+		_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
+		extra_sel = (
+			", `iv`.`scheduled_at` as `extra_interview_date`, `iv`.`status` as `extra_interview_status`"
+		)
+		return _MetricSqlPlan(
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			"null",
+			"`iv`.`scheduled_at` desc, `iv`.`name` desc",
+			has_plc,
+			has_ms,
+			extra_select_sql=extra_sel,
+		)
+
+	# --- Family 5: Joining Appointments (`NT11`) ---
+	if resolved_key == "joining_appointments_in_period":
+		if not frappe.db.table_exists("CSKH Joining Appointment"):
+			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+		from_sql = (
+			"`tabCSKH Joining Appointment` `ja`\n"
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `ja`.`work_item`\n"
+			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		)
+		attr_expr = "coalesce(nullif(`ja`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		clauses.append("coalesce(`ja`.`status`, '') != 'canceled'")
+		clauses.append("`ja`.`expected_start_date` >= %s and `ja`.`expected_start_date` <= %s")
+		params.extend([d_from_str, d_to_str])
+		_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
+		return _MetricSqlPlan(
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			"null",
+			"`ja`.`expected_start_date` desc, `ja`.`name` desc",
+			has_plc,
+			has_ms,
+		)
+
+	# --- Family 6: Actual Placements & Cohort A / B / C / D (`NT16`, `NT17`, `F-MKT-06`) ---
+	if resolved_key in (
+		"new_placements_in_period",
+		"cohort:N",
+		"cohort:A",
+		"cohort:B",
+		"cohort:C",
+		"cohort:D",
+		"cohort:concluded",
+		"monitoring_milestone_now",
+		"verification_due_now",
+		"active_working_gt7d_now",
+		"resigned_before_milestone_in_period",
+	):
+		if not has_plc:
+			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+		lead_join = (
+			"left join `tabCRM Lead` `l` on `l`.`name` = coalesce(`p`.`lead`, `wi`.`lead`)"
+			if frappe.db.table_exists("CRM Lead")
+			else ""
+		)
+		ms_join = (
+			"left join `tabCSKH Milestone Event` `ms` on `ms`.`placement` = `p`.`name` and `ms`.`status` = 'effective'"
+			if has_ms
+			else ""
+		)
+		from_sql = "\n".join(
+			part
+			for part in (
+				"`tabCSKH Placement` `p`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `p`.`work_item`",
+				lead_join,
+				ms_join,
+			)
+			if part
+		)
+		bucket_expr, bucket_params = (
+			_sql_cohort_bucket_expr("p", "ms", as_of_iso=as_of_d_str)
+			if has_ms
+			else (
+				"""(case
+					when coalesce(`p`.`has_effective_milestone`, 0) = 1 then 'A'
+					when coalesce(`p`.`employment_status`, 'working') = 'resigned'
+						and coalesce(`p`.`closure_type`, '') in ('resigned_before_milestone', 'transferred_factory') then 'B'
+					when coalesce(`p`.`closure_type`, '') = 'resigned_unverified' then 'D'
+					when `p`.`expected_milestone_check_date` is not null
+						and `p`.`expected_milestone_check_date` != ''
+						and `p`.`expected_milestone_check_date` <= %s then 'D'
+					else 'C'
+				end)""",
+				[as_of_d_str],
+			)
+		)
+
+		if resolved_key in (
+			"new_placements_in_period",
+			"cohort:N",
+			"cohort:A",
+			"cohort:B",
+			"cohort:C",
+			"cohort:D",
+			"cohort:concluded",
+		):
+			# Uniformly attributed to `owner_at_placement` (`Plan §9.4B`, `NT17`, `F-MKT-06`)
+			attr_expr = "coalesce(`p`.`owner_at_placement`, '')"
+			clauses.append("`p`.`actual_start_date` >= %s and `p`.`actual_start_date` <= %s")
+			params.extend([d_from_str, d_to_str])
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+			if resolved_key in ("cohort:A", "cohort:B", "cohort:C", "cohort:D"):
+				target_b = resolved_key.split(":", 1)[1]
+				clauses.append(f"{bucket_expr} = %s")
+				params.extend([*bucket_params, target_b])
+			elif resolved_key == "cohort:concluded":
+				clauses.append(f"{bucket_expr} in ('A', 'B')")
+				params.extend(bucket_params)
+		elif resolved_key == "resigned_before_milestone_in_period":
+			attr_expr = "coalesce(`p`.`owner_at_placement`, '')"
+			clauses.append("coalesce(`p`.`closure_type`, '') = 'resigned_before_milestone'")
+			clauses.append("`p`.`resigned_date` >= %s and `p`.`resigned_date` <= %s")
+			params.extend([d_from_str, d_to_str])
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+		else:
+			# Point-in-time monitoring queues: attributed to current CareCycle holder
+			attr_expr = "coalesce(nullif(`wi`.`assigned_to`, ''), nullif(`p`.`owner_at_placement`, ''), '')"
+			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+			if resolved_key == "monitoring_milestone_now":
+				clauses.append("coalesce(`p`.`employment_status`, '') = 'working'")
+				clauses.append(f"{bucket_expr} in ('C', 'D')")
+				params.extend(bucket_params)
+			elif resolved_key == "verification_due_now":
+				clauses.append(f"{bucket_expr} = 'D'")
+				params.extend(bucket_params)
+			else:  # active_working_gt7d_now
+				clauses.append("coalesce(`p`.`employment_status`, '') = 'working'")
+				clauses.append(f"{bucket_expr} = 'A'")
+				params.extend(bucket_params)
+
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=True)
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=True)
+		# Note: `bucket_expr` uses `as_of_d_str` when selected as column; embed validated ISO date literal (`YYYY-MM-DD`)
+		safe_as_of_lit = f"'{date.fromisoformat(as_of_d_str).isoformat()}'"
+		select_bucket_expr = bucket_expr.replace("%s", safe_as_of_lit)
+		return _MetricSqlPlan(
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			select_bucket_expr,
+			"`p`.`actual_start_date` desc, `p`.`name` desc",
+			True,
+			has_ms,
+		)
+
+	# --- Family 7: Effective Milestones confirmed in period (`credited_owner`) ---
+	if resolved_key == "milestones_confirmed_in_period":
+		if not (has_plc and has_ms):
+			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+		lead_join = (
+			"left join `tabCRM Lead` `l` on `l`.`name` = coalesce(`p`.`lead`, `wi`.`lead`)"
+			if frappe.db.table_exists("CRM Lead")
+			else ""
+		)
+		from_sql = "\n".join(
+			part
+			for part in (
+				"`tabCSKH Milestone Event` `ms`",
+				"inner join `tabCSKH Placement` `p` on `p`.`name` = `ms`.`placement`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = coalesce(nullif(`ms`.`work_item`, ''), `p`.`work_item`)",
+				lead_join,
+			)
+			if part
+		)
+		attr_expr = "coalesce(nullif(`ms`.`credited_owner`, ''), nullif(`p`.`owner_at_placement`, ''), '')"
+		clauses.append("`ms`.`status` = 'effective'")
+		clauses.append("`ms`.`confirmed_at` >= %s and `ms`.`confirmed_at` < %s")
+		params.extend([p_start_str, p_end_str])
+		_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
+		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=True)
+		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=True)
+		return _MetricSqlPlan(
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			"'A'",
+			"`ms`.`confirmed_at` desc, `ms`.`name` desc",
+			True,
+			True,
+		)
+
+	raise InvalidRequest(f"Mã chỉ số '{resolved_key}' không được hỗ trợ.")
+
+
+def _count_plan(plan: _MetricSqlPlan) -> int:
+	if not plan.available:
+		return 0
+	row = frappe.db.sql(f"select count(*) from {plan.from_sql} where {plan.where_sql}", tuple(plan.params))
+	return cint(row[0][0]) if row else 0
+
+
+def _group_count_by_staff(plan: _MetricSqlPlan) -> dict[str, int]:
+	if not plan.available:
+		return {}
+	rows = frappe.db.sql(
+		f"""
+		select {plan.attributed_user_expr} as `staff_user`, count(*) as `cnt`
+		from {plan.from_sql}
+		where {plan.where_sql}
+		group by {plan.attributed_user_expr}
+		""",
+		tuple(plan.params),
+		as_dict=True,
+	)
+	return {str(r["staff_user"]): cint(r["cnt"]) for r in (rows or []) if r.get("staff_user")}
+
+
+def _constituent_select_columns_sql(plan: _MetricSqlPlan) -> str:
+	has_lead = frappe.db.table_exists("CRM Lead")
+	l_name = "`l`.`name`" if has_lead else "`wi`.`lead`"
+	l_lead_name = "`l`.`lead_name`" if has_lead else "null"
+	l_first_name = "`l`.`first_name`" if has_lead else "null"
+	l_mobile = "`l`.`mobile_no`" if has_lead else "null"
+	l_source = "`l`.`source`" if has_lead else "null"
+	l_wcode = _col("CRM Lead", "l", "cskh_worker_code", "null") if has_lead else "null"
+	l_isg = _col("CRM Lead", "l", "cskh_initial_source_group", "null") if has_lead else "null"
+
+	wi_cyc_num = _col("CSKH Work Item", "wi", "cycle_number", "1")
+	wi_csg = _col("CSKH Work Item", "wi", "cycle_source_group", "null")
+	wi_st = _col("CSKH Work Item", "wi", "source_type", "null")
+	wi_ac = _col("CSKH Work Item", "wi", "acquisition_channel", "null")
+	wi_ref = _col("CSKH Work Item", "wi", "referrer", "null")
+	wi_tf = _col("CSKH Work Item", "wi", "target_factory", "null")
+	wi_tiz = _col("CSKH Work Item", "wi", "target_industrial_zone", "null")
+	wi_wstage = _col("CSKH Work Item", "wi", "worker_stage", "'new_contact'")
+	wi_oac = _col("CSKH Work Item", "wi", "owner_at_close", "null")
+	wi_cb = _col("CSKH Work Item", "wi", "closed_by", "null")
+
+	if plan.has_plc_join:
+		p_cols = """
+			`p`.`name` as `plc_name`,
+			`p`.`referrer` as `plc_referrer`,
+			`p`.`receiving_company` as `plc_receiving_company`,
+			`p`.`industrial_zone` as `plc_industrial_zone`,
+			`p`.`owner_at_placement` as `plc_owner_at_placement`,
+			`p`.`actual_start_date` as `plc_actual_start_date`,
+			`p`.`latest_confirmed_days` as `plc_latest_confirmed_days`,
+			`p`.`employment_status` as `plc_employment_status`,
+			`p`.`has_effective_milestone` as `plc_has_effective_milestone`,
+			`p`.`expected_milestone_check_date` as `plc_expected_milestone_check_date`
+		"""
+	else:
+		p_cols = """
+			null as `plc_name`,
+			null as `plc_referrer`,
+			null as `plc_receiving_company`,
+			null as `plc_industrial_zone`,
+			null as `plc_owner_at_placement`,
+			null as `plc_actual_start_date`,
+			0 as `plc_latest_confirmed_days`,
+			null as `plc_employment_status`,
+			0 as `plc_has_effective_milestone`,
+			null as `plc_expected_milestone_check_date`
+		"""
+
+	if plan.has_ms_join:
+		ms_cols = """
+			`ms`.`name` as `ms_name`,
+			`ms`.`achieved_date` as `ms_achieved_date`,
+			`ms`.`confirmed_at` as `ms_confirmed_at`
+		"""
+	else:
+		ms_cols = """
+			null as `ms_name`,
+			null as `ms_achieved_date`,
+			null as `ms_confirmed_at`
+		"""
+
+	return f"""
+		`wi`.`name` as `wi_name`,
+		`wi`.`lead` as `wi_lead`,
+		`wi`.`campaign` as `wi_campaign`,
+		`wi`.`status` as `wi_status`,
+		`wi`.`assigned_to` as `wi_assigned_to`,
+		{wi_oac} as `wi_owner_at_close`,
+		{wi_cb} as `wi_closed_by`,
+		{wi_cyc_num} as `wi_cycle_number`,
+		{wi_csg} as `wi_cycle_source_group`,
+		{wi_st} as `wi_source_type`,
+		{wi_ac} as `wi_acquisition_channel`,
+		{wi_ref} as `wi_referrer`,
+		{wi_tf} as `wi_target_factory`,
+		{wi_tiz} as `wi_target_industrial_zone`,
+		{wi_wstage} as `wi_worker_stage`,
+		`wi`.`attempt_count` as `wi_attempt_count`,
+		`wi`.`connected_attempt_count` as `wi_connected_attempt_count`,
+		`wi`.`next_action_due` as `wi_next_action_due`,
+		{l_name} as `lead_id`,
+		{l_lead_name} as `lead_name`,
+		{l_first_name} as `lead_first_name`,
+		{l_mobile} as `lead_mobile_no`,
+		{l_source} as `lead_source`,
+		{l_wcode} as `lead_worker_code`,
+		{l_isg} as `lead_initial_source_group`,
+		{p_cols},
+		{ms_cols},
+		{plan.attributed_user_expr} as `attributed_user`,
+		{plan.cohort_bucket_expr} as `cohort_bucket`
+		{plan.extra_select_sql}
+	"""
+
+
+def _can_actor_see_live_pii_from_joined_row(row: dict[str, object], spec: MarketingFilterSpec) -> bool:
+	"""Enforce `0 PII` for BOD and post-transfer PII redaction (`NT18`, `F-MKT-02`)."""
 	if not spec.allow_pii or spec.role_profile == "bod":
 		return False
 	if spec.role_profile == "system":
 		return True
-	if not wi:
-		return False
-	cur_owner = str(wi.get("assigned_to") or "")
-	close_owner = str(wi.get("owner_at_close") or wi.get("closed_by") or "")
+	wi_status = str(row.get("wi_status") or "")
+	cur_owner = str(row.get("wi_assigned_to") or "")
+	close_owner = str(row.get("wi_owner_at_close") or row.get("wi_closed_by") or "")
 	if spec.role_profile == "team":
-		# Team leader sees PII while current owner (or closed owner if closed) is in their team
-		effective_holder = (
-			cur_owner if wi.get("status") in ACTIVE_WORK_ITEM_STATES else (cur_owner or close_owner)
-		)
-		return bool(
-			effective_holder and (spec.allowed_users is None or effective_holder in spec.allowed_users)
-		)
-	# `self` (Staff): ONLY sees PII if currently assigned (`assigned_to == actor`), or if closed and they were `owner_at_close`!
-	# If the CareCycle was transferred to Staff B (`cur_owner == Staff B`), Staff A (`owner_at_placement == Staff A`) CANNOT see PII!
-	if wi.get("status") in ACTIVE_WORK_ITEM_STATES:
+		actor_team_users = set(_get_authorized_team_users(spec.actor, "team")) | {spec.actor}
+		effective_holder = cur_owner if wi_status in ACTIVE_WORK_ITEM_STATES else (cur_owner or close_owner)
+		return bool(effective_holder and effective_holder in actor_team_users)
+	if wi_status in ACTIVE_WORK_ITEM_STATES:
 		return cur_owner == spec.actor
 	return close_owner == spec.actor
 
 
-def _serialize_constituent_row(
-	*,
-	wi: dict,
-	lead: dict | None,
-	plc: dict | None,
-	eff_ms: dict | None,
-	spec: MarketingFilterSpec,
-	attributed_user: str | None = None,
-	cohort_bucket: str | None = None,
-	extra: dict | None = None,
+def _serialize_joined_sql_row(
+	row: dict[str, object], spec: MarketingFilterSpec, *, row_index: int | None = None
 ) -> dict[str, object]:
-	show_pii = _can_actor_see_live_pii(wi, spec)
-	lead_id = str((lead or {}).get("name") or wi.get("lead") or "")
-	worker_code = str((lead or {}).get("cskh_worker_code") or (f"WKR-{lead_id}" if lead_id else ""))
+	show_pii = _can_actor_see_live_pii_from_joined_row(row, spec)
+	lead_id = str(row.get("lead_id") or row.get("wi_lead") or "")
+	worker_code = str(row.get("lead_worker_code") or (f"WKR-{lead_id}" if lead_id else ""))
 
 	if not spec.allow_pii or spec.role_profile == "bod":
 		worker_name = None
 		primary_phone = None
 		pii_redacted = True
+		pii_redacted_due_to_transfer = False
 	elif not show_pii:
 		worker_name = REDACTED_NAME_AFTER_TRANSFER
 		primary_phone = REDACTED_PHONE_AFTER_TRANSFER
 		pii_redacted = True
+		pii_redacted_due_to_transfer = True
 	else:
-		worker_name = str((lead or {}).get("lead_name") or (lead or {}).get("first_name") or "")
-		primary_phone = to_national_vn_phone((lead or {}).get("mobile_no"))
+		worker_name = str(row.get("lead_name") or row.get("lead_first_name") or "")
+		primary_phone = to_national_vn_phone(str(row.get("lead_mobile_no") or ""))
 		pii_redacted = False
+		pii_redacted_due_to_transfer = False
 
 	eff_cyc_src = normalize_source_group(
-		wi.get("cycle_source_group") or wi.get("source_type"),
-		wi.get("acquisition_channel"),
+		str(row.get("wi_cycle_source_group") or row.get("wi_source_type") or "") or None,
+		str(row.get("wi_acquisition_channel") or "") or None,
 	)
 	eff_init_src = normalize_source_group(
-		(lead or {}).get("cskh_initial_source_group") or (lead or {}).get("source")
+		str(row.get("lead_initial_source_group") or row.get("lead_source") or "") or None
 	)
-	confirmed_days = (
-		cint(plc.get("latest_confirmed_days")) if plc is not None else cint(wi.get("workdays_completed") or 0)
-	)
-	has_ms = (
-		bool(eff_ms)
-		or bool(cint((plc or {}).get("has_effective_milestone")))
-		or bool(cint(wi.get("has_gt7d_milestone")))
-	)
+	ms_achieved = bool(row.get("ms_name")) or bool(cint(row.get("plc_has_effective_milestone")))
+	c_days = cint(row.get("plc_latest_confirmed_days") or 0)
+	c_bucket = str(row["cohort_bucket"]) if row.get("cohort_bucket") else None
 
-	row = {
-		"work_item": str(wi.get("name") or ""),
-		"lead": lead_id if not (spec.role_profile == "bod") else None,
+	payload: dict[str, object] = {
 		"worker_code": worker_code,
+		"lead": None if (not spec.allow_pii or pii_redacted) else lead_id,
+		"work_item": str(row.get("wi_name") or ""),
+		"cycle_number": cint(row.get("wi_cycle_number") or 1),
 		"worker_name": worker_name,
+		"full_name": worker_name,
+		"display_name": worker_name,
 		"primary_phone": primary_phone,
+		"national_phone": primary_phone,
 		"pii_redacted": pii_redacted,
-		"cycle_number": cint(wi.get("cycle_number") or 1),
-		"cycle_status": str(wi.get("status") or ""),
-		"worker_stage": str(wi.get("worker_stage") or ""),
-		"campaign": str(wi.get("campaign") or ""),
+		"pii_redacted_due_to_transfer": pii_redacted_due_to_transfer,
+		"campaign": str(row.get("wi_campaign") or ""),
 		"initial_source_group": eff_init_src,
+		"original_source": eff_init_src,
 		"cycle_source_group": eff_cyc_src,
-		"referrer": str(wi.get("referrer") or (plc or {}).get("referrer") or ""),
-		"current_owner": str(wi.get("assigned_to") or ""),
-		"owner_at_placement": str((plc or {}).get("owner_at_placement") or ""),
-		"attributed_user": str(attributed_user or ""),
-		"placement": str((plc or {}).get("name") or "") or None,
-		"receiving_company": str((plc or {}).get("receiving_company") or wi.get("target_factory") or ""),
-		"industrial_zone": str((plc or {}).get("industrial_zone") or wi.get("target_industrial_zone") or ""),
-		"actual_start_date": str((plc or {}).get("actual_start_date") or "") or None,
-		"expected_milestone_check_date": str((plc or {}).get("expected_milestone_check_date") or "") or None,
-		"confirmed_workdays": confirmed_days,
-		"required_milestone_days": MIN_MILESTONE_CONFIRMED_WORKDAYS,
-		"milestone_achieved": has_ms,
-		"milestone_confirmed_at": str((eff_ms or {}).get("confirmed_at") or "") or None,
-		"credited_owner": str((eff_ms or {}).get("credited_owner") or ""),
-		"employment_status": str((plc or {}).get("employment_status") or ""),
-		"closure_type": str((plc or {}).get("closure_type") or ""),
-		"resigned_date": str((plc or {}).get("resigned_date") or "") or None,
-		"cohort_bucket": cohort_bucket,
-		"legacy_7d_rule": bool(cint(wi.get("legacy_7d_rule") or 0)),
+		"cycle_source": eff_cyc_src,
+		"referrer": str(row.get("wi_referrer") or row.get("plc_referrer") or ""),
+		"receiving_company": str(row.get("plc_receiving_company") or row.get("wi_target_factory") or ""),
+		"target_factory": str(row.get("plc_receiving_company") or row.get("wi_target_factory") or ""),
+		"industrial_zone": str(row.get("plc_industrial_zone") or row.get("wi_target_industrial_zone") or ""),
+		"target_industrial_zone": str(
+			row.get("plc_industrial_zone") or row.get("wi_target_industrial_zone") or ""
+		),
+		"current_owner": str(row.get("wi_assigned_to") or ""),
+		"assigned_to": str(row.get("wi_assigned_to") or ""),
+		"owner_at_placement": str(row.get("plc_owner_at_placement") or ""),
+		"attributed_user": str(row.get("attributed_user") or ""),
+		"cycle_status": str(row.get("wi_status") or ""),
+		"worker_stage": str(row.get("wi_worker_stage") or "new_contact"),
+		"attempt_count": cint(row.get("wi_attempt_count") or 0),
+		"connected_attempt_count": cint(row.get("wi_connected_attempt_count") or 0),
+		"next_action_due": str(row["wi_next_action_due"]) if row.get("wi_next_action_due") else None,
+		"actual_start_date": str(row["plc_actual_start_date"])[:10]
+		if row.get("plc_actual_start_date")
+		else None,
+		"expected_milestone_check_date": str(row["plc_expected_milestone_check_date"])[:10]
+		if row.get("plc_expected_milestone_check_date")
+		else None,
+		"confirmed_workdays": c_days,
+		"over_7_days_achieved": ms_achieved,
+		"employment_status": str(row.get("plc_employment_status") or ""),
+		"milestone_achieved": ms_achieved,
+		"milestone_achieved_date": str(row["ms_achieved_date"])[:10] if row.get("ms_achieved_date") else None,
+		"milestone_confirmed_at": str(row["ms_confirmed_at"]) if row.get("ms_confirmed_at") else None,
+		"cohort_bucket": c_bucket,
+		"tracking_group": c_bucket,
 	}
-	if extra:
-		row.update(extra)
-	return row
-
-
-def _collect_metric_constituents(
-	data: dict[str, object],
-	spec: MarketingFilterSpec,
-	*,
-	staff_override: str | None = None,
-) -> dict[str, list[dict[str, object]]]:
-	"""Build canonical constituent record lists for every metric key (`Plan §9.3-§9.7`)."""
-	eff_spec = spec
-	if staff_override:
-		if spec.allowed_users is not None and staff_override not in spec.allowed_users:
-			eff_spec = MarketingFilterSpec(
-				**{**spec.__dict__, "staff": staff_override, "allowed_users": set()}
-			)
-		else:
-			eff_spec = MarketingFilterSpec(
-				**{**spec.__dict__, "staff": staff_override, "allowed_users": {staff_override}}
-			)
-
-	leads_by_id: dict[str, dict] = data["leads_by_id"]  # type: ignore[assignment]
-	wis_by_id: dict[str, dict] = data["wis_by_id"]  # type: ignore[assignment]
-	placements_by_id: dict[str, dict] = data["placements_by_id"]  # type: ignore[assignment]
-	placement_by_wi: dict[str, dict] = data["placement_by_wi"]  # type: ignore[assignment]
-	milestone_by_plc: dict[str, dict] = data["milestone_by_placement"]  # type: ignore[assignment]
-	milestones: list[dict] = data["milestones"]  # type: ignore[assignment]
-	interviews: list[dict] = data["interviews"]  # type: ignore[assignment]
-	joinings: list[dict] = data["joinings"]  # type: ignore[assignment]
-	attempts: list[dict] = data["attempts"]  # type: ignore[assignment]
-	tasks: list[dict] = data["tasks"]  # type: ignore[assignment]
-
-	buckets: dict[str, list[dict[str, object]]] = {
-		"new_workers_in_period": [],
-		"cycles_opened_in_period": [],
-		"active_cycles_now": [],
-		"uncontacted_active_cycles_now": [],
-		"distinct_workers_contacted_in_period": [],
-		"contact_logs_in_period": [],
-		"connected_logs_in_period": [],
-		"distinct_connected_workers_in_period": [],
-		"tasks_due_in_period": [],
-		"tasks_overdue_now": [],
-		"tasks_completed_on_time_in_period": [],
-		"interviews_created_in_period": [],
-		"interviews_scheduled_in_period": [],
-		"interviews_attended_passed_in_period": [],
-		"interviews_attended_failed_in_period": [],
-		"joining_appointments_in_period": [],
-		"new_placements_in_period": [],
-		"monitoring_milestone_now": [],
-		"verification_due_now": [],
-		"milestones_confirmed_in_period": [],
-		"resigned_before_milestone_in_period": [],
-		"active_working_gt7d_now": [],
-		"ever_gt7d_historical": [],
-		"cycle_conversion:total": [],
-		"cycle_conversion:placed": [],
-		"cycle_conversion:gt7d": [],
-		"cycle_conversion:in_progress": [],
-		"cycle_conversion:closed_without_gt7d": [],
-		"cohort:N": [],
-		"cohort:A": [],
-		"cohort:B": [],
-		"cohort:C": [],
-		"cohort:D": [],
-		"cohort:concluded": [],
-	}
-
-	# 1. CareCycle-anchored metrics
-	seen_new_leads: set[str] = set()
-	for wi in wis_by_id.values():
-		lead = leads_by_id.get(str(wi.get("lead") or ""))
-		plc = placement_by_wi.get(str(wi["name"]))
-		eff_ms = milestone_by_plc.get(str(plc["name"])) if plc else None
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-
-		dnc_on = bool(cint((lead or {}).get("cskh_do_not_contact") or 0))
-		cur_owner = str(wi.get("assigned_to") or "")
-		hist_owner = str(wi.get("assigned_to") or wi.get("owner_at_close") or wi.get("closed_by") or "")
-		opened_dt = wi.get("assigned_at") or wi.get("creation")
-
-		if _dt_in_period(opened_dt, eff_spec) and _user_in_scope(hist_owner, eff_spec):
-			row_ser = _serialize_constituent_row(
-				wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=hist_owner
-			)
-			buckets["cycles_opened_in_period"].append(row_ser)
-			buckets["cycle_conversion:total"].append(row_ser)
-			if plc:
-				buckets["cycle_conversion:placed"].append(row_ser)
-			has_gt7d = bool(eff_ms) or bool(cint((plc or {}).get("has_effective_milestone")))
-			if has_gt7d:
-				buckets["cycle_conversion:gt7d"].append(row_ser)
-			elif wi.get("status") in ACTIVE_WORK_ITEM_STATES and (
-				plc is None or str(plc.get("employment_status") or "working") == "working"
-			):
-				buckets["cycle_conversion:in_progress"].append(row_ser)
-			else:
-				buckets["cycle_conversion:closed_without_gt7d"].append(row_ser)
-
-			if (
-				lead
-				and str(lead["name"]) not in seen_new_leads
-				and _dt_in_period(lead.get("creation"), eff_spec)
-			):
-				seen_new_leads.add(str(lead["name"]))
-				buckets["new_workers_in_period"].append(row_ser)
-
-		# Point-in-time active cycle stock (excludes DNC)
-		if wi.get("status") in ACTIVE_WORK_ITEM_STATES and not dnc_on and _user_in_scope(cur_owner, eff_spec):
-			row_active = _serialize_constituent_row(
-				wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=cur_owner
-			)
-			buckets["active_cycles_now"].append(row_active)
-			if cint(wi.get("attempt_count") or 0) == 0:
-				buckets["uncontacted_active_cycles_now"].append(row_active)
-
-		if (bool(eff_ms) or bool(cint(wi.get("has_gt7d_milestone")))) and _user_in_scope(
-			(eff_ms or {}).get("credited_owner") or (plc or {}).get("owner_at_placement") or hist_owner,
-			eff_spec,
-		):
-			buckets["ever_gt7d_historical"].append(
-				_serialize_constituent_row(
-					wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=hist_owner
-				)
-			)
-
-	# 2. Contact Attempts in period (attributed to `performed_by`)
-	contacted_leads_seen: set[str] = set()
-	connected_leads_seen: set[str] = set()
-	for att in attempts:
-		if not cint(att.get("contact_attempt_snapshot", 1)):
-			continue
-		if not _dt_in_period(att.get("occurred_at"), eff_spec):
-			continue
-		perf = str(att.get("performed_by") or "")
-		if not _user_in_scope(perf, eff_spec):
-			continue
-		wi = wis_by_id.get(str(att.get("work_item") or ""))
-		if not wi:
-			continue
-		lead = leads_by_id.get(str(wi.get("lead") or ""))
-		plc = placement_by_wi.get(str(wi["name"]))
-		eff_ms = milestone_by_plc.get(str(plc["name"])) if plc else None
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-		ser = _serialize_constituent_row(
-			wi=wi,
-			lead=lead,
-			plc=plc,
-			eff_ms=eff_ms,
-			spec=eff_spec,
-			attributed_user=perf,
-			extra={"attempt_id": str(att["name"]), "occurred_at": str(att.get("occurred_at") or "")},
+	if row_index is not None:
+		payload["row_index"] = row_index
+	if row.get("extra_attempt_id"):
+		payload["attempt_id"] = str(row["extra_attempt_id"])
+		payload["occurred_at"] = str(row.get("extra_occurred_at") or "")
+		payload["outcome_code"] = str(row.get("extra_outcome_code") or "")
+		payload["channel"] = str(row.get("extra_channel") or "")
+		payload["attempt_note"] = (
+			None if (not spec.allow_pii or pii_redacted) else str(row.get("extra_attempt_note") or "")
 		)
-		buckets["contact_logs_in_period"].append(ser)
-		lid = str(wi.get("lead") or "")
-		if lid and lid not in contacted_leads_seen:
-			contacted_leads_seen.add(lid)
-			buckets["distinct_workers_contacted_in_period"].append(ser)
-		if cint(att.get("connected_snapshot") or 0):
-			buckets["connected_logs_in_period"].append(ser)
-			if lid and lid not in connected_leads_seen:
-				connected_leads_seen.add(lid)
-				buckets["distinct_connected_workers_in_period"].append(ser)
+	if row.get("extra_interview_date"):
+		payload["interview_date"] = str(row.get("extra_interview_date") or "")[:10]
+		payload["interview_scheduled_at"] = str(row.get("extra_interview_date") or "")
+		payload["interview_status"] = str(row.get("extra_interview_status") or "")
+	if row.get("extra_task_id"):
+		payload["task_id"] = str(row["extra_task_id"])
+		payload["due_date"] = str(row.get("extra_due_date") or "")
+		if row.get("extra_task_status") is not None:
+			payload["task_status"] = str(row.get("extra_task_status") or "")
+	return payload
 
-	# 3. Follow-up & Care Tasks (`CRM Task`)
-	for t in tasks:
-		wi = wis_by_id.get(str(t.get("cskh_work_item") or ""))
-		if not wi:
-			continue
-		lead = leads_by_id.get(str(wi.get("lead") or ""))
-		plc = placement_by_wi.get(str(wi["name"]))
-		eff_ms = milestone_by_plc.get(str(plc["name"])) if plc else None
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-		dnc_on = bool(cint((lead or {}).get("cskh_do_not_contact") or 0))
-		t_owner = str(t.get("assigned_to") or wi.get("assigned_to") or "")
-		if not _user_in_scope(t_owner, eff_spec):
-			continue
-		t_due = t.get("due_date")
-		is_open_t = str(t.get("status") or "") in ("Backlog", "Todo", "In Progress")
-		if is_open_t and not dnc_on and t_due:
-			try:
-				if get_datetime(t_due) < eff_spec.as_of_dt:
-					buckets["tasks_overdue_now"].append(
-						_serialize_constituent_row(
-							wi=wi,
-							lead=lead,
-							plc=plc,
-							eff_ms=eff_ms,
-							spec=eff_spec,
-							attributed_user=t_owner,
-							extra={"task_id": str(t["name"]), "due_date": str(t_due)},
-						)
-					)
-			except Exception:
-				pass
-		if t_due and _dt_in_period(t_due, eff_spec):
-			ser_t = _serialize_constituent_row(
-				wi=wi,
-				lead=lead,
-				plc=plc,
-				eff_ms=eff_ms,
-				spec=eff_spec,
-				attributed_user=t_owner,
-				extra={
-					"task_id": str(t["name"]),
-					"due_date": str(t_due),
-					"task_status": str(t.get("status") or ""),
-				},
-			)
-			buckets["tasks_due_in_period"].append(ser_t)
-			if str(t.get("status") or "") == "Done":
-				try:
-					done_ts = get_datetime(t.get("modified") or t_due)
-					if done_ts <= get_datetime(t_due):
-						buckets["tasks_completed_on_time_in_period"].append(ser_t)
-				except Exception:
-					pass
 
-	# 4. Interview Appointments (separate from Joining & Placement — `NT11`)
-	for iv in interviews:
-		wi = wis_by_id.get(str(iv.get("work_item") or ""))
-		if not wi:
-			continue
-		lead = leads_by_id.get(str(wi.get("lead") or ""))
-		plc = placement_by_wi.get(str(wi["name"]))
-		eff_ms = milestone_by_plc.get(str(plc["name"])) if plc else None
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-		iv_owner = str(iv.get("owner_user") or wi.get("assigned_to") or "")
-		res_owner = str(iv.get("result_owner") or iv_owner)
-		if _dt_in_period(iv.get("creation"), eff_spec) and _user_in_scope(iv_owner, eff_spec):
-			buckets["interviews_created_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=iv_owner
-				)
+def _query_plan_page(
+	plan: _MetricSqlPlan, spec: MarketingFilterSpec, *, limit: int, offset: int
+) -> list[dict[str, object]]:
+	if not plan.available or limit <= 0:
+		return []
+	sel_sql = _constituent_select_columns_sql(plan)
+	raw_rows = frappe.db.sql(
+		f"""
+		select {sel_sql}
+		from {plan.from_sql}
+		where {plan.where_sql}
+		order by {plan.order_by_sql}
+		limit %s offset %s
+		""",
+		(*tuple(plan.params), limit, offset),
+		as_dict=True,
+	)
+	return [
+		_serialize_joined_sql_row(r, spec, row_index=offset + idx)
+		for idx, r in enumerate(raw_rows or [], start=1)
+	]
+
+
+def _iter_plan_batches(
+	plan: _MetricSqlPlan, spec: MarketingFilterSpec, *, batch_size: int = EXPORT_DB_BATCH_SIZE
+) -> Iterator[list[dict[str, object]]]:
+	"""Stream constituent rows from DB in bounded `LIMIT/OFFSET` chunks (`F-MKT-05`)."""
+	if not plan.available:
+		return
+	chunk_sz = max(1, int(batch_size or EXPORT_DB_BATCH_SIZE))
+	offset = 0
+	while True:
+		batch = _query_plan_page(plan, spec, limit=chunk_sz, offset=offset)
+		if not batch:
+			break
+		yield batch
+		if len(batch) < chunk_sz:
+			break
+		offset += len(batch)
+
+
+def _load_user_full_names(users: Iterable[str]) -> dict[str, str]:
+	u_list = sorted({str(u) for u in users if u})
+	if not u_list or not frappe.db.table_exists("User"):
+		return {}
+	ph = ", ".join(["%s"] * len(u_list))
+	rows = frappe.db.sql(
+		f"select `name`, `full_name` from `tabUser` where `name` in ({ph})",
+		tuple(u_list),
+		as_dict=True,
+	)
+	return {str(r["name"]): str(r.get("full_name") or r["name"]) for r in (rows or [])}
+
+
+def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) -> dict[str, object]:
+	"""Populate UI dropdown/datalist options via lightweight `SELECT DISTINCT` scoped SQL queries."""
+	opt_teams: list[dict[str, str]] = []
+	if frappe.db.table_exists("CRM Sales Hierarchy"):
+		t_clauses = ["coalesce(`is_group`, 0) = 1"]
+		t_params: list[object] = []
+		if spec.role_profile == "team":
+			bounds = _team_bounds(spec.actor)
+			if bounds:
+				t_clauses.append("`lft` >= %s and `rgt` <= %s")
+				t_params.extend([bounds[0], bounds[1]])
+			else:
+				t_clauses.append("1=0")
+		elif spec.role_profile == "self":
+			t_clauses.append("1=0")
+		for hr in (
+			frappe.db.sql(
+				f"select `name`, `full_name` from `tabCRM Sales Hierarchy` where {' and '.join(t_clauses)} order by `name` asc",
+				tuple(t_params),
+				as_dict=True,
 			)
-		if (
-			str(iv.get("status") or "") != "canceled"
-			and _dt_in_period(iv.get("scheduled_at"), eff_spec)
-			and _user_in_scope(iv_owner, eff_spec)
+			or []
 		):
-			buckets["interviews_scheduled_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=iv_owner
-				)
+			opt_teams.append({"team": str(hr["name"]), "label": str(hr.get("full_name") or hr["name"])})
+
+	opt_staff_set: set[str] = set(extra_staff)
+	opt_sources: set[str] = set()
+	opt_referrers: set[str] = set()
+	opt_companies: set[str] = set()
+	opt_camps_map: dict[str, str] = {}
+
+	if frappe.db.table_exists("CSKH Campaign"):
+		for cp in (
+			frappe.db.sql(
+				"select `name`, `title`, `code` from `tabCSKH Campaign` order by `name` asc", as_dict=True
 			)
-		if (
-			str(iv.get("status") or "") == "passed"
-			and iv.get("attended_at")
-			and _dt_in_period(iv.get("attended_at"), eff_spec)
-			and _user_in_scope(res_owner, eff_spec)
+			or []
 		):
-			buckets["interviews_attended_passed_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=res_owner
+			opt_camps_map[str(cp["name"])] = str(cp.get("title") or cp.get("code") or cp["name"])
+
+	if frappe.db.table_exists("CSKH Work Item"):
+		wi_clauses: list[str] = ["1=1"]
+		wi_params: list[object] = []
+		owner_close_col = _col("CSKH Work Item", "wi", "owner_at_close", "''")
+		owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), '')"
+		if spec.role_profile in ("team", "self") and spec.allowed_users is not None:
+			base_scope = (
+				MarketingFilterSpec(
+					**{
+						**spec.__dict__,
+						"allowed_users": set(_get_authorized_team_users(spec.actor, "team")) | {spec.actor},
+					}
 				)
+				if spec.role_profile == "team"
+				else spec
 			)
-		elif (
-			str(iv.get("status") or "") == "failed"
-			and iv.get("attended_at")
-			and _dt_in_period(iv.get("attended_at"), eff_spec)
-			and _user_in_scope(res_owner, eff_spec)
+			_append_owner_scope_sql(wi_clauses, wi_params, owner_expr, base_scope)
+		wi_where = " and ".join(wi_clauses)
+		cyc_src_sql = _sql_cycle_source_expr("wi")
+		wi_ref_col = _col("CSKH Work Item", "wi", "referrer", "null")
+		wi_tf_col = _col("CSKH Work Item", "wi", "target_factory", "null")
+		for r in (
+			frappe.db.sql(
+				f"""
+			select distinct {owner_expr} as `u`, {cyc_src_sql} as `sg`,
+			       {wi_ref_col} as `ref`, {wi_tf_col} as `fac`, `wi`.`campaign` as `camp`
+			from `tabCSKH Work Item` `wi`
+			where {wi_where}
+			limit 500
+			""",
+				tuple(wi_params),
+				as_dict=True,
+			)
+			or []
 		):
-			buckets["interviews_attended_failed_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=res_owner
-				)
-			)
+			if r.get("u") and _user_in_scope(str(r["u"]), spec):
+				opt_staff_set.add(str(r["u"]))
+			if r.get("sg"):
+				opt_sources.add(str(r["sg"]))
+			if r.get("ref"):
+				opt_referrers.add(str(r["ref"]))
+			if r.get("fac"):
+				opt_companies.add(str(r["fac"]))
+			if r.get("camp") and str(r["camp"]) not in opt_camps_map:
+				opt_camps_map[str(r["camp"])] = str(r["camp"])
 
-	# 5. Joining Appointments (NEVER counted as actual placement — `NT11`)
-	for ja in joinings:
-		wi = wis_by_id.get(str(ja.get("work_item") or ""))
-		if not wi:
-			continue
-		lead = leads_by_id.get(str(wi.get("lead") or ""))
-		plc = placement_by_wi.get(str(wi["name"]))
-		eff_ms = milestone_by_plc.get(str(plc["name"])) if plc else None
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-		ja_owner = str(ja.get("owner_user") or wi.get("assigned_to") or "")
-		if (
-			str(ja.get("status") or "") != "canceled"
-			and _date_in_period(ja.get("expected_start_date"), eff_spec)
-			and _user_in_scope(ja_owner, eff_spec)
+	if frappe.db.table_exists("CSKH Placement"):
+		p_clauses: list[str] = ["coalesce(`receiving_company`, '') != ''"]
+		p_params: list[object] = []
+		_append_owner_scope_sql(p_clauses, p_params, "coalesce(`owner_at_placement`, '')", spec)
+		for pr in (
+			frappe.db.sql(
+				f"select distinct `receiving_company` from `tabCSKH Placement` where {' and '.join(p_clauses)} limit 200",
+				tuple(p_params),
+				as_dict=True,
+			)
+			or []
 		):
-			buckets["joining_appointments_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi, lead=lead, plc=plc, eff_ms=eff_ms, spec=eff_spec, attributed_user=ja_owner
-				)
-			)
+			if pr.get("receiving_company"):
+				opt_companies.add(str(pr["receiving_company"]))
 
-	# 6. Actual Placements & Placement Retention Cohort A / B / C / D (`NT16`, `NT17`)
-	for plc in placements_by_id.values():
-		wi = wis_by_id.get(str(plc.get("work_item") or ""))
-		if not wi:
-			continue
-		lead = leads_by_id.get(str(plc.get("lead") or wi.get("lead") or ""))
-		eff_ms = milestone_by_plc.get(str(plc["name"]))
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-
-		plc_owner = str(plc.get("owner_at_placement") or "")
-		cur_wi_owner = str(wi.get("assigned_to") or plc_owner)
-		c_bucket = _classify_placement_cohort_bucket(plc, eff_ms, eff_spec.as_of_date)
-
-		# Cohort & new placements in period: uniformly attributed to `owner_at_placement` (`NT17`)!
-		if _date_in_period(plc.get("actual_start_date"), eff_spec) and _user_in_scope(plc_owner, eff_spec):
-			ser_coh = _serialize_constituent_row(
-				wi=wi,
-				lead=lead,
-				plc=plc,
-				eff_ms=eff_ms,
-				spec=eff_spec,
-				attributed_user=plc_owner,
-				cohort_bucket=c_bucket,
-			)
-			buckets["new_placements_in_period"].append(ser_coh)
-			buckets["cohort:N"].append(ser_coh)
-			buckets[f"cohort:{c_bucket}"].append(ser_coh)
-			if c_bucket in ("A", "B"):
-				buckets["cohort:concluded"].append(ser_coh)
-
-		# Point-in-time monitoring queues: attributed to current CareCycle owner
-		if _user_in_scope(cur_wi_owner, eff_spec):
-			if str(plc.get("employment_status") or "") == "working" and c_bucket in ("C", "D"):
-				buckets["monitoring_milestone_now"].append(
-					_serialize_constituent_row(
-						wi=wi,
-						lead=lead,
-						plc=plc,
-						eff_ms=eff_ms,
-						spec=eff_spec,
-						attributed_user=cur_wi_owner,
-						cohort_bucket=c_bucket,
-					)
-				)
-			if c_bucket == "D":
-				buckets["verification_due_now"].append(
-					_serialize_constituent_row(
-						wi=wi,
-						lead=lead,
-						plc=plc,
-						eff_ms=eff_ms,
-						spec=eff_spec,
-						attributed_user=cur_wi_owner,
-						cohort_bucket="D",
-					)
-				)
-			if str(plc.get("employment_status") or "") == "working" and c_bucket == "A":
-				buckets["active_working_gt7d_now"].append(
-					_serialize_constituent_row(
-						wi=wi,
-						lead=lead,
-						plc=plc,
-						eff_ms=eff_ms,
-						spec=eff_spec,
-						attributed_user=cur_wi_owner,
-						cohort_bucket="A",
-					)
-				)
-
-		if (
-			str(plc.get("closure_type") or "") == "resigned_before_milestone"
-			and _date_in_period(plc.get("resigned_date"), eff_spec)
-			and _user_in_scope(plc_owner, eff_spec)
-		):
-			buckets["resigned_before_milestone_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi,
-					lead=lead,
-					plc=plc,
-					eff_ms=eff_ms,
-					spec=eff_spec,
-					attributed_user=plc_owner,
-					cohort_bucket="B",
-				)
-			)
-
-	# 7. Effective Milestones confirmed in period (attributed to `credited_owner` — `Plan §9.3, §9.6`)
-	for ms in milestones:
-		plc = placements_by_id.get(str(ms.get("placement") or ""))
-		wi = wis_by_id.get(str(ms.get("work_item") or (plc or {}).get("work_item") or ""))
-		if not wi or not plc:
-			continue
-		lead = leads_by_id.get(str(plc.get("lead") or wi.get("lead") or ""))
-		if not _cycle_matches_dimension_filters(wi, lead, plc, eff_spec):
-			continue
-		cred_owner = str(ms.get("credited_owner") or plc.get("owner_at_placement") or "")
-		if _dt_in_period(ms.get("confirmed_at"), eff_spec) and _user_in_scope(cred_owner, eff_spec):
-			buckets["milestones_confirmed_in_period"].append(
-				_serialize_constituent_row(
-					wi=wi,
-					lead=lead,
-					plc=plc,
-					eff_ms=ms,
-					spec=eff_spec,
-					attributed_user=cred_owner,
-					cohort_bucket="A",
-				)
-			)
-
-	return buckets
+	names_map = _load_user_full_names(opt_staff_set)
+	return {
+		"teams": opt_teams,
+		"staff": [{"user": u, "full_name": names_map.get(u, u)} for u in sorted(opt_staff_set)],
+		"sources": sorted(opt_sources),
+		"campaigns": [
+			{"campaign": k, "title": v} for k, v in sorted(opt_camps_map.items(), key=lambda pair: pair[1])
+		],
+		"referrers": sorted(opt_referrers),
+		"receiving_companies": sorted(opt_companies),
+	}
 
 
 def _card_spec(
@@ -1121,6 +1574,11 @@ def _card_spec(
 	}
 
 
+# ---------------------------------------------------------------------------
+# Public Reporting & Export Service Functions
+# ---------------------------------------------------------------------------
+
+
 def get_cskh_overview(
 	*,
 	date_from: str | None = None,
@@ -1131,6 +1589,8 @@ def get_cskh_overview(
 	cycle_source_group: str | None = None,
 	source_group: str | None = None,
 	initial_source_group: str | None = None,
+	source: str | None = None,
+	source_mode: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	receiving_unit: str | None = None,
@@ -1138,7 +1598,7 @@ def get_cskh_overview(
 	industrial_zone: str | None = None,
 	actor: str | None = None,
 ) -> dict[str, object]:
-	"""Per-CSKH Marketing Overview (`Plan §9.2-§9.6`, `NT16-NT18`)."""
+	"""Per-CSKH Marketing Overview backed 100% by DB-pushed SQL aggregations (`Plan §9.2-§9.6`, `F-MKT-05`, `F-MKT-06`)."""
 	spec = build_filter_spec(
 		date_from=date_from,
 		date_to=date_to,
@@ -1148,6 +1608,8 @@ def get_cskh_overview(
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
+		source=source,
+		source_mode=source_mode,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1155,12 +1617,43 @@ def get_cskh_overview(
 		industrial_zone=industrial_zone,
 		actor=actor,
 	)
-	data = _load_marketing_dataset(spec)
-	buckets = _collect_metric_constituents(data, spec)
+
+	card_keys = (
+		"new_workers_in_period",
+		"cycles_opened_in_period",
+		"active_cycles_now",
+		"uncontacted_active_cycles_now",
+		"distinct_workers_contacted_in_period",
+		"contact_logs_in_period",
+		"connected_logs_in_period",
+		"distinct_connected_workers_in_period",
+		"tasks_due_in_period",
+		"tasks_overdue_now",
+		"tasks_completed_on_time_in_period",
+		"interviews_created_in_period",
+		"interviews_scheduled_in_period",
+		"interviews_attended_passed_in_period",
+		"interviews_attended_failed_in_period",
+		"joining_appointments_in_period",
+		"new_placements_in_period",
+		"monitoring_milestone_now",
+		"verification_due_now",
+		"milestones_confirmed_in_period",
+		"resigned_before_milestone_in_period",
+		"active_working_gt7d_now",
+		"ever_gt7d_historical",
+		"cycle_conversion:total",
+		"cycle_conversion:placed",
+		"cycle_conversion:gt7d",
+		"cycle_conversion:in_progress",
+		"cycle_conversion:closed_without_gt7d",
+	)
+	plans = {k: _build_metric_sql_plan(k, spec) for k in card_keys}
+	counts = {k: _count_plan(p) for k, p in plans.items()}
 
 	on_time_rate = _rate_metric(
-		len(buckets["tasks_completed_on_time_in_period"]),
-		len(buckets["tasks_due_in_period"]),
+		counts["tasks_completed_on_time_in_period"],
+		counts["tasks_due_in_period"],
 		is_finalized=True,
 	)
 
@@ -1168,7 +1661,7 @@ def get_cskh_overview(
 		"new_workers_in_period": _card_spec(
 			"new_workers_in_period",
 			"Hồ sơ mới tiếp nhận trong kỳ",
-			len(buckets["new_workers_in_period"]),
+			counts["new_workers_in_period"],
 			time_mode="in_period",
 			unit="worker",
 			attribution_rule="cycle_owner",
@@ -1176,7 +1669,7 @@ def get_cskh_overview(
 		"cycles_opened_in_period": _card_spec(
 			"cycles_opened_in_period",
 			"Đợt chăm sóc mở trong kỳ",
-			len(buckets["cycles_opened_in_period"]),
+			counts["cycles_opened_in_period"],
 			time_mode="in_period",
 			unit="care_cycle",
 			attribution_rule="cycle_owner",
@@ -1184,7 +1677,7 @@ def get_cskh_overview(
 		"active_cycles_now": _card_spec(
 			"active_cycles_now",
 			"Đợt chăm sóc đang mở hiện tại",
-			len(buckets["active_cycles_now"]),
+			counts["active_cycles_now"],
 			time_mode="point_in_time",
 			unit="care_cycle",
 			attribution_rule="current_owner",
@@ -1192,7 +1685,7 @@ def get_cskh_overview(
 		"uncontacted_active_cycles_now": _card_spec(
 			"uncontacted_active_cycles_now",
 			"Đợt đang mở chưa liên hệ",
-			len(buckets["uncontacted_active_cycles_now"]),
+			counts["uncontacted_active_cycles_now"],
 			time_mode="point_in_time",
 			unit="care_cycle",
 			attribution_rule="current_owner",
@@ -1200,7 +1693,7 @@ def get_cskh_overview(
 		"distinct_workers_contacted_in_period": _card_spec(
 			"distinct_workers_contacted_in_period",
 			"Số người được liên hệ trong kỳ",
-			len(buckets["distinct_workers_contacted_in_period"]),
+			counts["distinct_workers_contacted_in_period"],
 			time_mode="in_period",
 			unit="worker",
 			attribution_rule="performed_by",
@@ -1208,7 +1701,7 @@ def get_cskh_overview(
 		"contact_logs_in_period": _card_spec(
 			"contact_logs_in_period",
 			"Tổng lượt liên hệ trong kỳ",
-			len(buckets["contact_logs_in_period"]),
+			counts["contact_logs_in_period"],
 			time_mode="in_period",
 			unit="contact_attempt",
 			attribution_rule="performed_by",
@@ -1216,7 +1709,7 @@ def get_cskh_overview(
 		"connected_logs_in_period": _card_spec(
 			"connected_logs_in_period",
 			"Lượt kết nối thành công trong kỳ",
-			len(buckets["connected_logs_in_period"]),
+			counts["connected_logs_in_period"],
 			time_mode="in_period",
 			unit="contact_attempt",
 			attribution_rule="performed_by",
@@ -1224,7 +1717,7 @@ def get_cskh_overview(
 		"distinct_connected_workers_in_period": _card_spec(
 			"distinct_connected_workers_in_period",
 			"Số người kết nối thành công trong kỳ",
-			len(buckets["distinct_connected_workers_in_period"]),
+			counts["distinct_connected_workers_in_period"],
 			time_mode="in_period",
 			unit="worker",
 			attribution_rule="performed_by",
@@ -1232,7 +1725,7 @@ def get_cskh_overview(
 		"tasks_due_in_period": _card_spec(
 			"tasks_due_in_period",
 			"Việc đến hạn trong kỳ",
-			len(buckets["tasks_due_in_period"]),
+			counts["tasks_due_in_period"],
 			time_mode="in_period",
 			unit="task",
 			attribution_rule="task_owner",
@@ -1240,7 +1733,7 @@ def get_cskh_overview(
 		"tasks_overdue_now": _card_spec(
 			"tasks_overdue_now",
 			"Việc đang quá hạn hiện tại",
-			len(buckets["tasks_overdue_now"]),
+			counts["tasks_overdue_now"],
 			time_mode="point_in_time",
 			unit="task",
 			attribution_rule="current_owner",
@@ -1256,7 +1749,7 @@ def get_cskh_overview(
 		"interviews_created_in_period": _card_spec(
 			"interviews_created_in_period",
 			"Lịch phỏng vấn tạo mới trong kỳ",
-			len(buckets["interviews_created_in_period"]),
+			counts["interviews_created_in_period"],
 			time_mode="in_period",
 			unit="interview_appointment",
 			attribution_rule="owner_user",
@@ -1264,7 +1757,7 @@ def get_cskh_overview(
 		"interviews_scheduled_in_period": _card_spec(
 			"interviews_scheduled_in_period",
 			"Lịch hẹn phỏng vấn diễn ra trong kỳ",
-			len(buckets["interviews_scheduled_in_period"]),
+			counts["interviews_scheduled_in_period"],
 			time_mode="in_period",
 			unit="interview_appointment",
 			attribution_rule="owner_user",
@@ -1272,7 +1765,7 @@ def get_cskh_overview(
 		"interviews_attended_passed_in_period": _card_spec(
 			"interviews_attended_passed_in_period",
 			"Phỏng vấn đạt trong kỳ",
-			len(buckets["interviews_attended_passed_in_period"]),
+			counts["interviews_attended_passed_in_period"],
 			time_mode="in_period",
 			unit="interview_appointment",
 			attribution_rule="result_owner",
@@ -1280,7 +1773,7 @@ def get_cskh_overview(
 		"interviews_attended_failed_in_period": _card_spec(
 			"interviews_attended_failed_in_period",
 			"Phỏng vấn trượt trong kỳ",
-			len(buckets["interviews_attended_failed_in_period"]),
+			counts["interviews_attended_failed_in_period"],
 			time_mode="in_period",
 			unit="interview_appointment",
 			attribution_rule="result_owner",
@@ -1288,7 +1781,7 @@ def get_cskh_overview(
 		"joining_appointments_in_period": _card_spec(
 			"joining_appointments_in_period",
 			"Lịch hẹn nhận việc dự kiến trong kỳ",
-			len(buckets["joining_appointments_in_period"]),
+			counts["joining_appointments_in_period"],
 			time_mode="in_period",
 			unit="joining_appointment",
 			attribution_rule="owner_user",
@@ -1296,7 +1789,7 @@ def get_cskh_overview(
 		"new_placements_in_period": _card_spec(
 			"new_placements_in_period",
 			"Nhận việc thực tế mới trong kỳ",
-			len(buckets["new_placements_in_period"]),
+			counts["new_placements_in_period"],
 			time_mode="in_period",
 			unit="placement",
 			attribution_rule="owner_at_placement",
@@ -1304,7 +1797,7 @@ def get_cskh_overview(
 		"monitoring_milestone_now": _card_spec(
 			"monitoring_milestone_now",
 			"Đang làm & đang theo dõi mốc >7 ngày",
-			len(buckets["monitoring_milestone_now"]),
+			counts["monitoring_milestone_now"],
 			time_mode="point_in_time",
 			unit="placement",
 			attribution_rule="current_owner",
@@ -1312,7 +1805,7 @@ def get_cskh_overview(
 		"verification_due_now": _card_spec(
 			"verification_due_now",
 			"Đến hạn cần xác minh mốc >=8 ngày",
-			len(buckets["verification_due_now"]),
+			counts["verification_due_now"],
 			time_mode="point_in_time",
 			unit="placement",
 			attribution_rule="current_owner",
@@ -1320,15 +1813,23 @@ def get_cskh_overview(
 		"milestones_confirmed_in_period": _card_spec(
 			"milestones_confirmed_in_period",
 			"Xác nhận đạt trên 7 ngày (>=8 ngày) trong kỳ",
-			len(buckets["milestones_confirmed_in_period"]),
+			counts["milestones_confirmed_in_period"],
 			time_mode="in_period",
 			unit="milestone_event",
 			attribution_rule="credited_owner",
 		),
+		"resigned_before_milestone_in_period": _card_spec(
+			"resigned_before_milestone_in_period",
+			"Đã nghỉ trước mốc >7 ngày (có thể chăm sóc lại)",
+			counts["resigned_before_milestone_in_period"],
+			time_mode="in_period",
+			unit="placement",
+			attribution_rule="owner_at_placement",
+		),
 		"active_working_gt7d_now": _card_spec(
 			"active_working_gt7d_now",
 			"Đang làm & đã đạt >=8 ngày hiện tại",
-			len(buckets["active_working_gt7d_now"]),
+			counts["active_working_gt7d_now"],
 			time_mode="point_in_time",
 			unit="placement",
 			attribution_rule="current_owner",
@@ -1336,18 +1837,18 @@ def get_cskh_overview(
 		"ever_gt7d_historical": _card_spec(
 			"ever_gt7d_historical",
 			"Lũy kế các đợt đã đạt >=8 ngày",
-			len(buckets["ever_gt7d_historical"]),
+			counts["ever_gt7d_historical"],
 			time_mode="point_in_time",
 			unit="care_cycle",
 			attribution_rule="historical",
 		),
 	}
 
-	total_opened = len(buckets["cycle_conversion:total"])
-	placed_cnt = len(buckets["cycle_conversion:placed"])
-	gt7d_cnt = len(buckets["cycle_conversion:gt7d"])
-	in_prog_cnt = len(buckets["cycle_conversion:in_progress"])
-	closed_no_gt7d_cnt = len(buckets["cycle_conversion:closed_without_gt7d"])
+	total_opened = counts["cycle_conversion:total"]
+	placed_cnt = counts["cycle_conversion:placed"]
+	gt7d_cnt = counts["cycle_conversion:gt7d"]
+	in_prog_cnt = counts["cycle_conversion:in_progress"]
+	closed_no_gt7d_cnt = counts["cycle_conversion:closed_without_gt7d"]
 
 	cycle_conversion = {
 		"total_cycles_opened": total_opened,
@@ -1359,47 +1860,99 @@ def get_cskh_overview(
 		"conversion_rate": _rate_metric(gt7d_cnt, total_opened, is_finalized=(in_prog_cnt == 0)),
 	}
 
-	# Per-CSKH table (`Plan §9.6`)
+	# Per-CSKH table via SQL `GROUP BY` (`O(1)` DB queries instead of `O(staff * N)` Python loops)
+	per_staff_metric_keys = (
+		"active_cycles_now",
+		"uncontacted_active_cycles_now",
+		"tasks_overdue_now",
+		"tasks_due_in_period",
+		"cycles_opened_in_period",
+		"distinct_workers_contacted_in_period",
+		"contact_logs_in_period",
+		"connected_logs_in_period",
+		"interviews_scheduled_in_period",
+		"interviews_attended_passed_in_period",
+		"interviews_attended_failed_in_period",
+		"joining_appointments_in_period",
+		"new_placements_in_period",
+		"monitoring_milestone_now",
+		"verification_due_now",
+		"milestones_confirmed_in_period",
+		"resigned_before_milestone_in_period",
+	)
+	grouped_by_staff: dict[str, dict[str, int]] = {
+		mk: _group_count_by_staff(plans[mk]) for mk in per_staff_metric_keys
+	}
+	for coh_k in ("cohort:A", "cohort:B", "cohort:C", "cohort:D"):
+		grouped_by_staff[coh_k] = _group_count_by_staff(_build_metric_sql_plan(coh_k, spec))
+
 	staff_candidates: set[str] = set()
-	for rows in buckets.values():
-		for r in rows:
-			u = str(r.get("attributed_user") or "")
-			if u and _user_in_scope(u, spec):
+	for extra_mk in (
+		"new_workers_in_period",
+		"distinct_workers_contacted_in_period",
+		"tasks_due_in_period",
+		"interviews_created_in_period",
+		"ever_gt7d_historical",
+	):
+		for u in _group_count_by_staff(plans[extra_mk]):
+			if _user_in_scope(u, spec):
+				staff_candidates.add(u)
+	for gmap in grouped_by_staff.values():
+		for u in gmap:
+			if _user_in_scope(u, spec):
 				staff_candidates.add(u)
 	if spec.staff and _user_in_scope(spec.staff, spec):
 		staff_candidates.add(spec.staff)
 
-	user_names: dict[str, str] = data["user_names"]  # type: ignore[assignment]
+	user_names = _load_user_full_names(staff_candidates)
 	per_cskh_rows: list[dict[str, object]] = []
 	for u in sorted(staff_candidates):
-		u_buckets = _collect_metric_constituents(data, spec, staff_override=u)
-		u_opened = len(u_buckets["cycles_opened_in_period"])
-		u_plc = len(u_buckets["new_placements_in_period"])
-		u_ms = len(u_buckets["milestones_confirmed_in_period"])
-		u_coh_a = len(u_buckets["cohort:A"])
-		u_coh_b = len(u_buckets["cohort:B"])
-		u_coh_c = len(u_buckets["cohort:C"])
-		u_coh_d = len(u_buckets["cohort:D"])
+		u_opened = grouped_by_staff["cycles_opened_in_period"].get(u, 0)
+		u_plc = grouped_by_staff["new_placements_in_period"].get(u, 0)
+		u_ms = grouped_by_staff["milestones_confirmed_in_period"].get(u, 0)
+		u_coh_a = grouped_by_staff["cohort:A"].get(u, 0)
+		u_coh_b = grouped_by_staff["cohort:B"].get(u, 0)
+		u_coh_c = grouped_by_staff["cohort:C"].get(u, 0)
+		u_coh_d = grouped_by_staff["cohort:D"].get(u, 0)
 		per_cskh_rows.append(
 			{
 				"staff": u,
+				"staff_user": u,
 				"staff_name": user_names.get(u, u),
-				"active_cycles_now": len(u_buckets["active_cycles_now"]),
-				"uncontacted_active_cycles_now": len(u_buckets["uncontacted_active_cycles_now"]),
-				"tasks_overdue_now": len(u_buckets["tasks_overdue_now"]),
+				"active_cycles_now": grouped_by_staff["active_cycles_now"].get(u, 0),
+				"uncontacted_active_cycles_now": grouped_by_staff["uncontacted_active_cycles_now"].get(u, 0),
+				"distinct_workers_contacted_in_period": grouped_by_staff[
+					"distinct_workers_contacted_in_period"
+				].get(u, 0),
+				"tasks_overdue_now": grouped_by_staff["tasks_overdue_now"].get(u, 0),
+				"tasks_due_in_period": grouped_by_staff["tasks_due_in_period"].get(u, 0),
 				"cycles_opened_in_period": u_opened,
-				"contact_logs_in_period": len(u_buckets["contact_logs_in_period"]),
-				"connected_logs_in_period": len(u_buckets["connected_logs_in_period"]),
-				"interviews_scheduled_in_period": len(u_buckets["interviews_scheduled_in_period"]),
-				"interviews_attended_passed_in_period": len(
-					u_buckets["interviews_attended_passed_in_period"]
+				"contact_logs_in_period": grouped_by_staff["contact_logs_in_period"].get(u, 0),
+				"connected_logs_in_period": grouped_by_staff["connected_logs_in_period"].get(u, 0),
+				"interviews_scheduled_in_period": grouped_by_staff["interviews_scheduled_in_period"].get(
+					u, 0
 				),
-				"joining_appointments_in_period": len(u_buckets["joining_appointments_in_period"]),
+				"interviews_attended_passed_in_period": grouped_by_staff[
+					"interviews_attended_passed_in_period"
+				].get(u, 0),
+				"interviews_attended_failed_in_period": grouped_by_staff[
+					"interviews_attended_failed_in_period"
+				].get(u, 0),
+				"joining_appointments_in_period": grouped_by_staff["joining_appointments_in_period"].get(
+					u, 0
+				),
 				"new_placements_in_period": u_plc,
-				"monitoring_milestone_now": len(u_buckets["monitoring_milestone_now"]),
-				"verification_due_now": len(u_buckets["verification_due_now"]),
+				"monitoring_milestone_now": grouped_by_staff["monitoring_milestone_now"].get(u, 0),
+				"verification_due_now": grouped_by_staff["verification_due_now"].get(u, 0),
 				"milestones_confirmed_in_period": u_ms,
-				"resigned_before_milestone_in_period": len(u_buckets["resigned_before_milestone_in_period"]),
+				"resigned_before_milestone_in_period": grouped_by_staff[
+					"resigned_before_milestone_in_period"
+				].get(u, 0),
+				"cohort_n": u_coh_a + u_coh_b + u_coh_c + u_coh_d,
+				"cohort_a": u_coh_a,
+				"cohort_b": u_coh_b,
+				"cohort_c": u_coh_c,
+				"cohort_d": u_coh_d,
 				"cohort_pass_rate_among_concluded": _rate_metric(
 					u_coh_a, u_coh_a + u_coh_b, is_finalized=True
 				),
@@ -1409,18 +1962,58 @@ def get_cskh_overview(
 			}
 		)
 
-	# By-source breakdown (`Plan §9.5`)
-	source_groups: dict[str, dict[str, int]] = {}
-	for r in buckets["cycles_opened_in_period"]:
-		sg = str(r.get("cycle_source_group") or "other")
-		entry = source_groups.setdefault(sg, {"cycles_opened": 0, "placements": 0, "milestones_gt7d": 0})
-		entry["cycles_opened"] += 1
-	for r in buckets["new_placements_in_period"]:
-		sg = str(r.get("cycle_source_group") or "other")
-		entry = source_groups.setdefault(sg, {"cycles_opened": 0, "placements": 0, "milestones_gt7d": 0})
-		entry["placements"] += 1
-		if r.get("cohort_bucket") == "A":
-			entry["milestones_gt7d"] += 1
+	# By-source breakdown via SQL `GROUP BY` (`Plan §9.5`)
+	source_groups: dict[str, dict[str, int]] = defaultdict(
+		lambda: {"cycles_opened": 0, "interviews_scheduled": 0, "placements": 0, "milestones_gt7d": 0}
+	)
+	cyc_open_plan = plans["cycles_opened_in_period"]
+	if cyc_open_plan.available:
+		sg_expr = _sql_cycle_source_expr("wi")
+		for sr in (
+			frappe.db.sql(
+				f"select {sg_expr} as `sg`, count(*) as `cnt` from {cyc_open_plan.from_sql} where {cyc_open_plan.where_sql} group by {sg_expr}",
+				tuple(cyc_open_plan.params),
+				as_dict=True,
+			)
+			or []
+		):
+			source_groups[str(sr.get("sg") or "other")]["cycles_opened"] += cint(sr["cnt"])
+
+	iv_sched_plan = plans["interviews_scheduled_in_period"]
+	if iv_sched_plan.available:
+		sg_expr = _sql_cycle_source_expr("wi")
+		for ir in (
+			frappe.db.sql(
+				f"select {sg_expr} as `sg`, count(*) as `cnt` from {iv_sched_plan.from_sql} where {iv_sched_plan.where_sql} group by {sg_expr}",
+				tuple(iv_sched_plan.params),
+				as_dict=True,
+			)
+			or []
+		):
+			source_groups[str(ir.get("sg") or "other")]["interviews_scheduled"] += cint(ir["cnt"])
+
+	plc_plan = plans["new_placements_in_period"]
+	if plc_plan.available:
+		sg_expr = _sql_cycle_source_expr("wi")
+		for pr in (
+			frappe.db.sql(
+				f"""
+			select {sg_expr} as `sg`,
+			       count(*) as `plc_cnt`,
+			       sum(case when {plc_plan.cohort_bucket_expr} = 'A' then 1 else 0 end) as `a_cnt`
+			from {plc_plan.from_sql}
+			where {plc_plan.where_sql}
+			group by {sg_expr}
+			""",
+				tuple(plc_plan.params),
+				as_dict=True,
+			)
+			or []
+		):
+			sg_key = str(pr.get("sg") or "other")
+			source_groups[sg_key]["placements"] += cint(pr["plc_cnt"])
+			source_groups[sg_key]["milestones_gt7d"] += cint(pr["a_cnt"])
+
 	by_source_rows = [
 		{
 			"source_group": sg,
@@ -1435,30 +2028,31 @@ def get_cskh_overview(
 		{
 			"step": "connected_workers",
 			"label_vi": "Người kết nối thành công",
-			"count": len(buckets["distinct_connected_workers_in_period"]),
+			"count": counts["distinct_connected_workers_in_period"],
 		},
 		{
 			"step": "interviews_passed",
 			"label_vi": "Phỏng vấn đạt",
-			"count": len(buckets["interviews_attended_passed_in_period"]),
+			"count": counts["interviews_attended_passed_in_period"],
 		},
 		{
 			"step": "joining_appointments",
 			"label_vi": "Lịch hẹn nhận việc dự kiến",
-			"count": len(buckets["joining_appointments_in_period"]),
+			"count": counts["joining_appointments_in_period"],
 		},
 		{
 			"step": "actual_placements",
 			"label_vi": "Nhận việc thực tế",
-			"count": len(buckets["new_placements_in_period"]),
+			"count": counts["new_placements_in_period"],
 		},
 		{
 			"step": "milestones_gt7d",
 			"label_vi": "Đạt trên 7 ngày (>= 8 ngày)",
-			"count": len(buckets["milestones_confirmed_in_period"]),
+			"count": counts["milestones_confirmed_in_period"],
 		},
 	]
 
+	# Daily activity trend via SQL `SUBSTR(..., 1, 10)` GROUP BY
 	trend_map: dict[str, dict[str, int]] = {}
 	cur_d = spec.date_from
 	while cur_d <= spec.date_to:
@@ -1469,26 +2063,46 @@ def get_cskh_overview(
 			"milestones_gt7d": 0,
 		}
 		cur_d += timedelta(days=1)
-	for r in buckets["contact_logs_in_period"]:
-		dk = str(r.get("occurred_at") or "")[:10]
-		if dk in trend_map:
-			trend_map[dk]["contact_logs"] += 1
-	for r in buckets["connected_logs_in_period"]:
-		dk = str(r.get("occurred_at") or "")[:10]
-		if dk in trend_map:
-			trend_map[dk]["connected_logs"] += 1
-	for r in buckets["new_placements_in_period"]:
-		dk = str(r.get("actual_start_date") or "")[:10]
-		if dk in trend_map:
-			trend_map[dk]["placements"] += 1
-	for r in buckets["milestones_confirmed_in_period"]:
-		dk = str(r.get("milestone_confirmed_at") or "")[:10]
-		if dk in trend_map:
-			trend_map[dk]["milestones_gt7d"] += 1
+
+	for trend_plan, date_expr, field_key in (
+		(plans["contact_logs_in_period"], "substr(`att`.`occurred_at`, 1, 10)", "contact_logs"),
+		(plans["connected_logs_in_period"], "substr(`att`.`occurred_at`, 1, 10)", "connected_logs"),
+		(plans["new_placements_in_period"], "substr(`p`.`actual_start_date`, 1, 10)", "placements"),
+		(plans["milestones_confirmed_in_period"], "substr(`ms`.`confirmed_at`, 1, 10)", "milestones_gt7d"),
+	):
+		if trend_plan.available:
+			for tr in (
+				frappe.db.sql(
+					f"select {date_expr} as `dk`, count(*) as `cnt` from {trend_plan.from_sql} where {trend_plan.where_sql} group by {date_expr}",
+					tuple(trend_plan.params),
+					as_dict=True,
+				)
+				or []
+			):
+				dk = str(tr.get("dk") or "")[:10]
+				if dk in trend_map:
+					trend_map[dk][field_key] += cint(tr["cnt"])
+
 	daily_activity_trend = [{"date": k, **v} for k, v in sorted(trend_map.items())]
+	filter_options = _query_filter_options_sql(spec, staff_candidates)
+
+	upcoming_interviews = _query_plan_page(plans["interviews_scheduled_in_period"], spec, limit=12, offset=0)
+	mon_due_rows = _query_plan_page(plans["verification_due_now"], spec, limit=10, offset=0)
+	mon_act_rows = _query_plan_page(plans["monitoring_milestone_now"], spec, limit=10, offset=0)
+	seen_mon_wi: set[str] = set()
+	workday_monitoring_list: list[dict[str, object]] = []
+	for mr in [*mon_due_rows, *mon_act_rows]:
+		wi_k = str(mr.get("work_item") or "")
+		if wi_k and wi_k not in seen_mon_wi:
+			seen_mon_wi.add(wi_k)
+			workday_monitoring_list.append(mr)
+			if len(workday_monitoring_list) >= 12:
+				break
+	recent_contact_logs = _query_plan_page(plans["contact_logs_in_period"], spec, limit=12, offset=0)
 
 	return {
 		"filter_echo": _filter_echo(spec),
+		"filter_options": filter_options,
 		"actor_scope": spec.role_profile,
 		"allow_pii": spec.allow_pii,
 		"as_of": spec.as_of_dt.isoformat(sep=" "),
@@ -1498,6 +2112,9 @@ def get_cskh_overview(
 		"by_source_rows": by_source_rows,
 		"funnel_steps": funnel_steps,
 		"daily_activity_trend": daily_activity_trend,
+		"upcoming_interviews": upcoming_interviews,
+		"workday_monitoring_list": workday_monitoring_list,
+		"recent_contact_logs": recent_contact_logs,
 	}
 
 
@@ -1511,6 +2128,8 @@ def get_placement_cohort_report(
 	cycle_source_group: str | None = None,
 	source_group: str | None = None,
 	initial_source_group: str | None = None,
+	source: str | None = None,
+	source_mode: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	receiving_unit: str | None = None,
@@ -1518,7 +2137,7 @@ def get_placement_cohort_report(
 	industrial_zone: str | None = None,
 	actor: str | None = None,
 ) -> dict[str, object]:
-	"""Placement Retention Cohort `N = A + B + C + D` attributed uniformly to `owner_at_placement` (`Plan §9.4B`, `NT16`, `NT17`)."""
+	"""Placement Retention Cohort `N = A + B + C + D` attributed uniformly to `owner_at_placement` in SQL (`Plan §9.4B`, `NT16`, `NT17`, `F-MKT-06`)."""
 	spec = build_filter_spec(
 		date_from=date_from,
 		date_to=date_to,
@@ -1528,6 +2147,8 @@ def get_placement_cohort_report(
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
+		source=source,
+		source_mode=source_mode,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1535,14 +2156,50 @@ def get_placement_cohort_report(
 		industrial_zone=industrial_zone,
 		actor=actor,
 	)
-	data = _load_marketing_dataset(spec)
-	buckets = _collect_metric_constituents(data, spec)
 
-	n_cnt = len(buckets["cohort:N"])
-	a_cnt = len(buckets["cohort:A"])
-	b_cnt = len(buckets["cohort:B"])
-	c_cnt = len(buckets["cohort:C"])
-	d_cnt = len(buckets["cohort:D"])
+	plan_n = _build_metric_sql_plan("cohort:N", spec)
+	grouped_rows: list[dict[str, object]] = []
+	if plan_n.available:
+		grouped_rows = (
+			frappe.db.sql(
+				f"""
+				select {plan_n.attributed_user_expr} as `owner_u`,
+				       count(*) as `n_cnt`,
+				       sum(case when {plan_n.cohort_bucket_expr} = 'A' then 1 else 0 end) as `a_cnt`,
+				       sum(case when {plan_n.cohort_bucket_expr} = 'B' then 1 else 0 end) as `b_cnt`,
+				       sum(case when {plan_n.cohort_bucket_expr} = 'C' then 1 else 0 end) as `c_cnt`,
+				       sum(case when {plan_n.cohort_bucket_expr} = 'D' then 1 else 0 end) as `d_cnt`
+				from {plan_n.from_sql}
+				where {plan_n.where_sql}
+				group by {plan_n.attributed_user_expr}
+				order by `owner_u` asc
+				""",
+				tuple(plan_n.params),
+				as_dict=True,
+			)
+			or []
+		)
+
+	by_owner: dict[str, dict[str, int]] = {}
+	for gr in grouped_rows:
+		ou = str(gr.get("owner_u") or "")
+		if not ou:
+			continue
+		by_owner[ou] = {
+			"N": cint(gr["n_cnt"]),
+			"A": cint(gr["a_cnt"]),
+			"B": cint(gr["b_cnt"]),
+			"C": cint(gr["c_cnt"]),
+			"D": cint(gr["d_cnt"]),
+		}
+	if spec.staff and _user_in_scope(spec.staff, spec) and spec.staff not in by_owner:
+		by_owner[spec.staff] = {"N": 0, "A": 0, "B": 0, "C": 0, "D": 0}
+
+	n_cnt = sum(v["N"] for v in by_owner.values())
+	a_cnt = sum(v["A"] for v in by_owner.values())
+	b_cnt = sum(v["B"] for v in by_owner.values())
+	c_cnt = sum(v["C"] for v in by_owner.values())
+	d_cnt = sum(v["D"] for v in by_owner.values())
 	concluded_cnt = a_cnt + b_cnt
 	reconciled = (a_cnt + b_cnt + c_cnt + d_cnt) == n_cnt
 	is_cohort_finalized = bool(n_cnt > 0 and c_cnt == 0 and d_cnt == 0)
@@ -1566,26 +2223,17 @@ def get_placement_cohort_report(
 		},
 	}
 
-	staff_set = {
-		str(r.get("owner_at_placement") or "") for r in buckets["cohort:N"] if r.get("owner_at_placement")
-	}
-	if spec.staff and _user_in_scope(spec.staff, spec):
-		staff_set.add(spec.staff)
-	user_names: dict[str, str] = data["user_names"]  # type: ignore[assignment]
-
+	user_names = _load_user_full_names(by_owner.keys())
 	per_cskh_cohort_rows: list[dict[str, object]] = []
-	for u in sorted(staff_set):
-		u_rows = [r for r in buckets["cohort:N"] if str(r.get("owner_at_placement") or "") == u]
-		un = len(u_rows)
-		ua = sum(1 for r in u_rows if r.get("cohort_bucket") == "A")
-		ub = sum(1 for r in u_rows if r.get("cohort_bucket") == "B")
-		uc = sum(1 for r in u_rows if r.get("cohort_bucket") == "C")
-		ud = sum(1 for r in u_rows if r.get("cohort_bucket") == "D")
+	for u in sorted(by_owner):
+		vals = by_owner[u]
+		un, ua, ub, uc, ud = vals["N"], vals["A"], vals["B"], vals["C"], vals["D"]
 		u_conc = ua + ub
 		u_fin = bool(un > 0 and uc == 0 and ud == 0)
 		per_cskh_cohort_rows.append(
 			{
 				"owner_at_placement": u,
+				"staff_user": u,
 				"staff_name": user_names.get(u, u),
 				"N": un,
 				"A": ua,
@@ -1622,41 +2270,13 @@ def get_placement_cohort_report(
 	}
 
 
-def _apply_redacted_search(rows: list[dict[str, object]], search: str | None) -> list[dict[str, object]]:
-	"""Apply search strictly AFTER PII redaction (`NT18`) so redacted names/phones can NEVER be probed via search."""
-	q = (parse_optional_str(search, "Tham số search không hợp lệ.") or "").strip().lower()
-	if not q:
-		return rows
-	matched: list[dict[str, object]] = []
-	for r in rows:
-		searchable_tokens = [
-			str(r.get("work_item") or ""),
-			str(r.get("worker_code") or ""),
-			str(r.get("placement") or ""),
-			str(r.get("receiving_company") or ""),
-			str(r.get("industrial_zone") or ""),
-			str(r.get("campaign") or ""),
-		]
-		if not r.get("pii_redacted"):
-			searchable_tokens.extend(
-				[
-					str(r.get("worker_name") or ""),
-					str(r.get("primary_phone") or ""),
-					str(r.get("lead") or ""),
-				]
-			)
-		if any(q in tok.lower() for tok in searchable_tokens if tok):
-			matched.append(r)
-	return matched
-
-
 def get_marketing_drilldown(
 	*,
 	metric_key: str,
 	staff_row: str | None = None,
-	search: str | None = None,
 	page: int = 1,
 	page_size: int = 20,
+	search: str | None = None,
 	date_from: str | None = None,
 	date_to: str | None = None,
 	as_of: str | None = None,
@@ -1665,6 +2285,8 @@ def get_marketing_drilldown(
 	cycle_source_group: str | None = None,
 	source_group: str | None = None,
 	initial_source_group: str | None = None,
+	source: str | None = None,
+	source_mode: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	receiving_unit: str | None = None,
@@ -1672,10 +2294,11 @@ def get_marketing_drilldown(
 	industrial_zone: str | None = None,
 	actor: str | None = None,
 ) -> dict[str, object]:
-	"""Constituent record drilldown matching 1:1 with Overview & Cohort counts (`Plan §9.7`, `NT17`, `NT18`)."""
+	"""Server-paginated constituent drilldown matching 1:1 with Overview & Cohort SQL (`F-MKT-05`, `NT17`, `NT18`)."""
 	mkey = (parse_optional_str(metric_key, "Tham số metric_key không hợp lệ.") or "").strip()
 	if not mkey:
 		raise InvalidRequest("Tham số metric_key là bắt buộc.")
+	resolved_key = _resolve_metric_key(mkey)
 	page_num, limit, offset = parse_pagination(page, page_size)
 	staff_row_val = parse_optional_str(staff_row, "Tham số staff_row không hợp lệ.")
 
@@ -1688,6 +2311,8 @@ def get_marketing_drilldown(
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
+		source=source,
+		source_mode=source_mode,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1695,23 +2320,14 @@ def get_marketing_drilldown(
 		industrial_zone=industrial_zone,
 		actor=actor,
 	)
-	data = _load_marketing_dataset(spec)
-	buckets = _collect_metric_constituents(data, spec, staff_override=staff_row_val)
 
-	alias_map = {
-		"on_time_task_completion_rate": "tasks_completed_on_time_in_period",
-		"conversion_rate": "cycle_conversion:gt7d",
-	}
-	resolved_key = alias_map.get(mkey, mkey)
-	if resolved_key not in buckets:
-		raise InvalidRequest(f"Mã chỉ số drilldown '{mkey}' không hợp lệ.")
-
-	constituent_rows = _apply_redacted_search(buckets[resolved_key], search)
-	total = len(constituent_rows)
-	paged = constituent_rows[offset : offset + limit]
+	plan = _build_metric_sql_plan(resolved_key, spec, staff_override=staff_row_val, search=search)
+	total = _count_plan(plan)
+	paged_items = _query_plan_page(plan, spec, limit=limit, offset=offset) if total > 0 else []
 
 	return {
 		"metric_key": mkey,
+		"resolved_metric_key": resolved_key,
 		"staff_row": staff_row_val,
 		"filter_echo": _filter_echo(spec),
 		"actor_scope": spec.role_profile,
@@ -1719,17 +2335,23 @@ def get_marketing_drilldown(
 		"total": total,
 		"page": page_num,
 		"page_size": limit,
-		"items": paged,
+		"has_more": (offset + len(paged_items)) < total,
+		"items": paged_items,
 	}
 
 
-def _build_xlsx_bytes(sheets: list[tuple[str, list[str], list[list[object]]]]) -> bytes:
-	"""Render real `.xlsx` workbook via `openpyxl` (`write_only=True`) with formula neutralization (`NT19`)."""
+def _build_xlsx_bytes_streaming(
+	sheet_specs: Iterable[tuple[str, list[str], Iterable[list[list[object]]]]],
+) -> tuple[bytes, int, int]:
+	"""Stream batches of rows into `openpyxl.Workbook(write_only=True)` without full-table memory buffering (`F-MKT-05`, `NT19`)."""
 	import openpyxl
 	from openpyxl.cell import WriteOnlyCell
 
 	wb = openpyxl.Workbook(write_only=True)
-	for sheet_title, headers, rows in sheets:
+	primary_sheet_rows = 0
+	batches_processed = 0
+
+	for sheet_idx, (sheet_title, headers, row_batches) in enumerate(sheet_specs):
 		ws = wb.create_sheet(title=str(sheet_title or "Du_Lieu")[:31])
 		header_cells = []
 		for h in headers:
@@ -1738,26 +2360,32 @@ def _build_xlsx_bytes(sheets: list[tuple[str, list[str], list[list[object]]]]) -
 			header_cells.append(c)
 		ws.append(header_cells)
 
-		for row in rows:
-			out_cells = []
-			for val in row:
-				if val is None:
-					c = WriteOnlyCell(ws, value="")
-					c.data_type = "s"
-				elif isinstance(val, bool):
-					c = WriteOnlyCell(ws, value="Có" if val else "Không")
-					c.data_type = "s"
-				elif isinstance(val, (int, float)):
-					c = WriteOnlyCell(ws, value=val)
-				else:
-					c = WriteOnlyCell(ws, value=neutralize_spreadsheet_text(str(val)))
-					c.data_type = "s"
-				out_cells.append(c)
-			ws.append(out_cells)
+		for batch in row_batches:
+			if not batch:
+				continue
+			batches_processed += 1
+			for row in batch:
+				out_cells = []
+				for val in row:
+					if val is None:
+						c = WriteOnlyCell(ws, value="")
+						c.data_type = "s"
+					elif isinstance(val, bool):
+						c = WriteOnlyCell(ws, value="Có" if val else "Không")
+						c.data_type = "s"
+					elif isinstance(val, (int, float)):
+						c = WriteOnlyCell(ws, value=val)
+					else:
+						c = WriteOnlyCell(ws, value=neutralize_spreadsheet_text(str(val)))
+						c.data_type = "s"
+					out_cells.append(c)
+				ws.append(out_cells)
+				if sheet_idx == 0:
+					primary_sheet_rows += 1
 
 	buf = io.BytesIO()
 	wb.save(buf)
-	return buf.getvalue()
+	return buf.getvalue(), primary_sheet_rows, batches_processed
 
 
 def _save_private_export_xlsx(file_name: str, content: bytes) -> tuple[str, str]:
@@ -1802,14 +2430,17 @@ def export_marketing_excel(
 	cycle_source_group: str | None = None,
 	source_group: str | None = None,
 	initial_source_group: str | None = None,
+	source: str | None = None,
+	source_mode: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	receiving_unit: str | None = None,
 	receiving_company: str | None = None,
 	industrial_zone: str | None = None,
+	batch_size: int | None = None,
 	actor: str | None = None,
 ) -> dict[str, object]:
-	"""Export `.xlsx` from the exact same filter/RBAC/formula engine & log `CSKH Export Job` (`Plan §8`, `NT19`)."""
+	"""Export `.xlsx` in bounded DB batches from the shared SQL filter/RBAC/formula engine (`Plan §8`, `NT19`, `F-MKT-05`)."""
 	target = (
 		(parse_optional_str(export_target, "Tham số export_target không hợp lệ.") or "overview_per_cskh")
 		.strip()
@@ -1829,6 +2460,8 @@ def export_marketing_excel(
 		cycle_source_group=cycle_source_group,
 		source_group=source_group,
 		initial_source_group=initial_source_group,
+		source=source,
+		source_mode=source_mode,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1837,8 +2470,8 @@ def export_marketing_excel(
 		actor=actor,
 	)
 
-	sheets: list[tuple[str, list[str], list[list[object]]]] = []
-	total_rows = 0
+	eff_batch_sz = max(1, int(batch_size or EXPORT_DB_BATCH_SIZE))
+	sheet_specs: list[tuple[str, list[str], Iterable[list[list[object]]]]] = []
 	includes_pii = 0
 	report_type_val = "marketing_cskh_overview"
 
@@ -1878,7 +2511,7 @@ def export_marketing_excel(
 			"Tỷ lệ đạt trong nhóm có kết luận",
 			"Tỷ lệ giữ chân toàn cohort",
 		]
-		rows = [
+		ov_rows = [
 			[
 				r["staff"],
 				r["staff_name"],
@@ -1901,7 +2534,13 @@ def export_marketing_excel(
 			]
 			for r in ov["per_cskh_rows"]  # type: ignore[index]
 		]
-		sheets.append(("Tong_Quan_CSKH", headers, rows))
+		sheet_specs.append(
+			(
+				"Tong_Quan_CSKH",
+				headers,
+				(ov_rows[i : i + eff_batch_sz] for i in range(0, len(ov_rows), eff_batch_sz)),
+			)
+		)
 		src_headers = [
 			"Nhóm nguồn đợt",
 			"Đợt mở trong kỳ",
@@ -1919,8 +2558,14 @@ def export_marketing_excel(
 			]
 			for s in ov["by_source_rows"]  # type: ignore[index]
 		]
-		sheets.append(("Theo_Nguon", src_headers, src_rows))
-		total_rows = len(rows)
+		sheet_specs.append(
+			(
+				"Theo_Nguon",
+				src_headers,
+				(src_rows[i : i + eff_batch_sz] for i in range(0, len(src_rows), eff_batch_sz)),
+			)
+		)
+
 	elif target == "placement_cohort":
 		report_type_val = "marketing_placement_cohort"
 		coh = get_placement_cohort_report(
@@ -1951,7 +2596,7 @@ def export_marketing_excel(
 			"Tỷ lệ đạt nhóm đã kết luận A/(A+B)",
 			"Tỷ lệ giữ chân toàn cohort A/N",
 		]
-		rows = [
+		coh_rows = [
 			[
 				r["owner_at_placement"],
 				r["staff_name"],
@@ -1967,24 +2612,22 @@ def export_marketing_excel(
 			]
 			for r in coh["per_cskh_cohort_rows"]  # type: ignore[index]
 		]
-		sheets.append(("Cohort_Giu_Chan_7Ngay", headers, rows))
-		total_rows = len(rows)
+		sheet_specs.append(
+			(
+				"Cohort_Giu_Chan_7Ngay",
+				headers,
+				(coh_rows[i : i + eff_batch_sz] for i in range(0, len(coh_rows), eff_batch_sz)),
+			)
+		)
+
 	else:
 		report_type_val = "marketing_drilldown"
 		mkey = (parse_optional_str(metric_key, "Tham số metric_key không hợp lệ.") or "").strip()
 		if not mkey:
 			raise InvalidRequest("Xuất chi tiết (drilldown) bắt buộc truyền tham số metric_key.")
+		resolved_key = _resolve_metric_key(mkey)
 		staff_row_val = parse_optional_str(staff_row, "Tham số staff_row không hợp lệ.")
-		data = _load_marketing_dataset(spec)
-		buckets = _collect_metric_constituents(data, spec, staff_override=staff_row_val)
-		alias_map = {
-			"on_time_task_completion_rate": "tasks_completed_on_time_in_period",
-			"conversion_rate": "cycle_conversion:gt7d",
-		}
-		resolved_key = alias_map.get(mkey, mkey)
-		if resolved_key not in buckets:
-			raise InvalidRequest(f"Mã chỉ số drilldown '{mkey}' không hợp lệ.")
-		dd_items = _apply_redacted_search(buckets[resolved_key], search)
+		plan = _build_metric_sql_plan(resolved_key, spec, staff_override=staff_row_val, search=search)
 		includes_pii = 1 if spec.allow_pii else 0
 		headers = [
 			"Mã hồ sơ cố định",
@@ -2004,31 +2647,34 @@ def export_marketing_excel(
 			"Đạt trên 7 ngày (>=8 ngày)",
 			"Nhóm Cohort",
 		]
-		rows = [
-			[
-				item["worker_code"],
-				item["work_item"],
-				item["cycle_number"],
-				item["worker_name"] or "",
-				item["primary_phone"] or "",
-				item["initial_source_group"],
-				item["cycle_source_group"],
-				item["referrer"],
-				item["receiving_company"],
-				item["industrial_zone"],
-				item["current_owner"],
-				item["owner_at_placement"],
-				item["actual_start_date"] or "",
-				item["confirmed_workdays"],
-				item["milestone_achieved"],
-				item["cohort_bucket"] or "",
-			]
-			for item in dd_items
-		]
-		sheets.append(("Danh_Sach_Chi_Tiet", headers, rows))
-		total_rows = len(rows)
 
-	xlsx_bytes = _build_xlsx_bytes(sheets)
+		def _stream_drilldown_batches() -> Iterator[list[list[object]]]:
+			for item_chunk in _iter_plan_batches(plan, spec, batch_size=eff_batch_sz):
+				yield [
+					[
+						item["worker_code"],
+						item["work_item"],
+						item["cycle_number"],
+						item["worker_name"] or "",
+						item["primary_phone"] or "",
+						item["initial_source_group"],
+						item["cycle_source_group"],
+						item["referrer"],
+						item["receiving_company"],
+						item["industrial_zone"],
+						item["current_owner"],
+						item["owner_at_placement"],
+						item["actual_start_date"] or "",
+						item["confirmed_workdays"],
+						item["milestone_achieved"],
+						item["cohort_bucket"] or "",
+					]
+					for item in item_chunk
+				]
+
+		sheet_specs.append(("Danh_Sach_Chi_Tiet", headers, _stream_drilldown_batches()))
+
+	xlsx_bytes, total_rows, batches_processed = _build_xlsx_bytes_streaming(sheet_specs)
 	now_ts = now_datetime()
 	fname = f"cskh-marketing-{target}-{now_ts.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}.xlsx"
 	file_doc_id, file_url = _save_private_export_xlsx(fname, xlsx_bytes)
@@ -2042,6 +2688,8 @@ def export_marketing_excel(
 		"metric_key": metric_key,
 		"staff_row": staff_row,
 		"search": search,
+		"batch_size": eff_batch_sz,
+		"batches_processed": batches_processed,
 		"actor_role_profile": spec.role_profile,
 		"allow_pii": spec.allow_pii,
 		"sha256": hashlib.sha256(xlsx_bytes).hexdigest(),
@@ -2080,6 +2728,8 @@ def export_marketing_excel(
 		"export_format": "xlsx",
 		"file_name": fname,
 		"row_count": total_rows,
+		"batch_size": eff_batch_sz,
+		"batches_processed": batches_processed,
 		"includes_pii": bool(includes_pii),
 		"download_url": f"/api/method/crm_cskh.api.marketing_crm.download_marketing_export?job_id={job_doc.name}",
 		"xlsx_bytes_for_internal_use": xlsx_bytes,

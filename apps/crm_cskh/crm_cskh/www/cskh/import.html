@@ -1,64 +1,276 @@
 {% extends "templates/cskh/_shell.html" %}
 
-{% block cskh_title %}{{ _("Import list") }}{% endblock %}
-{% block cskh_subtitle %}{{ _("Upload a private file, map the phone column, preview, then confirm.") }}{% endblock %}
+{% block cskh_title %}Nhập dữ liệu Marketing (.xlsx / .xls / .csv) & Đối soát{% endblock %}
+{% block cskh_subtitle %}Tải tệp riêng tư, chọn sheet/dòng tiêu đề (hoặc không tiêu đề), xác nhận ánh xạ cột, đối soát 1-1 và xử lý xung đột SĐT.{% endblock %}
 {% block cskh_actions %}
+<a class="cskh-btn is-small" href="/cskh">{{ _("Care overview") }}</a>
+<a class="cskh-btn is-small" href="/cskh/my-customers">{{ _("My customers") }}</a>
+{% if cskh_capabilities.admin or cskh_capabilities.leader %}
 <a class="cskh-btn is-small" href="/cskh/pool">{{ _("Customer pool") }}</a>
-<a class="cskh-btn is-small" href="/cskh/campaigns">{{ _("Campaigns and rules") }}</a>
+{% endif %}
 {% endblock %}
 
 {% block cskh_body %}
 <div class="cskh-banner-notice">
-	{{ _("Uploaded files stay private, normalize Vietnamese mobile numbers, and check duplicates against existing CRM Lead contact records before creating new pool entries.") }}
+	Tệp tải lên (.xlsx, .xls, .csv tối đa 10 MB) được lưu riêng tư, không chạy công thức/macro, chuẩn hóa SĐT di động Việt Nam, cảnh báo cột CCCD/Mã NV dễ nhầm với SĐT và đối soát 1-1 từng dòng dữ liệu.
 </div>
 
 <div id="import-alert" aria-live="polite"></div>
 
 <div class="cskh-card">
 	<div class="cskh-step is-active" id="step-upload">
-		<h3>{{ _("1. Upload a private file") }}</h3>
+		<h3>1. Chọn tệp (.xlsx / .xls / .csv), cấu hình Sheet &amp; Ánh xạ cột</h3>
 		<p class="cskh-muted">
-			{{ _("CSV or XLSX, up to 10 MB. Keep the phone column as text so the leading zero is not lost.") }}
+			Hỗ trợ Excel (.xlsx, .xls nhiều sheet) và CSV. Tự động phát hiện dòng tiêu đề, cảnh báo tệp không có tiêu đề và cảnh báo cột định danh (CCCD/CMND/Mã NV) dễ nhầm với SĐT.
 		</p>
-		<div class="cskh-actions">
-			<input id="import-file" class="cskh-input" type="file" accept=".csv,.xlsx">
+
+		<div class="cskh-form-grid" style="margin-top: 10px;">
 			<label class="cskh-field">
-				{{ _("Phone column") }}
-				<input id="import-phone-column" class="cskh-input" type="text"
-					placeholder="{{ _('Phone column') }}">
+				<span>Tệp dữ liệu (.xlsx, .xls, .csv) *</span>
+				<input id="import-file" class="cskh-input" type="file" accept=".csv,.xlsx,.xls">
 			</label>
 			<label class="cskh-field">
-				{{ _("Name column") }}
-				<input id="import-name-column" class="cskh-input" type="text"
-					placeholder="{{ _('Name column') }}">
+				<span>Chọn Sheet (Excel)</span>
+				<select id="import-sheet-select" class="cskh-select" disabled>
+					<option value="">-- Tự động (Sheet đầu tiên) --</option>
+				</select>
 			</label>
 			<label class="cskh-field">
-				{{ _("Source column") }}
-				<input id="import-source-column" class="cskh-input" type="text"
-					placeholder="{{ _('Source column') }}">
+				<span>Dòng tiêu đề (1..50)</span>
+				<input id="import-header-row" class="cskh-input" type="number" min="1" max="50" value="1">
 			</label>
+			<label class="cskh-field" style="justify-content: flex-end;">
+				<span>Chế độ tệp không tiêu đề</span>
+				<label style="display: flex; align-items: center; gap: 6px; font-weight: 500; cursor: pointer;">
+					<input id="import-no-header" type="checkbox">
+					<span>Tệp không có dòng tiêu đề (Dòng 1 là dữ liệu)</span>
+				</label>
+			</label>
+		</div>
+
+		<div id="import-csv-options" class="cskh-form-grid" style="margin-top: 8px;" hidden>
+			<label class="cskh-field">
+				<span>Dấu phân cách CSV</span>
+				<select id="import-csv-delimiter" class="cskh-select">
+					<option value="">Tự động phát hiện</option>
+					<option value=",">Dấu phẩy (,)</option>
+					<option value=";">Dấu chấm phẩy (;)</option>
+					<option value="\t">Tab (\t)</option>
+					<option value="|">Dấu gạch đứng (|)</option>
+				</select>
+			</label>
+			<label class="cskh-field">
+				<span>Bảng mã CSV</span>
+				<select id="import-csv-encoding" class="cskh-select">
+					<option value="">Tự động phát hiện (UTF-8 / UTF-16 / CP1258)</option>
+					<option value="utf-8">UTF-8</option>
+					<option value="utf-8-sig">UTF-8 BOM</option>
+					<option value="utf-16">UTF-16</option>
+					<option value="cp1258">Windows-1258 (Tiếng Việt)</option>
+				</select>
+			</label>
+		</div>
+
+		<div class="cskh-actions" style="margin-top: 8px;">
+			<button id="import-inspect-btn" class="cskh-btn" type="button" disabled>
+				Phân tích lại Sheet / Dòng tiêu đề
+			</button>
+			<span id="import-inspect-meta" class="cskh-muted"></span>
+		</div>
+
+		<div id="import-id-warning" class="cskh-alert is-warning" style="margin-top: 10px;" hidden></div>
+		<div id="import-headerless-warning" class="cskh-alert is-warning" style="margin-top: 10px;" hidden></div>
+
+		<div class="cskh-panel" style="margin-top: 12px;">
+			<h4 style="margin: 0 0 8px;">Ánh xạ cột dữ liệu (Column Mapping)</h4>
+			<div class="cskh-form-grid">
+				<label class="cskh-field">
+					<span>Cột Số điện thoại chính *</span>
+					<select id="import-phone-column" class="cskh-select">
+						<option value="">-- Chọn cột SĐT --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột SĐT phụ / Zalo</span>
+					<select id="import-secondary-phone-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Họ và tên đầy đủ *</span>
+					<select id="import-name-column" class="cskh-select">
+						<option value="">-- Chọn cột Họ tên (hoặc dùng Họ + Tên bên cạnh) --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Họ đệm (nếu tách cột)</span>
+					<select id="import-lastname-column" class="cskh-select">
+						<option value="">-- Không tách Họ --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Tên (nếu tách cột)</span>
+					<select id="import-firstname-column" class="cskh-select">
+						<option value="">-- Không tách Tên --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Nguồn trong file</span>
+					<select id="import-source-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Mã CTV / Người giới thiệu</span>
+					<select id="import-referrer-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Năm sinh (YYYY)</span>
+					<select id="import-birthyear-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Khu vực / Quê quán</span>
+					<select id="import-area-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Công ty / Nhà máy mục tiêu</span>
+					<select id="import-factory-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột KCN mục tiêu</span>
+					<select id="import-iz-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Cột Ghi chú</span>
+					<select id="import-note-column" class="cskh-select">
+						<option value="">-- Không dùng --</option>
+					</select>
+				</label>
+			</div>
+
+			<div id="import-columns-sample-wrap" style="margin-top: 10px;" hidden>
+				<div class="care-caption" style="margin-bottom: 4px; font-weight: 600;">Xem nhanh các cột phát hiện từ tệp:</div>
+				<div id="import-columns-sample-table" class="cskh-table-scroll"></div>
+			</div>
+		</div>
+
+		<div class="cskh-panel" style="margin-top: 12px;">
+			<h4 style="margin: 0 0 8px;">Nguồn đợt chăm sóc, Phân công &amp; Quy tắc xử lý trùng</h4>
+			<div class="cskh-form-grid">
+				<label class="cskh-field">
+					<span>Nhóm nguồn đợt chăm sóc</span>
+					<select id="import-source-group" class="cskh-select">
+						<option value="facebook_ads">Quảng cáo Facebook (facebook_ads)</option>
+						<option value="tiktok_ads">Quảng cáo TikTok (tiktok_ads)</option>
+						<option value="ctv_referral">Cộng tác viên / CTV (ctv_referral)</option>
+						<option value="resigned_recare">Lao động đã nghỉ chăm lại (resigned_recare)</option>
+						<option value="self_sourced">CSKH tự khai thác (self_sourced)</option>
+						<option value="other">Nguồn khác (other)</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Chiến dịch (Tùy chọn)</span>
+					<input id="import-campaign" class="cskh-input" type="text" placeholder="Để trống = chiến dịch mặc định">
+				</label>
+				<label class="cskh-field">
+					<span>Mã CTV mặc định cho lô (Tùy chọn)</span>
+					<input id="import-referrer" class="cskh-input" type="text" placeholder="VD: CTV01">
+				</label>
+				<label class="cskh-field">
+					<span>Chế độ phân công</span>
+					<select id="import-assignment-mode" class="cskh-select">
+						{% if cskh_capabilities.admin or cskh_capabilities.leader %}
+						<option value="unassigned_pool">Đưa vào Kho chờ chia (unassigned_pool)</option>
+						<option value="self_sourced">Tự khai thác — Gán cho tôi (self_sourced)</option>
+						<option value="explicit_user">Chỉ định 1 nhân viên CSKH (explicit_user)</option>
+						<option value="round_robin">Chia đều xoay vòng (round_robin)</option>
+						{% else %}
+						<option value="self_sourced">Tự khai thác — Gán cho chính tôi (self_sourced)</option>
+						{% endif %}
+					</select>
+				</label>
+				<label id="import-targets-field" class="cskh-field" hidden>
+					<span>Tài khoản CSKH nhận phân công (cách nhau dấu phẩy)</span>
+					<input id="import-assignment-targets" class="cskh-input" type="text" placeholder="VD: staff1@example.com, staff2@example.com">
+				</label>
+			</div>
+
+			<div style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px;">
+				<label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+					<input id="import-accept-missing-zero" type="checkbox" checked>
+					<span>Tự động khôi phục số 0 đầu cho SĐT di động 9 chữ số bị Excel làm mất số 0 (VD: 912345678 → 0912345678)</span>
+				</label>
+				<label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+					<input id="import-open-recare" type="checkbox">
+					<span>Mở đợt chăm sóc lại cho hồ sơ trùng SĐT đã nghỉ việc / đã đóng đợt trước (nếu không bật sẽ chỉ đối chiếu, không tự mở đợt mới)</span>
+				</label>
+				<label id="import-confirm-mapping-wrap" style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600;">
+					<input id="import-confirm-mapping" type="checkbox">
+					<span>Tôi đã kiểm tra mẫu dữ liệu và xác nhận ánh xạ cột Số điện thoại, Họ tên là chính xác (không nhầm với cột CCCD/Mã NV) *</span>
+				</label>
+			</div>
+		</div>
+
+		<div class="cskh-actions" style="margin-top: 12px;">
 			<button id="import-preview" class="cskh-btn is-primary" type="button" disabled>
-				{{ _("Preview") }}
+				2. Xem trước &amp; Đối soát dòng dữ liệu
 			</button>
 		</div>
 	</div>
 
 	<div class="cskh-step" id="step-preview" hidden>
-		<h3>{{ _("2. Preview and confirm") }}</h3>
+		<h3>2. Kết quả Xem trước &amp; Đối soát 1-1 (Chưa ghi vào CSDL)</h3>
 		<div id="import-summary"></div>
-		<div id="import-rows"></div>
-		<div class="cskh-actions">
+		<div id="import-rows" class="cskh-table-scroll" style="margin-top: 10px;"></div>
+		<div class="cskh-actions" style="margin-top: 12px;">
 			<button id="import-confirm" class="cskh-btn is-primary" type="button">
-				{{ _("Confirm import") }}
+				Xác nhận Nhập dữ liệu &amp; Lưu đối soát
 			</button>
 			<button id="import-reset" class="cskh-btn" type="button">{{ _("Start over") }}</button>
 		</div>
 	</div>
 
 	<div class="cskh-step" id="step-progress" hidden>
-		<h3>{{ _("3. Follow the progress") }}</h3>
+		<h3>3. Kết quả Đối soát Lô nhập &amp; Tải tệp dòng lỗi</h3>
 		<div id="import-progress"></div>
+		<div id="import-batch-detail-rows" class="cskh-table-scroll" style="margin-top: 10px;"></div>
 	</div>
+</div>
+
+<div class="cskh-card" id="import-conflict-queue-card">
+	<div class="cskh-actions" style="justify-content: space-between; align-items: center; flex-wrap: wrap;">
+		<div>
+			<h2 style="margin: 0;">Hàng chờ xử lý xung đột Số điện thoại (Trùng SĐT khác Họ tên / Năm sinh)</h2>
+			<p class="cskh-muted" style="margin: 4px 0 0;">
+				Các dòng trùng SĐT nhưng khác danh tính người lao động được giữ tại đây để Quản lý / Quản trị viên duyệt gộp hồ sơ, tạo NLĐ dùng chung SĐT (vợ/chồng/người thân) hoặc từ chối có lý do kiểm toán.
+			</p>
+		</div>
+		<div class="cskh-actions">
+			<label class="cskh-field">
+				<span>Trạng thái xung đột</span>
+				<select id="conflict-status-filter" class="cskh-select">
+					<option value="pending">Đang chờ xử lý (pending)</option>
+					<option value="all">Tất cả</option>
+					<option value="linked_existing">Đã gộp vào hồ sơ cũ</option>
+					<option value="created_shared_phone_worker">Đã tạo NLĐ dùng chung SĐT</option>
+					<option value="rejected">Đã từ chối</option>
+				</select>
+			</label>
+			<button id="conflict-refresh-btn" class="cskh-btn is-small" type="button">{{ _("Refresh") }}</button>
+		</div>
+	</div>
+	<div id="conflict-queue-alert" aria-live="polite"></div>
+	<div id="conflict-queue-body" style="margin-top: 10px;"></div>
 </div>
 
 <div class="cskh-card">
@@ -69,9 +281,6 @@
 			<select id="import-history-status" class="cskh-select">
 				<option value="">{{ _("All") }}</option>
 				<option value="DRY_RUN">{{ _("Preview") }}</option>
-				<option value="CONFIRMED">{{ _("Confirmed") }}</option>
-				<option value="QUEUED">{{ _("Queued") }}</option>
-				<option value="RUNNING">{{ _("Running") }}</option>
 				<option value="COMPLETED">{{ _("Completed") }}</option>
 				<option value="COMPLETED_WITH_ERRORS">{{ _("Completed with errors") }}</option>
 				<option value="FAILED">{{ _("Failed") }}</option>
@@ -90,11 +299,12 @@
 			<thead>
 				<tr>
 					<th>{{ _("Batch") }}</th>
+					<th>Tệp / Sheet</th>
 					<th>{{ _("Status") }}</th>
 					<th class="num">{{ _("Total rows") }}</th>
-					<th class="num">{{ _("Created rows") }}</th>
-					<th class="num">{{ _("Reused rows") }}</th>
-					<th class="num">{{ _("Skipped rows") }}</th>
+					<th class="num">Tạo mới</th>
+					<th class="num">Trùng khớp</th>
+					<th class="num">Chờ xử lý xung đột</th>
 					<th class="num">{{ _("Error rows") }}</th>
 					<th>{{ _("Committed at") }}</th>
 					<th>{{ _("Error file") }}</th>

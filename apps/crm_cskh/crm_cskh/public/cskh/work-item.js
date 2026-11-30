@@ -1280,6 +1280,94 @@
 						}),
 					]),
 				]),
+
+				// Section E: Manager / Admin "> 7 Days" Milestone Correction with Reason (CSKH Milestone Event & Audit Event)
+				(currentProfile &&
+					currentProfile.capabilities &&
+					currentProfile.capabilities.can_adjust_milestone) ||
+				(cskh.capabilities() && (cskh.capabilities().leader || cskh.capabilities().admin))
+					? (function () {
+							const msActionSelect = cskh.el(
+								'select',
+								{ class: 'cskh-select', id: 'wi-ms-adjust-action' },
+								[
+									cskh.el('option', {
+										value: 'void',
+										text: 'Hủy hiệu lực mốc Trên 7 ngày (void)',
+									}),
+									cskh.el('option', {
+										value: 'update_achieved_date',
+										text: 'Đính chính ngày thực tế đạt mốc >= 8 ngày (update_achieved_date)',
+									}),
+									cskh.el('option', {
+										value: 'reinstate',
+										text: 'Khôi phục hiệu lực mốc Trên 7 ngày (reinstate)',
+									}),
+								]
+							)
+							const msDateInput = cskh.el('input', {
+								class: 'cskh-input',
+								id: 'wi-ms-adjust-date',
+								type: 'date',
+								value:
+									(wi.over_7d_achieved_at ? String(wi.over_7d_achieved_at).slice(0, 10) : '') ||
+									todayIso,
+							})
+							const msReasonInput = cskh.el('input', {
+								class: 'cskh-input',
+								id: 'wi-ms-adjust-reason',
+								type: 'text',
+								placeholder: 'Nhập lý do đính chính mốc Trên 7 ngày (bắt buộc lưu kiểm toán)...',
+							})
+							return cskh.el(
+								'div',
+								{ class: 'cskh-panel', id: 'wi-milestone-adjust-panel', style: 'margin-top: 10px;' },
+								[
+									cskh.el('strong', {
+										text: 'E. Đính chính mốc Trên 7 ngày (Dành cho Quản lý / Quản trị viên — Có lý do kiểm toán)',
+									}),
+									cskh.el('p', {
+										class: 'cskh-muted',
+										style: 'margin: 4px 0 8px; font-size: 12px;',
+										text:
+											'Mã sự kiện mốc hiện tại: ' +
+											(wi.milestone_event_id || 'Chưa phát sinh mốc >= 8 ngày') +
+											(wi.milestone_voided ? ' [ĐÃ HỦY HIỆU LỰC]' : wi.over_7_days_achieved ? ' [ĐANG HIỆU LỰC]' : ''),
+									}),
+									cskh.el('div', { class: 'cskh-form-grid' }, [
+										cskh.el('label', { class: 'cskh-field' }, [
+											cskh.el('span', { text: 'Thao tác đính chính *' }),
+											msActionSelect,
+										]),
+										cskh.el('label', { class: 'cskh-field' }, [
+											cskh.el('span', { text: 'Ngày thực tế đạt mốc (nếu cập nhật ngày)' }),
+											msDateInput,
+										]),
+										cskh.el('label', { class: 'cskh-field' }, [
+											cskh.el('span', { text: 'Lý do đính chính mốc (bắt buộc) *' }),
+											msReasonInput,
+										]),
+									]),
+									cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+										cskh.el('button', {
+											type: 'button',
+											class: 'cskh-btn is-warning is-small',
+											id: 'wi-ms-adjust-submit',
+											text: 'Xác nhận đính chính mốc Trên 7 ngày',
+											onclick: function () {
+												fireLifecycle('adjust_milestone', {
+													milestone_event_id: wi.milestone_event_id || null,
+													milestone_action: msActionSelect.value,
+													new_achieved_date: msDateInput.value || null,
+													note: msReasonInput.value.trim(),
+												})
+											},
+										}),
+									]),
+								]
+							)
+						})()
+					: null,
 			])
 		)
 		card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })

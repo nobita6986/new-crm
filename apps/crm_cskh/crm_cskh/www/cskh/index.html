@@ -3,156 +3,183 @@
 {{ super() }}
 <link rel="stylesheet" href="/assets/crm_cskh/cskh/worker-overview.css?v={{ cskh_asset_version | default('') }}">
 {% endblock %}
-{% block cskh_title %}{{ _("Worker care overview") }}{% endblock %}
-{% block cskh_subtitle %}{{ _("Marketing workspace for contacting workers, following up on time, and keeping care responsibilities clear.") }}{% endblock %}
-{% block cskh_actions %}
-{% if (cskh_capabilities or {}).get('pii') %}
-<a class="cskh-btn is-primary" href="/cskh/my-customers?add=1">{{ _("+ Add worker phone") }}</a>
-{% endif %}
-{% if (cskh_capabilities or {}).get('can_export_report') %}
-<button type="button" class="cskh-btn" id="care-export-csv">{{ _("Export 7-workday CSV") }}</button>
-{% endif %}
-<button type="button" class="cskh-btn" id="care-refresh">{{ _("Refresh care overview") }}</button>
-{% endblock %}
+{% block cskh_title %}Trang Tổng Quan Hoạt Động Chăm Sóc Người Lao Động{% endblock %}
+{% block cskh_subtitle %}Giám sát toàn diện số lượng liên hệ, lịch hẹn phỏng vấn, nhận việc và mốc đi làm trên 7 ngày của đội ngũ CSKH{% endblock %}
+{% block cskh_actions %}{% endblock %}
+
 {% block cskh_body %}
 {% set nav_keys = (cskh_navigation | default([])) | map(attribute='key') | list %}
 <section id="care-overview" class="care-overview" aria-busy="true">
 	<div id="care-status" class="care-notice is-loading" role="status" aria-live="polite">{{ _("Loading care overview") }}</div>
-	<div id="care-data" hidden>
-		<div class="care-context" id="care-context">
+
+	<div id="care-data" style="display: flex; flex-direction: column; gap: 20px;" hidden>
+		<div class="care-bod-banner" id="care-bod-banner" hidden></div>
+
+		<section id="care-acceptance-card" style="display: flex; flex-direction: column; gap: 20px;" aria-labelledby="care-acceptance-title">
+			<!-- 1. Header Title & Quick Filters Bar -->
+			<div class="mkt-header-card" id="care-marketing-filters">
+				<div class="mkt-header-top">
+					<div class="mkt-header-title-wrap">
+						<h1 id="care-acceptance-title">Trang Tổng Quan Hoạt Động Chăm Sóc Người Lao Động</h1>
+						<p>Giám sát toàn diện số lượng liên hệ, lịch hẹn phỏng vấn, nhận việc và mốc đi làm trên 7 ngày (≥ 8 ngày thực tế xác nhận) của đội ngũ CSKH</p>
+					</div>
+
+					<div class="mkt-quick-controls">
+						<div class="mkt-period-segmented" role="group" aria-label="Chọn kỳ báo cáo">
+							<button type="button" class="mkt-period-btn" id="mkt-preset-today" data-preset="today">Hôm nay</button>
+							<button type="button" class="mkt-period-btn" id="mkt-preset-7d" data-preset="7d">7 ngày</button>
+							<button type="button" class="mkt-period-btn is-active" id="mkt-preset-month" data-preset="30d">30 ngày</button>
+							<button type="button" class="mkt-period-btn" id="mkt-preset-all" data-preset="all">Tất cả</button>
+						</div>
+
+						<select id="mkt-quick-source" class="mkt-quick-select" aria-label="Lọc nguồn khai thác">
+							<option value="">Tất cả 4 nguồn khai thác</option>
+							<option value="facebook_ads">Nguồn: Facebook Ads</option>
+							<option value="tiktok_ads">Nguồn: TikTok Ads</option>
+							<option value="ctv_referral">Nguồn: CTV giới thiệu</option>
+							<option value="resigned_recare">Nguồn: NLĐ đã nghỉ chăm sóc lại</option>
+							<option value="self_sourced">Nguồn: CSKH tự khai thác</option>
+						</select>
+
+						<select id="mkt-filter-staff" class="mkt-quick-select" aria-label="Lọc nhân viên CSKH">
+							<option value="">Tất cả nhân viên CSKH</option>
+						</select>
+
+						<button type="button" class="mkt-quick-btn" id="care-refresh" title="Làm mới số liệu">
+							<span>↻ Làm mới</span>
+						</button>
+
+						<button type="button" class="mkt-quick-btn" id="mkt-toggle-advanced" aria-expanded="false">
+							<span>Bộ lọc mở rộng ▾</span>
+						</button>
+
+						<button type="button" class="mkt-quick-btn" id="mkt-export-overview-xlsx" title="Xuất Excel theo bộ lọc hiện tại">
+							<span>⬇ Xuất Excel (.xlsx)</span>
+						</button>
+						<button type="button" class="mkt-quick-btn" id="care-export-csv" hidden>Xuất Excel (.xlsx)</button>
+					</div>
+				</div>
+
+				<!-- Expandable Advanced Plan Filters -->
+				<div id="mkt-advanced-filters-drawer" class="mkt-advanced-drawer" hidden>
+					<div class="cskh-form-grid">
+						<label class="cskh-field">
+							<span>{{ _("From date") }}</span>
+							<input id="mkt-date-from" class="cskh-input" type="date">
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("To date") }}</span>
+							<input id="mkt-date-to" class="cskh-input" type="date">
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("Team / Group") }}</span>
+							<select id="mkt-filter-team" class="cskh-select">
+								<option value="">{{ _("All") }}</option>
+							</select>
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("Source filter mode") }}</span>
+							<select id="mkt-filter-source-mode" class="cskh-select">
+								<option value="cycle">{{ _("Current cycle source") }}</option>
+								<option value="original">{{ _("Original worker source") }}</option>
+							</select>
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("Source") }} (Chi tiết)</span>
+							<input id="mkt-filter-source" class="cskh-input" type="text" list="mkt-sources-datalist" placeholder="facebook_ads, tiktok_ads, ctv_referral...">
+							<datalist id="mkt-sources-datalist"></datalist>
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("Campaign") }}</span>
+							<select id="mkt-filter-campaign" class="cskh-select">
+								<option value="">{{ _("All") }}</option>
+							</select>
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("Collaborator (CTV)") }}</span>
+							<input id="mkt-filter-referrer" class="cskh-input" type="text" list="mkt-referrers-datalist" placeholder="Mã CTV...">
+							<datalist id="mkt-referrers-datalist"></datalist>
+						</label>
+						<label class="cskh-field">
+							<span>{{ _("Receiving company") }}</span>
+							<input id="mkt-filter-company" class="cskh-input" type="text" list="mkt-companies-datalist" placeholder="Công ty / KCN...">
+							<datalist id="mkt-companies-datalist"></datalist>
+						</label>
+						<label class="cskh-field" hidden>
+							<span>{{ _("Acceptance date") }}</span>
+							<input id="care-accept-date" class="cskh-input" type="date">
+						</label>
+					</div>
+					<div class="cskh-actions" style="margin-top: 10px; flex-wrap: wrap;">
+						<button type="button" class="cskh-btn is-primary is-small" id="mkt-apply-filters">{{ _("Apply filters") }}</button>
+						<button type="button" class="cskh-btn is-small" id="mkt-reset-filters">{{ _("Reset filters") }}</button>
+						<button type="button" class="cskh-btn is-small" id="mkt-export-cohort-xlsx">Xuất Excel Báo cáo Giữ chân (.xlsx)</button>
+						{% if (cskh_capabilities or {}).get('pii') %}
+						<a class="cskh-btn is-small" href="/cskh/my-customers?add=1">+ Thêm nhanh 1 SĐT</a>
+						<a class="cskh-btn is-small" href="/cskh/import">Đẩy Excel (.xlsx/.xls/.csv)</a>
+						{% endif %}
+					</div>
+				</div>
+			</div>
+
+			<div id="care-accept-alert" aria-live="polite"></div>
+
+			<!-- 2. Six Top KPI Cards -->
+			<div id="care-accept-summary"></div>
+
+			<!-- 3. Detailed Per-CSKH Staff Table right below the 6 cards -->
+			<div id="care-accept-staff" hidden></div>
+
+			<!-- Constituent Drill-down Panel & Quick Record Drawer -->
+			<div id="mkt-drilldown-card" class="mkt-section-card" hidden></div>
+			<div id="mkt-record-drawer" class="mkt-section-card" hidden></div>
+
+			<!-- 4. Conversion Funnel (+ Cohort Retention) & 4-Source Comparison Chart -->
+			<div id="mkt-funnel-source-section" class="mkt-funnel-source-grid">
+				<div class="mkt-section-card" id="mkt-funnel-card">
+					<div id="mkt-funnel-box"></div>
+					<div id="mkt-cohort-summary" style="margin-top: 16px;"></div>
+				</div>
+				<div class="mkt-section-card" id="mkt-source-chart-card">
+					<div id="mkt-source-chart-box"></div>
+				</div>
+			</div>
+
+			<!-- 5. Bottom 3 Operational Cards: Interviews to Follow Up, Workday Monitoring, Recent CSKH Logs -->
+			<div id="mkt-bottom-operational-grid" class="mkt-bottom-3-grid"></div>
+			<div id="care-accept-lists" class="cskh-accept-grid" hidden></div>
+		</section>
+
+		<!-- Context & Legacy Operational Metadata Strip -->
+		<div class="care-context" id="care-context" style="opacity: 0.85;">
 			<span class="care-context-pill" id="care-role"></span>
 			<span class="care-context-pill" id="care-scope"></span>
 			<span class="care-context-pill" id="care-day"></span>
 			<span class="care-context-pill" id="care-updated"></span>
 		</div>
 		<p class="care-tz-note" id="care-tz-note" hidden></p>
-		<div class="care-bod-banner" id="care-bod-banner" hidden></div>
 		<div class="care-empty-banner" id="care-empty" hidden></div>
-
-		<section class="cskh-card" id="care-acceptance-card" aria-labelledby="care-acceptance-title">
-			<div class="cskh-actions" style="justify-content: space-between; align-items: center; margin-bottom: 12px;">
-				<div>
-					<p class="care-eyebrow" style="margin: 0 0 4px;">{{ _("End-of-day acceptance & 7-workday milestone") }}</p>
-					<h2 id="care-acceptance-title" style="margin: 0;">{{ _("Detailed CSKH staff overview & '> 7 days' milestone") }}</h2>
-					<p class="care-caption" style="margin-top: 4px;">{{ _("Filter by time, team, staff, source, campaign, CTV, and receiving company. Click any number to view constituent records.") }}</p>
-				</div>
-				<div class="cskh-actions" style="margin: 0;">
-					<button type="button" class="cskh-chip is-compact" id="mkt-preset-today">{{ _("Today") }}</button>
-					<button type="button" class="cskh-chip is-compact" id="mkt-preset-7d">{{ _("Last 7 days") }}</button>
-					<button type="button" class="cskh-chip is-compact" id="mkt-preset-month">{{ _("This month") }}</button>
-					<label class="cskh-field" style="margin: 0;" hidden>
-						<span>{{ _("Acceptance date") }}</span>
-						<input id="care-accept-date" class="cskh-input" type="date">
-					</label>
-				</div>
-			</div>
-
-			<div class="cskh-panel" id="care-marketing-filters" style="margin-bottom: 14px;">
-				<div class="cskh-form-grid">
-					<label class="cskh-field">
-						<span>{{ _("From date") }}</span>
-						<input id="mkt-date-from" class="cskh-input" type="date">
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("To date") }}</span>
-						<input id="mkt-date-to" class="cskh-input" type="date">
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("Team / Group") }}</span>
-						<select id="mkt-filter-team" class="cskh-select">
-							<option value="">{{ _("All") }}</option>
-						</select>
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("CSKH Staff") }}</span>
-						<select id="mkt-filter-staff" class="cskh-select">
-							<option value="">{{ _("All") }}</option>
-						</select>
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("Source filter mode") }}</span>
-						<select id="mkt-filter-source-mode" class="cskh-select">
-							<option value="cycle">{{ _("Current cycle source") }}</option>
-							<option value="original">{{ _("Original worker source") }}</option>
-						</select>
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("Source") }}</span>
-						<input id="mkt-filter-source" class="cskh-input" type="text" list="mkt-sources-datalist" placeholder="{{ _('Source') }}">
-						<datalist id="mkt-sources-datalist"></datalist>
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("Campaign") }}</span>
-						<select id="mkt-filter-campaign" class="cskh-select">
-							<option value="">{{ _("All") }}</option>
-						</select>
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("Collaborator (CTV)") }}</span>
-						<input id="mkt-filter-referrer" class="cskh-input" type="text" list="mkt-referrers-datalist" placeholder="CTV...">
-						<datalist id="mkt-referrers-datalist"></datalist>
-					</label>
-					<label class="cskh-field">
-						<span>{{ _("Receiving company") }}</span>
-						<input id="mkt-filter-company" class="cskh-input" type="text" list="mkt-companies-datalist" placeholder="{{ _('Receiving company') }}">
-						<datalist id="mkt-companies-datalist"></datalist>
-					</label>
-				</div>
-				<div class="cskh-actions" style="margin-top: 10px;">
-					<button type="button" class="cskh-btn is-primary is-small" id="mkt-apply-filters">{{ _("Apply filters") }}</button>
-					<button type="button" class="cskh-btn is-small" id="mkt-reset-filters">{{ _("Reset filters") }}</button>
-				</div>
-			</div>
-
-			<div id="care-accept-alert" aria-live="polite"></div>
-			<div id="care-accept-summary"></div>
-			<div id="mkt-cohort-summary" style="margin-top: 14px;"></div>
-			<div id="care-accept-staff" style="margin-top: 14px;" hidden></div>
-			<div id="mkt-drilldown-card" class="cskh-panel" style="margin-top: 14px;" hidden></div>
-			<div id="mkt-record-drawer" class="cskh-panel" style="margin-top: 14px;" hidden></div>
-			<div id="care-accept-lists" class="cskh-accept-grid" style="margin-top: 14px;" hidden></div>
-		</section>
-
-		<div class="care-metrics" id="care-metrics"></div>
-		<div class="care-columns">
+		<div class="care-metrics" id="care-metrics" hidden></div>
+		<div class="care-columns" hidden>
 			<section class="cskh-card care-priorities" aria-labelledby="care-priority-title">
 				<p class="care-eyebrow" id="care-priority-eyebrow">{{ _("Daily worker care") }}</p>
 				<h2 id="care-priority-title">{{ _("Care priorities today") }}</h2>
 				<p class="care-open-summary" id="care-open-summary"></p>
 				<div id="care-priorities"></div>
-				<p class="care-caption">{{ _("Today's callbacks include appointments already overdue today. These counts overlap; do not add them together.") }}</p>
 			</section>
 			<section class="cskh-card care-coverage" aria-labelledby="care-coverage-title">
-				<p class="care-eyebrow">{{ _("Current care workload") }}</p>
 				<h2 id="care-coverage-title">{{ _("Worker contact progress") }}</h2>
 				<div id="care-coverage"></div>
-				<p class="care-caption">{{ _("Coverage uses all effective contact history on currently assigned care work items. A two-way connection does not confirm a worker has started a job.") }}</p>
-				{% if 'progress' in nav_keys %}<a class="care-text-link" href="/cskh/progress">{{ _("Review care activity details") }} <span aria-hidden="true">→</span></a>{% endif %}
 			</section>
 		</div>
 		<section class="cskh-card care-bottlenecks" id="care-bottlenecks-card" aria-labelledby="care-bottlenecks-title" hidden>
-			<p class="care-eyebrow">{{ _("Team workload & bottlenecks") }}</p>
 			<h2 id="care-bottlenecks-title">{{ _("Workload and bottlenecks in scope") }}</h2>
 			<div class="care-bottleneck-grid" id="care-bottlenecks"></div>
 		</section>
-		<div class="care-bottom">
-			<section class="care-compliance" aria-labelledby="care-compliance-title">
-				<h2 id="care-compliance-title">{{ _("Responsible worker care") }}</h2>
+		<div class="care-bottom" hidden>
+			<section class="care-compliance">
 				<p id="care-dnc"></p>
 				<p id="care-sla"></p>
-				<p class="care-caption">{{ _("Contact outcomes may be self-reported. Review call evidence and care quality in the existing reports.") }}</p>
-			</section>
-			<section class="care-tools" aria-labelledby="care-tools-title">
-				<h2 id="care-tools-title">{{ _("Continue your work") }}</h2>
-				<div class="care-tool-links">
-				{% if 'my-customers' in nav_keys and (cskh_capabilities or {}).get('pii') %}<a class="cskh-btn is-primary" href="/cskh/my-customers">{{ _("Open assigned worker records") }}</a>{% endif %}
-				{% if 'callbacks' in nav_keys %}<a class="cskh-btn" href="/cskh/callbacks">{{ _("Open care callbacks") }}</a>{% endif %}
-				{% if 'quality-overview' in nav_keys %}<a class="cskh-btn" href="/cskh/quality-overview">{{ _("Review team care quality") }}</a>{% elif 'scorecard' in nav_keys %}<a class="cskh-btn" href="/cskh/scorecard">{{ _("Review my care quality") }}</a>{% endif %}
-				{% if 'team-quality' in nav_keys and not (cskh_capabilities or {}).get('pii') %}<a class="cskh-btn" href="/cskh/team-quality">{{ _("Team comparison") }}</a>{% endif %}
-				{% if 'sla-operations' in nav_keys and ((cskh_capabilities or {}).get('leader') or (cskh_capabilities or {}).get('bod')) %}<a class="cskh-btn" href="/cskh/sla-operations">{{ _("SLA & QA operations") }}</a>{% endif %}
-				{% if 'pool' in nav_keys and (cskh_capabilities or {}).get('pii') %}<a class="cskh-btn" href="/cskh/pool">{{ _("Manage worker contact pool") }}</a>{% endif %}
-				{% if 'campaigns' in nav_keys and (cskh_capabilities or {}).get('pii') %}<a class="cskh-btn" href="/cskh/campaigns">{{ _("Manage care campaigns") }}</a>{% endif %}
-				</div>
 			</section>
 		</div>
 	</div>
