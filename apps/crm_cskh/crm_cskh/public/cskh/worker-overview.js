@@ -291,6 +291,99 @@
 		}
 	}
 
+	function normalizeRateMetric(rObj) {
+		if (!rObj || typeof rObj !== 'object') {
+			return {
+				numerator: 0,
+				denominator: 0,
+				value: null,
+				pct: null,
+				is_finalized: false,
+				status: 'insufficient_data',
+				display_vi: 'Chưa xác định',
+			}
+		}
+		const num = Number(rObj.numerator || 0)
+		const hasDen = rObj.denominator !== undefined && rObj.denominator !== null
+		const den = hasDen ? Number(rObj.denominator) : null
+		let val = rObj.value !== undefined && rObj.value !== null ? Number(rObj.value) : null
+		if (val === null && rObj.rate !== undefined && rObj.rate !== null) {
+			val = Number(rObj.rate)
+		}
+		let pct = rObj.pct !== undefined && rObj.pct !== null ? Number(rObj.pct) : null
+		if (pct === null && rObj.percent !== undefined && rObj.percent !== null) {
+			pct = Number(rObj.percent)
+		}
+		if (pct === null && val !== null && !Number.isNaN(val)) {
+			pct = Math.round(val * 10000) / 100
+		}
+		if (val === null && pct !== null && !Number.isNaN(pct)) {
+			val = Math.round((pct / 100) * 1000000) / 1000000
+		}
+		if (
+			(hasDen && den <= 0) ||
+			rObj.status === 'insufficient_data' ||
+			pct === null ||
+			Number.isNaN(pct) ||
+			val === null ||
+			Number.isNaN(val)
+		) {
+			return {
+				numerator: num,
+				denominator: 0,
+				value: null,
+				pct: null,
+				is_finalized: false,
+				status: 'insufficient_data',
+				display_vi: 'Chưa xác định',
+			}
+		}
+		const isFinalized = rObj.is_finalized !== undefined ? Boolean(rObj.is_finalized) : true
+		const rawDisplay = rObj.display_vi ? String(rObj.display_vi).trim() : ''
+		let displayVi = rawDisplay || pct.toFixed(1) + '%'
+		if (!isFinalized && displayVi.indexOf('Tạm tính') === -1) {
+			displayVi = displayVi + ' (Tạm tính)'
+		}
+		return {
+			numerator: num,
+			denominator: hasDen ? den : 0,
+			value: val,
+			pct: pct,
+			is_finalized: isFinalized,
+			status: rObj.status || (isFinalized ? 'ok' : 'provisional_unconcluded'),
+			display_vi: displayVi,
+		}
+	}
+
+	function computeClientRateMetric(numerator, denominator, isFinalized) {
+		const num = Number(numerator || 0)
+		const den = Number(denominator || 0)
+		const finalized = isFinalized !== undefined ? Boolean(isFinalized) : true
+		if (den <= 0) {
+			return {
+				numerator: num,
+				denominator: 0,
+				value: null,
+				pct: null,
+				is_finalized: false,
+				status: 'insufficient_data',
+				display_vi: 'Chưa xác định',
+			}
+		}
+		const val = Math.round((num / den) * 1000000) / 1000000
+		const pct = Math.round(((num * 100) / den) * 100) / 100
+		const displayVi = pct.toFixed(1) + '%' + (finalized ? '' : ' (Tạm tính)')
+		return {
+			numerator: num,
+			denominator: den,
+			value: val,
+			pct: pct,
+			is_finalized: finalized,
+			status: finalized ? 'ok' : 'provisional_unconcluded',
+			display_vi: displayVi,
+		}
+	}
+
 	function normalizeCanonicalMarketingOverview(ovRes, cohortRes, filters) {
 		if (!ovRes || !ovRes.summary_cards) return ovRes
 		const cards = ovRes.summary_cards || {}
@@ -301,18 +394,83 @@
 		const cTotals = (cohortRes && cohortRes.cohort_totals) || {}
 		const cRates = (cohortRes && cohortRes.rates) || {}
 		const cycConv = ovRes.cycle_conversion || {}
-		const ratePct = function (rObj) {
-			if (!rObj || typeof rObj !== 'object') return null
-			if (rObj.percent !== null && rObj.percent !== undefined) return Number(rObj.percent)
-			if (rObj.rate !== null && rObj.rate !== undefined) return Math.round(Number(rObj.rate) * 1000) / 10
-			return null
-		}
-		const perStaff = (ovRes.per_cskh_rows || []).map(function (r) {
+
+		// Index placement cohort rows by placement-time owner (`owner_at_placement`)
+		const cohortByPlacementOwner = {}
+		const normalizedCohortRows = ((cohortRes && cohortRes.per_cskh_cohort_rows) || []).map(function (cr) {
+			const ownerAtPlc = cr.owner_at_placement || cr.staff_user || ''
+			const normRow = Object.assign({}, cr, {
+				owner_at_placement: ownerAtPlc,
+				staff_user: ownerAtPlc,
+				staff_name: cr.staff_name || ownerAtPlc,
+				N: Number(cr.N || 0),
+				A: Number(cr.A || 0),
+				B: Number(cr.B || 0),
+				C: Number(cr.C || 0),
+				D: Number(cr.D || 0),
+				concluded_count: Number(
+					cr.concluded_count !== undefined ? cr.concluded_count : Number(cr.A || 0) + Number(cr.B || 0)
+				),
+				reconciled: Boolean(cr.reconciled),
+				concluded_coverage_rate: normalizeRateMetric(cr.concluded_coverage_rate),
+				pass_rate_among_concluded: normalizeRateMetric(cr.pass_rate_among_concluded),
+				full_cohort_retention_rate: normalizeRateMetric(cr.full_cohort_retention_rate),
+			})
+			if (ownerAtPlc) {
+				cohortByPlacementOwner[ownerAtPlc] = normRow
+			}
+			return normRow
+		})
+
+		const seenStaff = {}
+		const rawStaffRows = (ovRes.per_cskh_rows || []).slice()
+		rawStaffRows.forEach(function (r) {
+			const u = r.staff_user || r.staff || r.user || ''
+			if (u) seenStaff[u] = true
+		})
+		normalizedCohortRows.forEach(function (cr) {
+			const ou = cr.owner_at_placement
+			if (ou && !seenStaff[ou]) {
+				seenStaff[ou] = true
+				rawStaffRows.push({
+					staff: ou,
+					staff_user: ou,
+					staff_name: cr.staff_name || ou,
+					new_placements_in_period: cr.N,
+					cohort_n: cr.N,
+					cohort_a: cr.A,
+					cohort_b: cr.B,
+					cohort_c: cr.C,
+					cohort_d: cr.D,
+					cohort_pass_rate_among_concluded: cr.pass_rate_among_concluded,
+					cohort_full_retention_rate: cr.full_cohort_retention_rate,
+				})
+			}
+		})
+
+		const perStaff = rawStaffRows.map(function (r) {
+			const u = r.staff_user || r.staff || r.user || ''
+			const cr = cohortByPlacementOwner[u] || null
 			const passedIv = Number(r.interviews_attended_passed_in_period || 0)
 			const failedIv = Number(r.interviews_attended_failed_in_period || 0)
+			const cohPassRate = cr
+				? cr.pass_rate_among_concluded
+				: normalizeRateMetric(r.cohort_pass_rate_among_concluded)
+			const cohFullRate = cr
+				? cr.full_cohort_retention_rate
+				: normalizeRateMetric(r.cohort_full_retention_rate)
+			const cohCovRate = cr
+				? cr.concluded_coverage_rate
+				: normalizeRateMetric(r.concluded_coverage_rate)
+			const cohN = cr ? cr.N : Number(r.cohort_n !== undefined ? r.cohort_n : r.new_placements_in_period || 0)
+			const cohA = cr ? cr.A : Number(r.cohort_a || 0)
+			const cohB = cr ? cr.B : Number(r.cohort_b || 0)
+			const cohC = cr ? cr.C : Number(r.cohort_c || 0)
+			const cohD = cr ? cr.D : Number(r.cohort_d || 0)
 			return {
-				user: r.staff_user || r.staff || r.user || '',
-				full_name: r.staff_name || r.full_name || r.staff_user || r.staff || '',
+				user: u,
+				owner_at_placement: (cr && cr.owner_at_placement) || u,
+				full_name: r.staff_name || r.full_name || (cr && cr.staff_name) || u,
 				team: r.team || '',
 				active_cycles: Number(r.active_cycles_now || 0),
 				cycles_opened: Number(r.cycles_opened_in_period || 0),
@@ -330,15 +488,35 @@
 				interviews_actual: passedIv,
 				interviews_failed: failedIv,
 				joining_scheduled: Number(r.joining_appointments_in_period || 0),
-				placements_actual: Number(r.new_placements_in_period || 0),
+				placements_actual: cr ? cr.N : Number(r.new_placements_in_period || 0),
 				tracking_active: Number(r.monitoring_milestone_now || 0),
 				due_unverified: Number(r.verification_due_now || 0),
 				achieved_over_7_days: Number(r.milestones_confirmed_in_period || 0),
 				resigned_before_milestone: Number(r.resigned_before_milestone_in_period || 0),
-				cohort_pass_rate_pct: ratePct(r.cohort_pass_rate_among_concluded),
-				cohort_full_rate_pct: ratePct(r.cohort_full_retention_rate),
+				cohort_n: cohN,
+				cohort_a: cohA,
+				cohort_b: cohB,
+				cohort_c: cohC,
+				cohort_d: cohD,
+				cohort_concluded_coverage_rate: cohCovRate,
+				cohort_pass_rate_among_concluded: cohPassRate,
+				cohort_full_retention_rate: cohFullRate,
+				cohort_pass_rate_pct: cohPassRate.pct,
+				cohort_full_rate_pct: cohFullRate.pct,
+				cohort_pass_rate_display_vi: cohPassRate.display_vi,
+				cohort_full_rate_display_vi: cohFullRate.display_vi,
 			}
 		})
+
+		const convRate = normalizeRateMetric(cycConv.conversion_rate)
+		const placeRate = normalizeRateMetric(cycConv.cycle_to_placement_rate)
+		const covRate = normalizeRateMetric(cRates.concluded_coverage_rate)
+		const passRate = normalizeRateMetric(cRates.pass_rate_among_concluded)
+		const fullRate = normalizeRateMetric(cRates.full_cohort_retention_rate)
+		const onTimeRate = normalizeRateMetric(
+			cards.on_time_task_completion_rate && cards.on_time_task_completion_rate.value
+		)
+
 		return {
 			canonical: true,
 			filters: filters || {},
@@ -360,6 +538,7 @@
 				recorded_attempts: cardVal('contact_logs_in_period'),
 				connected_attempts: cardVal('connected_logs_in_period'),
 				tasks_due_in_period: cardVal('tasks_due_in_period'),
+				on_time_task_completion_rate: onTimeRate,
 				interviews_scheduled: cardVal('interviews_scheduled_in_period'),
 				interviews_actual: cardVal('interviews_attended_passed_in_period'),
 				joining_scheduled: cardVal('joining_appointments_in_period'),
@@ -371,23 +550,45 @@
 				total_cycles_opened: Number(cycConv.total_cycles_opened || 0),
 				placed_count: Number(cycConv.placed_count || 0),
 				cycles_reached_gt7d: Number(cycConv.cycles_reached_gt7d || 0),
-				conversion_rate_pct: ratePct(cycConv.conversion_rate),
-				cycle_to_placement_pct: ratePct(cycConv.cycle_to_placement_rate),
+				still_in_progress_cycles: Number(cycConv.still_in_progress_cycles || 0),
+				closed_without_gt7d_cycles: Number(cycConv.closed_without_gt7d_cycles || 0),
+				conversion_rate: convRate,
+				cycle_to_placement_rate: placeRate,
+				conversion_rate_pct: convRate.pct,
+				conversion_rate_display_vi: convRate.display_vi,
+				cycle_to_placement_pct: placeRate.pct,
+				cycle_to_placement_display_vi: placeRate.display_vi,
 			},
 			cohort_retention: {
+				attribution_rule: (cohortRes && cohortRes.attribution_rule) || 'owner_at_placement',
 				total_placed_n: Number(cTotals.N || 0),
 				group_a_achieved_over_7_days: Number(cTotals.A || 0),
 				group_b_left_before_over_7_days: Number(cTotals.B || 0),
 				group_c_tracking_not_due: Number(cTotals.C || 0),
 				group_d_due_unverified: Number(cTotals.D || 0),
+				concluded_count: Number(
+					cTotals.concluded_count !== undefined
+						? cTotals.concluded_count
+						: Number(cTotals.A || 0) + Number(cTotals.B || 0)
+				),
 				reconciled: Boolean(cTotals.reconciled),
-				verification_coverage_pct: ratePct(cRates.concluded_coverage_rate),
-				over_7_rate_on_verified_pct: ratePct(cRates.pass_rate_among_concluded),
-				full_cohort_retention_pct: ratePct(cRates.full_cohort_retention_rate),
-				per_cskh_cohort_rows: (cohortRes && cohortRes.per_cskh_cohort_rows) || [],
+				concluded_coverage_rate: covRate,
+				pass_rate_among_concluded: passRate,
+				full_cohort_retention_rate: fullRate,
+				verification_coverage_pct: covRate.pct,
+				verification_coverage_display_vi: covRate.display_vi,
+				over_7_rate_on_verified_pct: passRate.pct,
+				over_7_rate_on_verified_display_vi: passRate.display_vi,
+				full_cohort_retention_pct: fullRate.pct,
+				full_cohort_retention_display_vi: fullRate.display_vi,
+				per_cskh_cohort_rows: normalizedCohortRows,
 			},
 			per_staff: perStaff,
-			by_source_rows: ovRes.by_source_rows || [],
+			by_source_rows: (ovRes.by_source_rows || []).map(function (sr) {
+				return Object.assign({}, sr, {
+					cycle_to_placement_rate: normalizeRateMetric(sr.cycle_to_placement_rate),
+				})
+			}),
 			funnel_steps: ovRes.funnel_steps || [],
 			upcoming_interviews: ovRes.upcoming_interviews || [],
 			workday_monitoring_list: ovRes.workday_monitoring_list || [],
@@ -746,7 +947,8 @@
 
 			// Quick status/metric filter pills inside drill-down (matches localhost:3005 Quản lý SĐT & Tiến trình pills)
 			const pillSpecs = [
-				['active_cycles_now', 'Tất cả đang chăm (Tồn)', false],
+				['cycles_opened_in_period', 'Tổng SĐT giao (Kỳ)', false],
+				['active_cycles_now', 'Đang chăm (Tồn)', false],
 				['uncontacted_active_cycles_now', 'Chưa liên hệ (Tồn)', false],
 				['distinct_workers_contacted_in_period', 'Đã liên hệ (Kỳ)', false],
 				['tasks_overdue_now', 'Trễ hẹn gọi lại', false],
@@ -1025,9 +1227,7 @@
 		const uncontacted = Number(stock.uncontacted_cycles || 0)
 		const activeNow = Number(stock.active_cycles || 0)
 		const openedInPeriod = Number(flow.cycles_opened_in_period || 0)
-		const totalPhonesDenom = Math.max(activeNow, openedInPeriod, contacted + uncontacted)
-		const contactPct =
-			totalPhonesDenom > 0 ? Math.round((contacted / totalPhonesDenom) * 1000) / 10 : 0
+		const contactRate = computeClientRateMetric(contacted, openedInPeriod, true)
 
 		const recordedAttempts = Number(flow.recorded_attempts || 0)
 		const overdueTasks = Number(stock.due_overdue_tasks || 0)
@@ -1038,29 +1238,33 @@
 		const tracking1to7 = Number(stock.tracking_active || 0)
 		const dueUnverified = Number(stock.due_unverified || 0)
 		const achievedGt7d = Number(flow.achieved_over_7_days || 0)
-		const activeWorkingGt7d = Number(stock.active_working_gt7d_now || achievedGt7d)
-		const resignedRecare = Number(
-			flow.resigned_before_milestone || cohort.group_b_left_before_over_7_days || 0
-		)
-		const retentionPct =
-			cohort.over_7_rate_on_verified_pct !== null && cohort.over_7_rate_on_verified_pct !== undefined
-				? cohort.over_7_rate_on_verified_pct + '%'
-				: cohort.full_cohort_retention_pct !== null && cohort.full_cohort_retention_pct !== undefined
-					? cohort.full_cohort_retention_pct + '%'
-					: '—'
+		const activeWorkingGt7d = Number(stock.active_working_gt7d_now || 0)
+		const resignedRecare = Number(flow.resigned_before_milestone || 0)
+		const fullCohortRate = normalizeRateMetric(cohort && cohort.full_cohort_retention_rate)
+		const passCohortRate = normalizeRateMetric(cohort && cohort.pass_rate_among_concluded)
+		const retentionText =
+			fullCohortRate.pct !== null
+				? fullCohortRate.display_vi
+				: passCohortRate.pct !== null
+					? passCohortRate.display_vi
+					: fullCohortRate.display_vi
 
 		function buildKpiCard(opts) {
-			const isSelected = activeDrillMetric === opts.metricKey && !activeDrillStaff
+			const isSelected =
+				(activeDrillMetric === opts.metricKey ||
+					(opts.denomMetricKey && activeDrillMetric === opts.denomMetricKey)) &&
+				!activeDrillStaff
 			return el(
-				'button',
+				'div',
 				{
-					type: 'button',
+					role: 'button',
+					tabindex: '0',
 					class:
 						'mkt-kpi-card' +
 						(opts.emerald ? ' is-emerald-gt7d' : '') +
 						(isSelected ? ' is-selected' : ''),
 					onclick: function () {
-						openConstituentDrilldown(opts.metricKey, '', opts.label)
+						openConstituentDrilldown(opts.metricKey, '', opts.drillLabel || opts.label)
 					},
 				},
 				[
@@ -1078,17 +1282,52 @@
 							text: number(opts.value || 0),
 						}),
 						opts.denomText
-							? el('span', { class: 'mkt-kpi-denom', text: opts.denomText })
+							? el('span', {
+									class: 'mkt-kpi-denom',
+									style: opts.denomMetricKey ? 'cursor: pointer; text-decoration: underline dotted;' : '',
+									title: opts.denomTitle || '',
+									text: opts.denomText,
+									onclick: opts.denomMetricKey
+										? function (e) {
+												if (e && e.stopPropagation) e.stopPropagation()
+												openConstituentDrilldown(
+													opts.denomMetricKey,
+													'',
+													opts.denomDrillLabel || opts.label
+												)
+											}
+										: null,
+								})
 							: null,
 					]),
 					el('div', { class: 'mkt-kpi-foot' }, [
 						el('span', {
 							style: opts.leftFootStyle || '',
 							text: opts.leftFoot || '',
+							onclick: opts.leftFootMetricKey
+								? function (e) {
+										if (e && e.stopPropagation) e.stopPropagation()
+										openConstituentDrilldown(
+											opts.leftFootMetricKey,
+											'',
+											opts.leftFootDrillLabel || opts.leftFoot
+										)
+									}
+								: null,
 						}),
 						el('span', {
 							style: opts.rightFootStyle || '',
 							text: opts.rightFoot || '',
+							onclick: opts.rightFootMetricKey
+								? function (e) {
+										if (e && e.stopPropagation) e.stopPropagation()
+										openConstituentDrilldown(
+											opts.rightFootMetricKey,
+											'',
+											opts.rightFootDrillLabel || opts.rightFoot
+										)
+									}
+								: null,
 						}),
 					]),
 				]
@@ -1096,17 +1335,26 @@
 		}
 
 		const grid = el('div', { class: 'mkt-kpi-6-grid', id: 'mkt-top-6-cards' }, [
-			// 1. SĐT Đã liên hệ / Tổng
+			// 1. SĐT Đã liên hệ / Tổng SĐT giao (Trong kỳ, không dùng Math.max ghép số tồn)
 			buildKpiCard({
 				label: 'SĐT Đã liên hệ / Tổng',
+				drillLabel: 'SĐT đã liên hệ trong kỳ',
 				iconChar: '📞',
 				iconColor: '#2563eb',
 				value: contacted,
-				denomText: '/ ' + number(totalPhonesDenom),
-				leftFoot: 'Đạt ' + contactPct + '%',
+				denomText: '/ ' + number(openedInPeriod),
+				denomMetricKey: 'cycles_opened_in_period',
+				denomDrillLabel: 'Tổng SĐT giao trong kỳ',
+				denomTitle: 'Bấm để mở danh sách Tổng SĐT giao trong kỳ (cycles_opened_in_period)',
+				leftFoot:
+					contactRate.pct !== null
+						? 'Đạt ' + contactRate.display_vi
+						: 'Tỷ lệ: ' + contactRate.display_vi,
 				leftFootStyle: 'color: #1d4ed8; font-weight: 600;',
 				rightFoot: 'Tồn mới: ' + number(uncontacted),
-				rightFootStyle: 'color: #e11d48; font-weight: 600;',
+				rightFootStyle: 'color: #e11d48; font-weight: 600; cursor: pointer;',
+				rightFootMetricKey: 'uncontacted_active_cycles_now',
+				rightFootDrillLabel: 'Đợt đang mở chưa liên hệ (Tồn)',
 				metricKey: 'distinct_workers_contacted_in_period',
 			}),
 			// 2. Lượt báo cáo liên hệ / Lượt chăm sóc đã ghi nhận
@@ -1116,9 +1364,13 @@
 				iconColor: '#4f46e5',
 				value: recordedAttempts,
 				leftFoot: 'Đang chăm: ' + number(activeNow),
-				leftFootStyle: 'color: #64748b;',
+				leftFootStyle: 'color: #64748b; cursor: pointer;',
+				leftFootMetricKey: 'active_cycles_now',
+				leftFootDrillLabel: 'Đợt đang chăm sóc hiện tại (Tồn)',
 				rightFoot: 'Trễ hẹn: ' + number(overdueTasks),
-				rightFootStyle: 'color: #e11d48; font-weight: 600;',
+				rightFootStyle: 'color: #e11d48; font-weight: 600; cursor: pointer;',
+				rightFootMetricKey: 'tasks_overdue_now',
+				rightFootDrillLabel: 'Việc quá hạn hiện tại',
 				metricKey: 'contact_logs_in_period',
 			}),
 			// 3. Đã hẹn phỏng vấn
@@ -1129,9 +1381,13 @@
 				value: ivScheduled,
 				valClass: 'is-purple',
 				leftFoot: 'PV thực tế đạt: ' + number(ivPassed) + ' NLĐ',
-				leftFootStyle: 'color: #7e22ce; font-weight: 600;',
+				leftFootStyle: 'color: #7e22ce; font-weight: 600; cursor: pointer;',
+				leftFootMetricKey: 'interviews_attended_passed_in_period',
+				leftFootDrillLabel: 'Phỏng vấn thực tế đạt trong kỳ',
 				rightFoot: 'Hẹn NV: ' + number(joinScheduled),
-				rightFootStyle: 'color: #6b21a8;',
+				rightFootStyle: 'color: #6b21a8; cursor: pointer;',
+				rightFootMetricKey: 'joining_appointments_in_period',
+				rightFootDrillLabel: 'Lịch hẹn nhận việc dự kiến',
 				metricKey: 'interviews_scheduled_in_period',
 			}),
 			// 4. Nhận việc thực tế (Đã đi làm nhận việc)
@@ -1141,9 +1397,13 @@
 				iconColor: '#0d9488',
 				value: placementsActual,
 				leftFoot: 'Đang làm 1–7 ngày: ' + number(tracking1to7),
-				leftFootStyle: 'color: #0f766e; font-weight: 600;',
+				leftFootStyle: 'color: #0f766e; font-weight: 600; cursor: pointer;',
+				leftFootMetricKey: 'monitoring_milestone_now',
+				leftFootDrillLabel: 'Đang làm & theo dõi mốc >7 ngày',
 				rightFoot: dueUnverified > 0 ? 'Chờ XM: ' + number(dueUnverified) : '',
-				rightFootStyle: 'color: #b45309; font-weight: 600;',
+				rightFootStyle: 'color: #b45309; font-weight: 600; cursor: pointer;',
+				rightFootMetricKey: dueUnverified > 0 ? 'verification_due_now' : '',
+				rightFootDrillLabel: 'Đến hạn chưa xác minh mốc ≥8 ngày',
 				metricKey: 'new_placements_in_period',
 			}),
 			// 5. Đi làm trên 7 ngày (Emerald Green Highlight Card >= 8 confirmed days)
@@ -1154,8 +1414,10 @@
 				value: achievedGt7d,
 				emerald: true,
 				leftFoot: 'Đang làm: ' + number(activeWorkingGt7d),
-				leftFootStyle: 'color: #d1fae5;',
-				rightFoot: 'Giữ chân ' + retentionPct,
+				leftFootStyle: 'color: #d1fae5; cursor: pointer;',
+				leftFootMetricKey: 'active_working_gt7d_now',
+				leftFootDrillLabel: 'Đang làm & đã đạt ≥8 ngày hiện tại',
+				rightFoot: 'Giữ chân: ' + retentionText,
 				rightFootStyle: 'color: #ffffff; font-weight: 700;',
 				metricKey: 'milestones_confirmed_in_period',
 			}),
@@ -1224,27 +1486,37 @@
 		} else {
 			staffRows.forEach(function (r) {
 				const u = r.user || ''
+				const ownerAtPlc = r.owner_at_placement || u
 				const displayName = r.full_name || u
-				const totalAssigned = Math.max(Number(r.active_cycles || 0), Number(r.cycles_opened || 0))
+				const cyclesOpenedVal = Number(r.cycles_opened || 0)
+				const activeCyclesVal = Number(r.active_cycles || 0)
 				const uncontactedVal = Number(r.uncontacted_cycles || 0)
 				const overdueVal = Number(r.due_overdue_tasks || 0)
 				const dueInPeriodVal = Number(r.tasks_due_in_period || 0)
 				const achievedVal = Number(r.achieved_over_7_days || 0)
 				const placedVal = Number(r.placements_actual || 0)
-				const rateVal =
-					r.cohort_pass_rate_pct !== null && r.cohort_pass_rate_pct !== undefined
-						? Number(r.cohort_pass_rate_pct)
-						: r.cohort_full_rate_pct !== null && r.cohort_full_rate_pct !== undefined
-							? Number(r.cohort_full_rate_pct)
-							: totalAssigned > 0
-								? Math.round((achievedVal / totalAssigned) * 1000) / 10
-								: 0
+				const cohN = Number(r.cohort_n !== undefined ? r.cohort_n : placedVal)
+				const cohA = Number(r.cohort_a || 0)
+
+				// Placement cohort retention rate attributed by placement-time owner (`owner_at_placement`)
+				const fullCohortRate = normalizeRateMetric(r.cohort_full_retention_rate)
+				const passCohortRate = normalizeRateMetric(r.cohort_pass_rate_among_concluded)
+				const primaryRateObj =
+					fullCohortRate.pct !== null || !fullCohortRate.is_finalized
+						? fullCohortRate
+						: passCohortRate
+				const barPct =
+					primaryRateObj.pct !== null && primaryRateObj.pct !== undefined
+						? Math.min(100, Math.max(0, Number(primaryRateObj.pct)))
+						: 0
+				const rateDisplayVi = primaryRateObj.display_vi || 'Chưa xác định'
+				const rateCommaVi = rateDisplayVi.replace(/(\d+)\.(\d+)%/g, '$1,$2%')
 
 				const fillBar = el('div', { class: 'mkt-mini-fill' })
-				fillBar.style.width = Math.min(100, Math.max(0, rateVal)) + '%'
+				fillBar.style.width = barPct + '%'
 
 				tbody.appendChild(
-					el('tr', {}, [
+					el('tr', { 'data-staff-user': u, 'data-owner-at-placement': ownerAtPlc }, [
 						// 1. Nhân viên CSKH
 						el('td', {}, [
 							el('div', { style: 'font-weight: 600; color: #0f172a;', text: displayName }),
@@ -1253,20 +1525,31 @@
 								text: '@' + u.split('@')[0] + (r.team ? ' • ' + r.team : ''),
 							}),
 						]),
-						// 2. Tổng SĐT giao (Tồn đang phụ trách & Mở trong kỳ)
+						// 2. Tổng SĐT giao (Mở trong kỳ = cycles_opened_in_period; Tồn đang mở = active_cycles_now; KHÔNG dùng Math.max)
 						el('td', { class: 'is-center' }, [
 							pillBtn(
-								totalAssigned,
-								number(totalAssigned),
+								cyclesOpenedVal,
+								number(cyclesOpenedVal),
 								'is-plain',
-								'active_cycles_now',
+								'cycles_opened_in_period',
 								u,
-								'Tổng SĐT đang phụ trách'
+								'Tổng SĐT giao trong kỳ'
 							),
-							el('div', {
-								style: 'font-size: 10.5px; color: #64748b;',
-								text: 'Tồn: ' + number(r.active_cycles || 0),
-							}),
+							el('div', { style: 'margin-top: 2px;' }, [
+								el('button', {
+									type: 'button',
+									class: 'mkt-pill-btn is-plain',
+									style: 'font-size: 10.5px; color: #64748b;',
+									text: 'Tồn: ' + number(activeCyclesVal),
+									onclick: function () {
+										openConstituentDrilldown(
+											'active_cycles_now',
+											u,
+											'Đợt đang mở hiện tại (Tồn)'
+										)
+									},
+								}),
+							]),
 						]),
 						// 3. Đã liên hệ
 						el('td', { class: 'is-center' }, [
@@ -1304,10 +1587,21 @@
 								u,
 								'Lượt chăm sóc đã ghi nhận'
 							),
-							el('div', {
-								style: 'font-size: 10.5px; color: #4f46e5;',
-								text: 'Kết nối: ' + number(r.connected_attempts || 0),
-							}),
+							el('div', { style: 'margin-top: 2px;' }, [
+								el('button', {
+									type: 'button',
+									class: 'mkt-pill-btn is-plain',
+									style: 'font-size: 10.5px; color: #4f46e5;',
+									text: 'Kết nối: ' + number(r.connected_attempts || 0),
+									onclick: function () {
+										openConstituentDrilldown(
+											'connected_logs_in_period',
+											u,
+											'Lượt kết nối thành công trong kỳ'
+										)
+									},
+								}),
+							]),
 						]),
 						// 6. Hẹn đến hạn / Quá hạn
 						el('td', { class: 'is-center' }, [
@@ -1322,10 +1616,21 @@
 									)
 								: pillBtn(0, '0', 'is-slate', 'tasks_overdue_now', u, 'Việc quá hạn hiện tại'),
 							dueInPeriodVal > 0
-								? el('div', {
-										style: 'font-size: 10.5px; color: #64748b; margin-top: 2px;',
-										text: 'Đến hạn kỳ: ' + number(dueInPeriodVal),
-									})
+								? el('div', { style: 'margin-top: 2px;' }, [
+										el('button', {
+											type: 'button',
+											class: 'mkt-pill-btn is-plain',
+											style: 'font-size: 10.5px; color: #64748b;',
+											text: 'Đến hạn kỳ: ' + number(dueInPeriodVal),
+											onclick: function () {
+												openConstituentDrilldown(
+													'tasks_due_in_period',
+													u,
+													'Việc đến hạn trong kỳ'
+												)
+											},
+										}),
+									])
 								: null,
 						]),
 						// 7. Phỏng vấn (Hẹn / Thực tế)
@@ -1354,15 +1659,15 @@
 								}),
 							]),
 						]),
-						// 8. Nhận việc (Hẹn / Thực tế)
+						// 8. Nhận việc (Hẹn / Thực tế theo người phụ trách lúc nhận việc)
 						el('td', { class: 'is-center' }, [
 							pillBtn(
 								placedVal,
 								number(placedVal) + ' NV',
 								'is-teal',
 								'new_placements_in_period',
-								u,
-								'Nhận việc thực tế'
+								ownerAtPlc,
+								'Nhận việc thực tế (Theo người phụ trách lúc nhận việc)'
 							),
 							el('div', { style: 'margin-top: 2px;' }, [
 								el('button', {
@@ -1413,18 +1718,69 @@
 								u,
 								'Đã đạt trên 7 ngày (≥ 8 ngày)'
 							),
+							cohN > 0
+								? el('div', { style: 'margin-top: 2px;' }, [
+										el('button', {
+											type: 'button',
+											class: 'mkt-pill-btn is-plain',
+											style: 'font-size: 10.5px; color: #047857;',
+											text: 'Nhóm NV: ' + number(cohA) + '/' + number(cohN),
+											onclick: function () {
+												openConstituentDrilldown(
+													'cohort:A',
+													ownerAtPlc,
+													'Nhóm A đạt ≥8 ngày (Theo người phụ trách lúc nhận việc)'
+												)
+											},
+										}),
+									])
+								: null,
 						]),
-						// 11. Tỷ lệ đạt >7 ngày
+						// 11. Tỷ lệ đạt >7 ngày (Theo người phụ trách lúc nhận việc - owner_at_placement)
 						el('td', { class: 'is-center' }, [
-							el('div', { class: 'mkt-rate-cell' }, [
-								el('div', { class: 'mkt-mini-track' }, [fillBar]),
-								el('span', {
-									style: 'font-size: 12px; font-weight: 600; color: #334155;',
-									text: rateVal + '%',
-								}),
-							]),
+							el(
+								'div',
+								{
+									class: 'mkt-rate-cell',
+									'data-rate-display': rateDisplayVi,
+									'data-rate-comma': rateCommaVi,
+									'data-is-finalized': primaryRateObj.is_finalized ? '1' : '0',
+									title:
+										cohN > 0
+											? 'Theo người phụ trách lúc nhận việc (' +
+												ownerAtPlc +
+												'): ' +
+												cohA +
+												'/' +
+												cohN +
+												' = ' +
+												rateDisplayVi +
+												' (' +
+												rateCommaVi +
+												')'
+											: 'Mẫu số nhóm nhận việc = 0 (Chưa xác định)',
+								},
+								[
+									primaryRateObj.pct !== null
+										? el('div', { class: 'mkt-mini-track' }, [fillBar])
+										: null,
+									el('span', {
+										style: 'font-size: 12px; font-weight: 600; color: #334155;',
+										text:
+											rateCommaVi !== rateDisplayVi
+												? rateDisplayVi + ' (' + rateCommaVi + ')'
+												: rateDisplayVi,
+									}),
+								]
+							),
+							!fullCohortRate.is_finalized && cohN > 0 && passCohortRate.pct !== null
+								? el('div', {
+										style: 'font-size: 10.5px; color: #64748b; margin-top: 2px;',
+										text: 'Đã chốt A/(A+B): ' + passCohortRate.display_vi,
+									})
+								: null,
 						]),
-						// 12. Chi tiết (Xem SĐT ↗)
+						// 12. Chi tiết (Xem SĐT ↗ -> dùng cùng metric_key cycles_opened_in_period với cột Tổng SĐT giao)
 						el('td', { class: 'is-right' }, [
 							el('button', {
 								type: 'button',
@@ -1432,9 +1788,9 @@
 								text: 'Xem SĐT ↗',
 								onclick: function () {
 									openConstituentDrilldown(
-										'active_cycles_now',
+										'cycles_opened_in_period',
 										u,
-										'Danh sách SĐT phụ trách'
+										'Tổng SĐT giao trong kỳ'
 									)
 								},
 							}),
@@ -1459,7 +1815,7 @@
 					]),
 					el('span', {
 						style: 'font-size: 12px; color: #64748b;',
-						text: 'Tách rõ số tồn hiện tại, phát sinh trong kỳ, lịch hẹn và kết quả thực tế (Mốc >7 ngày cần ≥8 ngày xác nhận)',
+						text: 'Tách rõ số tồn hiện tại, phát sinh trong kỳ, lịch hẹn và kết quả thực tế (Tỷ lệ nhóm nhận việc tính theo người phụ trách lúc nhận việc)',
 					}),
 				]),
 				el('div', { class: 'cskh-table-scroll' }, [
@@ -1469,19 +1825,19 @@
 		)
 	}
 
-	function renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort) {
+	function renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort, cycConv) {
 		if (funnelBox) {
 			cskh.clear(funnelBox)
-			const step1Total = Math.max(
-				Number(flow.cycles_opened_in_period || 0),
-				Number(stock.active_cycles || 0),
-				Number(flow.distinct_workers_contacted || 0) + Number(stock.uncontacted_cycles || 0)
-			)
+			const step1Total = Number(flow.cycles_opened_in_period || 0)
 			const step2Contacted = Number(flow.distinct_workers_contacted || 0)
 			const step3Interview = Number(flow.interviews_scheduled || 0)
 			const step4Placed = Number(flow.placements_actual || 0)
 			const step5Gt7d = Number(flow.achieved_over_7_days || 0)
-			const baseDenom = step1Total > 0 ? step1Total : 1
+
+			const convRateObj = normalizeRateMetric(cycConv && cycConv.conversion_rate)
+			const placeRateObj = normalizeRateMetric(cycConv && cycConv.cycle_to_placement_rate)
+			const inProgCycles = Number((cycConv && cycConv.still_in_progress_cycles) || 0)
+			const isCycFinalized = inProgCycles === 0 && step1Total > 0
 
 			const steps = [
 				{
@@ -1489,7 +1845,8 @@
 					count: step1Total,
 					prevCount: null,
 					color: '#0284c7',
-					metricKey: 'active_cycles_now',
+					metricKey: 'cycles_opened_in_period',
+					rateObj: computeClientRateMetric(step1Total, step1Total, true),
 				},
 				{
 					label: '2. Đã liên hệ chăm sóc',
@@ -1497,6 +1854,7 @@
 					prevCount: step1Total,
 					color: '#4f46e5',
 					metricKey: 'distinct_workers_contacted_in_period',
+					rateObj: computeClientRateMetric(step2Contacted, step1Total, true),
 				},
 				{
 					label: '3. Chốt hẹn phỏng vấn',
@@ -1504,6 +1862,7 @@
 					prevCount: step2Contacted,
 					color: '#9333ea',
 					metricKey: 'interviews_scheduled_in_period',
+					rateObj: computeClientRateMetric(step3Interview, step1Total, true),
 				},
 				{
 					label: '4. Đi làm nhận việc',
@@ -1511,6 +1870,11 @@
 					prevCount: step3Interview,
 					color: '#0d9488',
 					metricKey: 'new_placements_in_period',
+					rateObj:
+						cycConv && Number(cycConv.total_cycles_opened || 0) === step1Total &&
+						Number(cycConv.placed_count || 0) === step4Placed
+							? placeRateObj
+							: computeClientRateMetric(step4Placed, step1Total, isCycFinalized),
 				},
 				{
 					label: '5. Đi làm trên 7 ngày (≥ 8 ngày)',
@@ -1518,18 +1882,22 @@
 					prevCount: step4Placed,
 					color: '#059669',
 					metricKey: 'milestones_confirmed_in_period',
+					rateObj:
+						cycConv && Number(cycConv.total_cycles_opened || 0) === step1Total &&
+						Number(cycConv.cycles_reached_gt7d || 0) === step5Gt7d
+							? convRateObj
+							: computeClientRateMetric(step5Gt7d, step1Total, isCycFinalized),
 				},
 			]
 
 			const listEl = el('div', { class: 'mkt-funnel-list' })
 			steps.forEach(function (st) {
-				const totalPct = step1Total > 0 ? Math.round((st.count / baseDenom) * 1000) / 10 : 0
-				const stepPct =
-					st.prevCount !== null && st.prevCount > 0
-						? Math.round((st.count / st.prevCount) * 100)
-						: null
+				const stRate = st.rateObj || computeClientRateMetric(st.count, step1Total, true)
+				const barPct = stRate.pct !== null ? Math.min(100, Math.max(st.count > 0 ? 6 : 0, stRate.pct)) : 0
+				const stepTransitionRate =
+					st.prevCount !== null ? computeClientRateMetric(st.count, st.prevCount, true) : null
 				const fill = el('div', { class: 'mkt-funnel-fill' })
-				fill.style.width = Math.min(100, Math.max(st.count > 0 ? 6 : 0, totalPct)) + '%'
+				fill.style.width = barPct + '%'
 				fill.style.background = st.color
 
 				listEl.appendChild(
@@ -1539,6 +1907,7 @@
 							class: 'mkt-funnel-step',
 							role: 'button',
 							tabindex: '0',
+							'data-metric-key': st.metricKey,
 							onclick: function () {
 								openConstituentDrilldown(st.metricKey, '', st.label)
 							},
@@ -1547,15 +1916,15 @@
 							el('div', { class: 'mkt-funnel-step-head' }, [
 								el('strong', { style: 'color: #0f172a;', text: st.label }),
 								el('div', { style: 'display: flex; align-items: center; gap: 6px;' }, [
-									stepPct !== null
+									stepTransitionRate !== null
 										? el('span', {
 												style: 'font-size: 11.5px; color: #94a3b8;',
-												text: '(Chuyển bước: ' + stepPct + '%)',
+												text: '(Chuyển bước: ' + stepTransitionRate.display_vi + ')',
 											})
 										: null,
 									el('strong', {
 										style: 'color: #0f172a;',
-										text: number(st.count) + ' NLĐ (' + totalPct + '%)',
+										text: number(st.count) + ' NLĐ (' + stRate.display_vi + ')',
 									}),
 								]),
 							]),
@@ -1564,6 +1933,54 @@
 					)
 				)
 			})
+
+			const cycTotalOpened = Number((cycConv && cycConv.total_cycles_opened) || step1Total)
+			const cycReachedGt7d = Number((cycConv && cycConv.cycles_reached_gt7d) || 0)
+			const cycPlacedCnt = Number((cycConv && cycConv.placed_count) || 0)
+
+			const cycleConvBanner = el(
+				'div',
+				{
+					id: 'mkt-cycle-conversion-summary',
+					style:
+						'margin-top: 8px; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 12px; color: #334155; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;',
+				},
+				[
+					el('span', {
+						style: 'font-weight: 700;',
+						text:
+							'Chuyển đổi đợt mở sang >7 ngày (' +
+							number(cycReachedGt7d) +
+							'/' +
+							number(cycTotalOpened) +
+							'): ' +
+							convRateObj.display_vi,
+					}),
+					el('span', {
+						style: 'color: #64748b;',
+						text:
+							'· Tỷ lệ nhận việc (' +
+							number(cycPlacedCnt) +
+							'/' +
+							number(cycTotalOpened) +
+							'): ' +
+							placeRateObj.display_vi,
+					}),
+					el('button', {
+						type: 'button',
+						class: 'mkt-pill-btn is-slate',
+						style: 'font-size: 11px;',
+						text: 'Đang chăm sóc chưa kết thúc: ' + number(inProgCycles) + ' đợt',
+						onclick: function () {
+							openConstituentDrilldown(
+								'cycle_conversion:in_progress',
+								'',
+								'Đợt mở trong kỳ đang chăm sóc chưa kết thúc'
+							)
+						},
+					}),
+				]
+			)
 
 			funnelBox.appendChild(
 				el('div', {}, [
@@ -1575,6 +1992,7 @@
 						style: 'margin: 3px 0 0; font-size: 12px; color: #64748b;',
 						text: 'Tỷ lệ chuyển đổi từ lúc nhận SĐT đến mốc đi làm trên 7 ngày (≥ 8 ngày xác nhận)',
 					}),
+					cycleConvBanner,
 					listEl,
 				])
 			)
@@ -1582,14 +2000,46 @@
 
 		if (cohortBox && cohort) {
 			cskh.clear(cohortBox)
-			const covText =
-				cohort.verification_coverage_pct !== null && cohort.verification_coverage_pct !== undefined
-					? cohort.verification_coverage_pct + '%'
-					: 'Chưa đủ dữ liệu'
-			const rateText =
-				cohort.over_7_rate_on_verified_pct !== null && cohort.over_7_rate_on_verified_pct !== undefined
-					? cohort.over_7_rate_on_verified_pct + '%'
-					: 'Chưa đủ dữ liệu'
+			const covRate = normalizeRateMetric(cohort.concluded_coverage_rate)
+			const passRate = normalizeRateMetric(cohort.pass_rate_among_concluded)
+			const fullRate = normalizeRateMetric(cohort.full_cohort_retention_rate)
+			const perOwnerRows = cohort.per_cskh_cohort_rows || []
+
+			const ownerPills = perOwnerRows.map(function (cr) {
+				const ou = cr.owner_at_placement || cr.staff_user || ''
+				const oName = cr.staff_name || ou
+				const oFull = normalizeRateMetric(cr.full_cohort_retention_rate)
+				const oPass = normalizeRateMetric(cr.pass_rate_among_concluded)
+				const oRate = oFull.pct !== null || !oFull.is_finalized ? oFull : oPass
+				const oDisp = oRate.display_vi || 'Chưa xác định'
+				const oComma = oDisp.replace(/(\d+)\.(\d+)%/g, '$1,$2%')
+				return el('button', {
+					type: 'button',
+					class: 'mkt-pill-btn is-plain',
+					'data-owner-at-placement': ou,
+					'data-rate-display': oDisp,
+					'data-rate-comma': oComma,
+					style: 'border: 1px solid #cbd5e1; padding: 3px 8px; font-size: 11.5px;',
+					text:
+						oName +
+						' (' +
+						ou +
+						'): ' +
+						number(cr.A || 0) +
+						'/' +
+						number(cr.N || 0) +
+						' = ' +
+						(oComma !== oDisp ? oDisp + ' (' + oComma + ')' : oDisp),
+					onclick: function () {
+						openConstituentDrilldown(
+							'cohort:N',
+							ou,
+							'Nhóm nhận việc theo người phụ trách lúc nhận việc (' + oName + ')'
+						)
+					},
+				})
+			})
+
 			cohortBox.appendChild(
 				el(
 					'div',
@@ -1603,9 +2053,11 @@
 								'Đối soát Giữ chân Nhóm Nhận việc (A + B + C + D = N = ' +
 								number(cohort.total_placed_n || 0) +
 								') · Độ phủ xác minh: ' +
-								covText +
+								covRate.display_vi +
 								' · Giữ chân A/(A+B): ' +
-								rateText,
+								passRate.display_vi +
+								' · Giữ chân toàn nhóm A/N: ' +
+								fullRate.display_vi,
 						}),
 						el('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px;' }, [
 							el('button', {
@@ -1641,6 +2093,21 @@
 								},
 							}),
 						]),
+						ownerPills.length > 0
+							? el(
+									'div',
+									{
+										id: 'mkt-cohort-by-placement-owner',
+										style:
+											'margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; color: #475569;',
+									},
+									[
+										el('strong', {
+											text: 'Tỷ lệ giữ chân theo người phụ trách lúc nhận việc:',
+										}),
+									].concat(ownerPills)
+								)
+							: null,
 					]
 				)
 			)
@@ -2079,7 +2546,7 @@
 		renderPerStaffTable(staffBox, staffRows)
 
 		// 3. Conversion Funnel (+ Cohort Retention) & 4-Source Comparison Chart
-		renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort)
+		renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort, cycConv)
 		renderFourSourceChart(sourceChartBox, (mktData && mktData.by_source_rows) || [])
 
 		// 4. Bottom 3 Operational Cards

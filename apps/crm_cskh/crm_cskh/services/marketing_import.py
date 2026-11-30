@@ -1759,7 +1759,7 @@ def _open_care_cycle_in_tx(
 	next_cycle = int((max_cycle_rows[0]["m"] if max_cycle_rows else 0) or 0) + 1
 	if previous_work_item is None and next_cycle > 1:
 		last_wi = frappe.db.sql(
-			"select `name` from `tabCSKH Work Item` where `lead` = %s order by `creation` desc limit 1",
+			"select `name` from `tabCSKH Work Item` where `lead` = %s order by coalesce(`cycle_number`, 1) desc, `creation` desc limit 1",
 			(lead_id,),
 			as_dict=True,
 		)

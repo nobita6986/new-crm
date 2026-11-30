@@ -910,8 +910,24 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 			"cskh_marketing_overview_filters_v1",
 			"openConstituentDrilldown",
 			"openInlineRecordDrawer",
+			"normalizeRateMetric",
+			"rObj.pct",
+			"rObj.value",
+			"rObj.display_vi",
+			"rObj.is_finalized",
+			"Chưa xác định",
+			"Tạm tính",
+			"owner_at_placement",
+			"cycles_opened_in_period",
 		):
 			self.assertIn(token, overview_js, f"Missing {token} in public/cskh/worker-overview.js")
+
+		# F-MKT-08: Never merge current stock (`active_cycles`) and in-period (`cycles_opened_in_period`) via Math.max
+		self.assertNotIn("Math.max(activeNow", overview_js)
+		self.assertNotIn("Math.max(Number(r.active_cycles", overview_js)
+		self.assertNotIn(
+			"Number(flow.cycles_opened_in_period || 0),\n\t\t\t\tNumber(stock.active_cycles", overview_js
+		)
 
 		# 2. `/cskh/my-customers.html` & `my-customers.js`: phone lookup cycle preview, quick record drawer, P2 remediation invariants
 		for token in (
@@ -930,6 +946,11 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 			"lookupPhone",
 			"getWorkerCareProfile",
 			"executeLifecycleAction",
+			"reopen_new_cycle",
+			"switch_factory_new_cycle",
+			"cycle_source:",
+			"Open re-care cycle",
+			"Switch receiving unit",
 			"cskh_my_customers_filters_v1",
 			"return_to=",
 		):
@@ -952,6 +973,11 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 			"getWorkerCareProfile",
 			"executeLifecycleAction",
 			"openKcnProgressDrawer",
+			"reopen_new_cycle",
+			"switch_factory_new_cycle",
+			"cycle_source:",
+			"Open re-care cycle",
+			"Switch receiving unit",
 			"adjust_milestone",
 			"return_to",
 		):
@@ -1043,6 +1069,7 @@ class TestMarketingUIOnCanonicalRelationalContract(unittest.TestCase):
 			sql=self.h.sql,
 			get_value=self.h.get_value,
 			set_value=self.h.set_value,
+			delete=self.h.delete,
 			exists=self.h.exists,
 			get_all=self.h.get_all,
 			table_exists=self.h.table_exists,
@@ -1270,6 +1297,420 @@ class TestMarketingUIOnCanonicalRelationalContract(unittest.TestCase):
 			note="Đã đối chiếu bảng công Canon hợp lệ 8 công, khôi phục mốc >7 ngày",
 		)
 		self.assertTrue(reinstate_res["over_7_days_achieved"])
+
+	def test_f_mkt_08_t1c_dataset_7pct_70pct_75pct_62_5pct_after_transfer_zero_denom_provisional_and_xlsx_parity(
+		self,
+	) -> None:
+		"""F-MKT-08 (`NT16`, `NT17`, `NT19`): Verify 7.0% conversion, 70.0% retention, 75.0% & 62.5% per staff by owner_at_placement after transfer, zero denominator 'Chưa xác định', provisional 'Tạm tính', and 1:1 Screen == Drilldown == Excel parity."""
+		import io
+
+		import openpyxl
+
+		self.h.now = datetime(2026, 11, 25, 10, 0, 0)
+		frappe.session.user = "mgr.north@crm.vn"
+
+		# Seed 1 pre-period active CareCycle for `mgr.north@crm.vn` (opened 2026-10-25, 0 placements -> denominator 0 for mgr.north)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-MGR-0000",
+				"first_name": "Ứng Viên Quản Lý Tồn",
+				"lead_name": "Ứng Viên Quản Lý Tồn",
+				"mobile_no": "+84960000000",
+				"cskh_worker_code": "WKR-0000",
+				"cskh_initial_source_group": "facebook_ads",
+				"creation": "2026-10-25 09:00:00",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-MGR-0000",
+				"campaign": "CAMP-KCN-01",
+				"lead": "LEAD-MGR-0000",
+				"status": "in_progress",
+				"assigned_to": "mgr.north@crm.vn",
+				"assigned_at": "2026-10-25 09:05:00",
+				"cycle_number": 1,
+				"active_lead_lock": "LEAD-MGR-0000",
+				"cycle_source_group": "facebook_ads",
+				"has_gt7d_milestone": 0,
+				"creation": "2026-10-25 09:05:00",
+			}
+		).insert()
+
+		# Seed T1C 200 CareCycles opened in Nov 2026 (`2026-11-01..2026-11-30`):
+		# - `staff.a@crm.vn`: 120 cycles opened in period (`idx 1..9`, `15..17`, `21..128`), 12 placed (`N_A = 12`):
+		#   * `idx 1..9` (9 placements): achieved >= 8 confirmed days (`A_A = 9` -> `9/12 = 75.0%` / `75,0%`).
+		#     - `idx 1, 2` are transferred AFTER placement to `staff.b@crm.vn` (`assigned_to = staff.b@crm.vn`, `credited_owner = staff.b@crm.vn`),
+		#       while `owner_at_placement` remains `staff.a@crm.vn`!
+		#   * `idx 15..17` (3 placements): resigned early at 4 days (`B_A = 3`).
+		# - `staff.b@crm.vn`: 80 cycles opened in period (`idx 10..14`, `18..20`, `129..200`), 8 placed (`N_B = 8`):
+		#   * `idx 10..14` (5 placements): achieved >= 8 confirmed days (`A_B = 5` -> `5/8 = 62.5%` / `62,5%`).
+		#     - `idx 10` is transferred AFTER placement to `staff.a@crm.vn` (`assigned_to = staff.a@crm.vn`, `credited_owner = staff.a@crm.vn`),
+		#       while `owner_at_placement` remains `staff.b@crm.vn`!
+		#   * `idx 18..20` (3 placements): resigned early at 4 days (`B_B = 3`).
+		# - `idx 21..200`: 180 active unplaced cycles still in progress (`still_in_progress_cycles = 180`).
+		for idx in range(1, 201):
+			phone = f"096{2000000 + idx:07d}"
+			w_name = f"NLĐ T1C Số {idx:03d}"
+			lead_id = f"LEAD-T1C-{idx:04d}"
+			wi_id = f"WI-T1C-{idx:04d}"
+
+			is_staff_a_origin = (1 <= idx <= 9) or (15 <= idx <= 17) or (21 <= idx <= 128)
+			origin_owner = "staff.a@crm.vn" if is_staff_a_origin else "staff.b@crm.vn"
+
+			# Post-placement CareCycle ownership transfer on idx 1, 2 (A -> B) and idx 10 (B -> A)
+			if idx in (1, 2):
+				current_assigned = "staff.b@crm.vn"
+			elif idx == 10:
+				current_assigned = "staff.a@crm.vn"
+			elif 15 <= idx <= 20:
+				current_assigned = None
+			else:
+				current_assigned = origin_owner
+
+			src_grp = (
+				"facebook_ads"
+				if idx % 4 == 1
+				else (
+					"tiktok_ads" if idx % 4 == 2 else ("ctv_referral" if idx % 4 == 3 else "resigned_recare")
+				)
+			)
+
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"name": lead_id,
+					"first_name": w_name,
+					"lead_name": w_name,
+					"mobile_no": f"+84{phone[1:]}",
+					"cskh_worker_code": f"WKR-T1C-{idx:04d}",
+					"cskh_initial_source_group": src_grp,
+					"creation": "2026-11-02 09:00:00",
+				}
+			).insert()
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"name": wi_id,
+					"campaign": "CAMP-KCN-01",
+					"lead": lead_id,
+					"status": "in_progress" if (idx <= 14 or idx > 20) else "closed",
+					"assigned_to": current_assigned,
+					"owner_at_close": origin_owner if 15 <= idx <= 20 else None,
+					"assigned_at": "2026-11-02 09:05:00",
+					"cycle_number": 1,
+					"active_lead_lock": lead_id if (idx <= 14 or idx > 20) else None,
+					"cycle_source_group": src_grp,
+					"has_gt7d_milestone": 1 if idx <= 14 else 0,
+					"creation": "2026-11-02 09:05:00",
+				}
+			).insert()
+
+			if idx <= 20:
+				plc_id = f"PLC-T1C-{idx:04d}"
+				is_pass = idx <= 14
+				self.h.make_doc(
+					{
+						"doctype": "CSKH Placement",
+						"name": plc_id,
+						"work_item": wi_id,
+						"lead": lead_id,
+						"campaign": "CAMP-KCN-01",
+						"cycle_source_group": src_grp,
+						"receiving_company": "=SUM(1,2) Canon Quế Võ" if idx == 2 else "Canon Quế Võ",
+						"industrial_zone": "KCN Quế Võ",
+						"actual_start_date": "2026-11-05",
+						"owner_at_placement": origin_owner,
+						"employment_status": "working" if is_pass else "resigned",
+						"latest_confirmed_days": 8 if is_pass else 4,
+						"expected_milestone_check_date": "2026-11-13",
+						"has_effective_milestone": 1 if is_pass else 0,
+						"resigned_date": None if is_pass else "2026-11-09",
+						"closure_type": "" if is_pass else "resigned_before_milestone",
+					}
+				).insert()
+				if is_pass:
+					credited_u = current_assigned or origin_owner
+					self.h.make_doc(
+						{
+							"doctype": "CSKH Milestone Event",
+							"name": f"MS-T1C-{idx:04d}",
+							"placement": plc_id,
+							"active_placement_lock": plc_id,
+							"work_item": wi_id,
+							"lead": lead_id,
+							"status": "effective",
+							"confirmed_days_at_milestone": 8,
+							"achieved_date": "2026-11-14",
+							"confirmed_at": "2026-11-14 16:00:00",
+							"confirmed_by": credited_u,
+							"credited_owner": credited_u,
+						}
+					).insert()
+
+		# 1. Verify API payload for `get_cskh_overview` & `get_placement_cohort_report`
+		ov = self.mkt_rpc.get_cskh_overview(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-25 10:00:00",
+		)
+		coh = self.mkt_rpc.get_placement_cohort_report(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-25 10:00:00",
+		)
+
+		# Stock (`195` active: 1 mgr + 194 Nov open) vs In-period (`200` opened in Nov) are distinct
+		self.assertEqual(ov["summary_cards"]["cycles_opened_in_period"]["value"], 200)
+		self.assertEqual(ov["summary_cards"]["active_cycles_now"]["value"], 195)
+
+		# 7.0% cycle conversion (`14 / 200 = 7.0% (Tạm tính)` because `180` cycles still in progress)
+		cc = ov["cycle_conversion"]
+		self.assertEqual(cc["total_cycles_opened"], 200)
+		self.assertEqual(cc["cycles_reached_gt7d"], 14)
+		self.assertEqual(cc["still_in_progress_cycles"], 180)
+		self.assertEqual(cc["conversion_rate"]["pct"], 7.0)
+		self.assertEqual(cc["conversion_rate"]["value"], 0.07)
+		self.assertFalse(cc["conversion_rate"]["is_finalized"])
+		self.assertEqual(cc["conversion_rate"]["display_vi"], "7.0% (Tạm tính)")
+
+		# 70.0% placement cohort retention (`14 / 20 = 70.0%` finalized because `C = 0, D = 0`)
+		self.assertEqual(
+			coh["cohort_totals"],
+			{"N": 20, "A": 14, "B": 6, "C": 0, "D": 0, "concluded_count": 20, "reconciled": True},
+		)
+		self.assertEqual(coh["rates"]["pass_rate_among_concluded"]["pct"], 70.0)
+		self.assertEqual(coh["rates"]["pass_rate_among_concluded"]["display_vi"], "70.0%")
+		self.assertEqual(coh["rates"]["full_cohort_retention_rate"]["pct"], 70.0)
+		self.assertEqual(coh["rates"]["full_cohort_retention_rate"]["value"], 0.7)
+		self.assertTrue(coh["rates"]["full_cohort_retention_rate"]["is_finalized"])
+		self.assertEqual(coh["rates"]["full_cohort_retention_rate"]["display_vi"], "70.0%")
+
+		# Per-staff retention by `owner_at_placement` after transfer (`staff.a = 9/12 = 75.0%`, `staff.b = 5/8 = 62.5%`, `mgr.north = 0/0 = Chưa xác định`)
+		coh_by_owner = {r["owner_at_placement"]: r for r in coh["per_cskh_cohort_rows"]}
+		self.assertEqual((coh_by_owner["staff.a@crm.vn"]["A"], coh_by_owner["staff.a@crm.vn"]["N"]), (9, 12))
+		self.assertEqual(coh_by_owner["staff.a@crm.vn"]["full_cohort_retention_rate"]["pct"], 75.0)
+		self.assertEqual(coh_by_owner["staff.a@crm.vn"]["full_cohort_retention_rate"]["display_vi"], "75.0%")
+
+		self.assertEqual((coh_by_owner["staff.b@crm.vn"]["A"], coh_by_owner["staff.b@crm.vn"]["N"]), (5, 8))
+		self.assertEqual(coh_by_owner["staff.b@crm.vn"]["full_cohort_retention_rate"]["pct"], 62.5)
+		self.assertEqual(coh_by_owner["staff.b@crm.vn"]["full_cohort_retention_rate"]["display_vi"], "62.5%")
+
+		ov_by_staff = {r["staff_user"]: r for r in ov["per_cskh_rows"]}
+		# Confirm `milestones_confirmed_in_period` (credited_owner: 8 vs 6) differs from `cohort_a` (owner_at_placement: 9 vs 5)
+		self.assertEqual(ov_by_staff["staff.a@crm.vn"]["milestones_confirmed_in_period"], 8)
+		self.assertEqual(ov_by_staff["staff.b@crm.vn"]["milestones_confirmed_in_period"], 6)
+		self.assertEqual(ov_by_staff["staff.a@crm.vn"]["cohort_full_retention_rate"]["pct"], 75.0)
+		self.assertEqual(ov_by_staff["staff.b@crm.vn"]["cohort_full_retention_rate"]["pct"], 62.5)
+		self.assertIsNone(ov_by_staff["mgr.north@crm.vn"]["cohort_full_retention_rate"]["pct"])
+		self.assertEqual(
+			ov_by_staff["mgr.north@crm.vn"]["cohort_full_retention_rate"]["display_vi"], "Chưa xác định"
+		)
+
+		# 2. 1:1 Parity across Overview, Constituent Drilldown (`cycles_opened_in_period`, `cohort:N`, `cohort:A`), and Excel `.xlsx`
+		for m_key, staff_u, expected_total in (
+			("cycles_opened_in_period", None, 200),
+			("cycles_opened_in_period", "staff.a@crm.vn", 119),
+			("cycles_opened_in_period", "staff.b@crm.vn", 81),
+			("active_cycles_now", None, 195),
+			("cohort:N", "staff.a@crm.vn", 12),
+			("cohort:A", "staff.a@crm.vn", 9),
+			("cohort:N", "staff.b@crm.vn", 8),
+			("cohort:A", "staff.b@crm.vn", 5),
+		):
+			dd = self.mkt_rpc.get_marketing_drilldown(
+				metric_key=m_key,
+				staff_row=staff_u,
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-25 10:00:00",
+			)
+			self.assertEqual(dd["total"], expected_total, f"Drilldown mismatch for {m_key} ({staff_u})")
+			exp = self.mkt_rpc.export_marketing_excel(
+				export_target="drilldown",
+				metric_key=m_key,
+				staff_row=staff_u,
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-25 10:00:00",
+			)
+			self.assertEqual(exp["row_count"], expected_total, f"Excel mismatch for {m_key} ({staff_u})")
+			dl = self.mkt_rpc.download_marketing_export(job_id=exp["job_id"])
+			wb = openpyxl.load_workbook(io.BytesIO(dl["content"]))
+			self.assertEqual(len(list(wb.active.iter_rows(values_only=True))) - 1, expected_total)
+
+		# 3. Verify `overview_per_cskh` and `placement_cohort` Excel exports contain `75.0%`, `62.5%`, `Chưa xác định`, and formula neutralization (`NT16`, `NT17`, `NT19`)
+		exp_ov = self.mkt_rpc.export_marketing_excel(
+			export_target="overview_per_cskh",
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-25 10:00:00",
+		)
+		dl_ov = self.mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+		wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+		ov_cells = [str(c or "") for row in wb_ov["Tong_Quan_CSKH"].iter_rows(values_only=True) for c in row]
+		self.assertIn("75.0%", ov_cells)
+		self.assertIn("62.5%", ov_cells)
+		self.assertIn("Chưa xác định", ov_cells)
+
+		exp_coh = self.mkt_rpc.export_marketing_excel(
+			export_target="placement_cohort",
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-25 10:00:00",
+		)
+		dl_coh = self.mkt_rpc.download_marketing_export(job_id=exp_coh["job_id"])
+		wb_coh = openpyxl.load_workbook(io.BytesIO(dl_coh["content"]))
+		coh_cells = [
+			str(c or "") for row in wb_coh["Cohort_Giu_Chan_7Ngay"].iter_rows(values_only=True) for c in row
+		]
+		self.assertIn("75.0%", coh_cells)
+		self.assertIn("62.5%", coh_cells)
+
+		# 4. Zero-denominator period (`2026-09-01..2026-09-30`) -> all rates return `pct=None, value=None, display_vi='Chưa xác định'` (`NT16`)
+		ov_zero = self.mkt_rpc.get_cskh_overview(
+			date_from="2026-09-01",
+			date_to="2026-09-30",
+			as_of="2026-09-30 10:00:00",
+		)
+		coh_zero = self.mkt_rpc.get_placement_cohort_report(
+			date_from="2026-09-01",
+			date_to="2026-09-30",
+			as_of="2026-09-30 10:00:00",
+		)
+		self.assertIsNone(ov_zero["cycle_conversion"]["conversion_rate"]["pct"])
+		self.assertEqual(ov_zero["cycle_conversion"]["conversion_rate"]["display_vi"], "Chưa xác định")
+		self.assertIsNone(coh_zero["rates"]["full_cohort_retention_rate"]["pct"])
+		self.assertEqual(coh_zero["rates"]["full_cohort_retention_rate"]["display_vi"], "Chưa xác định")
+
+		# 5. Provisional cohort rate (`is_finalized=False` -> keeps `'Tạm tính'`) when 1 placement is still in Bucket C (`NT16`)
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Placement",
+				"name": "PLC-T1C-C1",
+				"work_item": "WI-T1C-0021",
+				"lead": "LEAD-T1C-0021",
+				"campaign": "CAMP-KCN-01",
+				"cycle_source_group": "facebook_ads",
+				"receiving_company": "Canon Quế Võ",
+				"industrial_zone": "KCN Quế Võ",
+				"actual_start_date": "2026-11-24",
+				"owner_at_placement": "staff.a@crm.vn",
+				"employment_status": "working",
+				"latest_confirmed_days": 1,
+				"expected_milestone_check_date": "2026-12-02",
+				"has_effective_milestone": 0,
+			}
+		).insert()
+		coh_prov = self.mkt_rpc.get_placement_cohort_report(
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-25 10:00:00",
+		)
+		self.assertEqual(coh_prov["cohort_totals"]["N"], 21)
+		self.assertEqual(coh_prov["cohort_totals"]["C"], 1)
+		self.assertFalse(coh_prov["rates"]["full_cohort_retention_rate"]["is_finalized"])
+		self.assertIn("Tạm tính", coh_prov["rates"]["full_cohort_retention_rate"]["display_vi"])
+
+	def test_f_mkt_07_ui_reopen_and_switch_factory_with_cycle_source(self) -> None:
+		"""F-MKT-07 (`NT07`, `NT12`): UI `lifecycle_action` for `reopen_new_cycle` and `switch_factory_new_cycle` passes `cycle_source` without AttributeError, preserves worker_code/origin/history, and resets workdays."""
+		from crm_cskh.services import worker_intake
+
+		self.h.now = datetime(2026, 11, 10, 9, 0, 0)
+		frappe.session.user = "staff.a@crm.vn"
+		w = worker_intake.add_self_sourced_worker(
+			phone="0915999000",
+			full_name="Phạm Thị Kiểm Thử F-MKT-07",
+			acquisition_channel="Facebook Ads Đợt Gốc",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		wi_1 = w["work_item"]
+		prof_1 = self.mkt_rpc.worker_profile(work_item=wi_1)
+		worker_code_1 = prof_1["worker"]["worker_code"]
+
+		# Start at Canon and confirm 4 days, then switch factory with custom `cycle_source`
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_1,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-10",
+			target_factory="Canon Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 14, 17, 0, 0)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_1,
+			action_type="confirm_workdays",
+			check_date="2026-11-14",
+			confirmed_workdays=4,
+			confirmation_source="worker",
+			evidence_note="Làm 4 ngày tại Canon",
+		)
+		self.h.now = datetime(2026, 11, 15, 9, 0, 0)
+		sw = self.mkt_rpc.lifecycle_action(
+			work_item=wi_1,
+			action_type="switch_factory_new_cycle",
+			cycle_source="TikTok Chuyển Xưởng Đợt 2",
+			target_factory="Luxshare Vân Trung",
+			target_industrial_zone="KCN Vân Trung",
+			note="Đổi đơn vị tiếp nhận trên giao diện",
+		)
+		wi_2 = sw["work_item"]
+		self.assertEqual(sw["action_type"], "switch_factory_new_cycle")
+		self.assertEqual(sw["cycle_source"], "TikTok Chuyển Xưởng Đợt 2")
+		self.assertEqual(sw["cycle_source_group"], "tiktok_ads")
+		self.assertEqual(sw["confirmed_workdays"], 0)
+
+		# Place at Luxshare, confirm 8 days, resign, then reopen Cycle #3 via `reopen_new_cycle` with `cycle_source`
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_2,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-15",
+			target_factory="Luxshare Vân Trung",
+		)
+		self.h.now = datetime(2026, 11, 23, 17, 0, 0)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_2,
+			action_type="confirm_workdays",
+			check_date="2026-11-23",
+			confirmed_workdays=8,
+			confirmation_source="attendance_sheet",
+			evidence_note="Bảng công Luxshare đủ 8 công",
+		)
+		self.h.now = datetime(2026, 11, 25, 10, 0, 0)
+		self.mkt_rpc.lifecycle_action(
+			work_item=wi_2,
+			action_type="record_resignation",
+			leave_date="2026-11-25",
+			leave_reason="Nghỉ sau khi hoàn tất hợp đồng ngắn hạn",
+		)
+		self.h.now = datetime(2026, 11, 26, 9, 0, 0)
+		reop = self.mkt_rpc.lifecycle_action(
+			work_item=wi_2,
+			action_type="reopen_new_cycle",
+			cycle_source="CTV Giới Thiệu Lại Đợt 3",
+			referrer="CTV Nam",
+			target_factory="Foxconn Quang Châu",
+			note="Mở đợt chăm sóc lại trên giao diện",
+		)
+		wi_3 = reop["work_item"]
+		self.assertEqual(reop["action_type"], "reopen_new_cycle")
+		self.assertEqual(reop["cycle_number"], 3)
+		self.assertEqual(reop["cycle_source"], "CTV Giới Thiệu Lại Đợt 3")
+		self.assertEqual(reop["cycle_source_group"], "ctv_referral")
+		self.assertEqual(reop["confirmed_workdays"], 0)
+
+		prof_3 = self.mkt_rpc.worker_profile(work_item=wi_3)
+		self.assertEqual(prof_3["worker"]["worker_code"], worker_code_1)
+		self.assertEqual(prof_3["worker"]["original_source"], "Facebook Ads Đợt Gốc")
+		self.assertEqual(prof_3["current_cycle"]["cycle_source"], "CTV Giới Thiệu Lại Đợt 3")
+		self.assertEqual(len(prof_3["cycle_history"]), 3)
+		by_wi = {c["work_item"]: c for c in prof_3["cycle_history"]}
+		self.assertEqual((by_wi[wi_1]["confirmed_workdays"], by_wi[wi_1]["over_7_days_achieved"]), (4, False))
+		self.assertEqual((by_wi[wi_2]["confirmed_workdays"], by_wi[wi_2]["over_7_days_achieved"]), (8, True))
+		self.assertEqual((by_wi[wi_3]["confirmed_workdays"], by_wi[wi_3]["over_7_days_achieved"]), (0, False))
 
 
 if __name__ == "__main__":

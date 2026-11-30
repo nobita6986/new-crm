@@ -250,6 +250,8 @@ TRANSLATIONS = {
 	"Record actual start date": "Ghi ngày bắt đầu đi làm thực tế",
 	"Confirm workdays completed": "Xác nhận số ngày đã đi làm",
 	"Record resignation / dropout": "Ghi nghỉ việc",
+	"Open re-care cycle": "Mở đợt chăm sóc lại",
+	"Switch receiving unit": "Đổi đơn vị tiếp nhận",
 	"Open re-care cycle / Switch company": "Mở đợt chăm sóc lại / Đổi đơn vị",
 	"Workday confirmation history": "Lịch sử xác nhận số ngày đi làm",
 	"Decrease adjustment reason": "Lý do điều chỉnh giảm số ngày làm",

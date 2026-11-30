@@ -991,6 +991,7 @@
 		})
 		const recareSourceInput = cskh.el('input', {
 			class: 'cskh-input',
+			id: 'wi-recare-cycle-source',
 			type: 'text',
 			value: 'Chăm sóc lại',
 			placeholder: cskh.t('Cycle source'),
@@ -1264,11 +1265,25 @@
 						cskh.el('button', {
 							type: 'button',
 							class: 'cskh-btn is-primary is-small',
-							text: cskh.t('Open re-care cycle / Switch company'),
+							text: cskh.t('Open re-care cycle'),
 							onclick: function () {
 								fireLifecycle('reopen_new_cycle', {
 									cycle_source: recareSourceInput.value.trim() || 'Chăm sóc lại',
-									note: leaveReasonInput.value.trim() || 'Mở đợt chăm sóc lại / Đổi đơn vị tiếp nhận',
+									note: leaveReasonInput.value.trim() || 'Mở đợt chăm sóc lại',
+								})
+							},
+						}),
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-small',
+							text: cskh.t('Switch receiving unit'),
+							onclick: function () {
+								fireLifecycle('switch_factory_new_cycle', {
+									cycle_source: recareSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+									note:
+										leaveReasonInput.value.trim() ||
+										'Đổi đơn vị tiếp nhận' +
+											(facInput.value.trim() ? ' sang ' + facInput.value.trim() : ''),
 								})
 							},
 						}),

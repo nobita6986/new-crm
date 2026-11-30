@@ -166,7 +166,7 @@ def _load_lead_origin_meta(lead_name: str, lead_row: dict | None = None) -> dict
 	if not _has_v6_marketing_tables() and lead_name in _IN_MEMORY_LEAD_META:
 		meta.update(_IN_MEMORY_LEAD_META[lead_name])
 	eff_lead = dict(lead_row) if isinstance(lead_row, dict) else {}
-	if not eff_lead and hasattr(frappe, "db"):
+	if hasattr(frappe, "db"):
 		try:
 			opt_cols = [
 				col
@@ -176,12 +176,14 @@ def _load_lead_origin_meta(lead_name: str, lead_row: dict | None = None) -> dict
 					"cskh_initial_source_detail",
 					"cskh_initial_referrer",
 				)
-				if frappe.db.has_column("CRM Lead", col)
+				if col not in eff_lead and frappe.db.has_column("CRM Lead", col)
 			]
 			if opt_cols:
-				eff_lead = frappe.db.get_value("CRM Lead", lead_name, opt_cols, as_dict=True) or {}
+				fetched = frappe.db.get_value("CRM Lead", lead_name, opt_cols, as_dict=True) or {}
+				if isinstance(fetched, dict):
+					eff_lead.update(fetched)
 		except Exception:
-			eff_lead = {}
+			pass
 	if eff_lead:
 		for col_key, meta_key in (
 			("cskh_initial_source_detail", "original_source"),
@@ -266,8 +268,12 @@ def _overlay_v6_canonical_records(wi_row: dict, meta: dict) -> dict:
 			merged["cycle_number"] = cint(wi_row.get("cycle_number"))
 		if wi_row.get("previous_work_item"):
 			merged["previous_cycle"] = str(wi_row.get("previous_work_item"))
-		if wi_row.get("cycle_source_group"):
+		if wi_row.get("acquisition_channel"):
+			merged["cycle_source"] = str(wi_row.get("acquisition_channel"))
+		elif wi_row.get("cycle_source_group"):
 			merged.setdefault("cycle_source", str(wi_row.get("cycle_source_group")))
+		if wi_row.get("cycle_source_group"):
+			merged["cycle_source_group"] = str(wi_row.get("cycle_source_group"))
 		if wi_row.get("referrer"):
 			merged["referrer"] = str(wi_row.get("referrer"))
 		if wi_row.get("open_callback_task") and frappe.db.table_exists("CRM Task"):
@@ -686,6 +692,7 @@ def _compute_cycle_derived_state(wi_row: dict, meta: dict, today: date | None = 
 		or wi_row.get("acquisition_channel")
 		or wi_row.get("source_type")
 		or "company_assigned",
+		"cycle_source_group": meta.get("cycle_source_group") or wi_row.get("cycle_source_group") or "",
 		"referrer": meta.get("referrer") or "",
 		"next_action_text": meta.get("next_action_text") or "",
 		"milestone_hint": milestone_hint,
@@ -865,6 +872,11 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 
 	lead_cols = ["name", "lead_name", "first_name", "mobile_no", "source", "status"]
 	for opt_l in (
+		"cskh_worker_code",
+		"cskh_raw_phone_initial",
+		"cskh_initial_source_group",
+		"cskh_initial_source_detail",
+		"cskh_initial_referrer",
 		"cskh_is_placeholder_name",
 		"cskh_do_not_contact",
 		"cskh_dnc_reason",
@@ -977,8 +989,12 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 		can_open_new = True
 		msg = f"Hồ sơ đã có trong hệ thống ({len(enriched_cycles)} đợt lịch sử, hiện đã đóng) — có thể mở đợt chăm sóc lại."
 
+	worker_code_lookup = (
+		lead_row.get("cskh_worker_code") if frappe.db.has_column("CRM Lead", "cskh_worker_code") else None
+	) or f"WKR-{lead_name}"
 	worker_info = {
 		"lead": lead_name,
+		"worker_code": worker_code_lookup,
 		"display_name": lead_row.get("lead_name") or lead_row.get("first_name") or lead_name,
 		"normalized_phone": normalized,
 		"national_phone": national,
@@ -991,6 +1007,9 @@ def lookup_worker_by_phone(phone: str | None, actor: str | None = None) -> dict:
 		"id_card_status": lead_row.get("cskh_id_card_status") or "",
 		"worker_tags": lead_row.get("cskh_worker_tags") or "",
 		"original_source": lead_origin.get("original_source") or lead_row.get("source") or "",
+		"initial_source_group": lead_row.get("cskh_initial_source_group")
+		or lead_origin.get("original_source")
+		or "",
 		"original_referrer": lead_origin.get("original_referrer") or "",
 		"do_not_contact": dnc_flag,
 		"dnc_reason": lead_row.get("cskh_dnc_reason") or "",
@@ -1070,6 +1089,11 @@ def get_worker_care_profile(
 
 	lead_cols = ["name", "lead_name", "first_name", "mobile_no", "source", "status"]
 	for opt_l in (
+		"cskh_worker_code",
+		"cskh_raw_phone_initial",
+		"cskh_initial_source_group",
+		"cskh_initial_source_detail",
+		"cskh_initial_referrer",
 		"cskh_is_placeholder_name",
 		"cskh_do_not_contact",
 		"cskh_dnc_reason",
@@ -1467,6 +1491,23 @@ def execute_lifecycle_action(
 		parse_optional_str(actual_position or target_position, "Vị trí công việc không hợp lệ.") or ""
 	)[:140]
 
+	# Preserve original worker source on Lead BEFORE mutating `meta` with new cycle parameters
+	lead_origin = _load_lead_origin_meta(wi.lead)
+	if not lead_origin.get("original_source"):
+		orig_src = (
+			frappe.db.get_value("CRM Lead", wi.lead, "source")
+			or wi.get("acquisition_channel")
+			or wi.get("source_type")
+			or "company_assigned"
+		)
+		_save_lead_origin_meta(
+			wi.lead,
+			{
+				"original_source": orig_src,
+				"original_referrer": meta.get("referrer") or wi.get("referrer") or "",
+			},
+		)
+
 	wi_updates: dict = {}
 	if fac_val:
 		wi_updates["target_factory"] = fac_val
@@ -1481,14 +1522,16 @@ def execute_lifecycle_action(
 		clean_ref_val = sanitize_cell(parse_optional_str(referrer, "CTV không hợp lệ.") or "")[:100]
 		meta["referrer"] = clean_ref_val
 		wi_updates["referrer"] = clean_ref_val
+	clean_cycle_src_param = ""
 	if cycle_source is not None and str(cycle_source).strip():
 		clean_src = sanitize_cell(parse_optional_str(cycle_source, "Nguồn đợt không hợp lệ.") or "")[:100]
+		clean_cycle_src_param = clean_src
 		meta["cycle_source"] = clean_src
 		wi_updates["acquisition_channel"] = clean_src
 		if _has_v6_marketing_tables():
 			from crm_cskh.services import marketing_import
 
-			wi_updates["cycle_source_group"] = marketing_import._normalize_source_group(clean_src)
+			wi_updates["cycle_source_group"] = marketing_import.normalize_source_group(clean_src, clean_src)
 	if next_action_text is not None:
 		meta["next_action_text"] = sanitize_note_text(
 			parse_optional_str(next_action_text, "Việc tiếp theo không hợp lệ."),
@@ -1496,23 +1539,6 @@ def execute_lifecycle_action(
 		)
 	if next_action_due is not None and str(next_action_due).strip():
 		wi_updates["next_action_due"] = str(next_action_due).strip()
-
-	# Preserve original worker source on Lead before any cycle updates
-	lead_origin = _load_lead_origin_meta(wi.lead)
-	if not lead_origin.get("original_source"):
-		orig_src = (
-			frappe.db.get_value("CRM Lead", wi.lead, "source")
-			or wi.get("acquisition_channel")
-			or wi.get("source_type")
-			or "company_assigned"
-		)
-		_save_lead_origin_meta(
-			wi.lead,
-			{
-				"original_source": orig_src,
-				"original_referrer": meta.get("referrer") or "",
-			},
-		)
 
 	if act_key == "update_cycle_info":
 		pass
@@ -1869,6 +1895,8 @@ def execute_lifecycle_action(
 			wi_updates["closed_at"] = now_dt
 			wi_updates["completion_reason"] = f"Nghỉ việc ngày {lv_d.isoformat()}: {lv_reason}"
 			wi_updates["assigned_to"] = None
+			if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+				wi_updates["active_lead_lock"] = None
 			frappe.db.delete("CSKH Active Claim", {"work_item": wi.name})
 			ownership._close_open_interval(wi.name, now_dt)
 
@@ -1933,10 +1961,14 @@ def execute_lifecycle_action(
 			meta["milestone_adjust_reason"] = adj_reason
 
 	elif act_key in ("reopen_new_cycle", "switch_factory_new_cycle"):
+		default_reason = (
+			"Đổi đơn vị tiếp nhận" if act_key == "switch_factory_new_cycle" else "Mở đợt chăm sóc lại"
+		)
+		reason_txt = clean_note or leave_reason or default_reason
+		eff_cycle_src = clean_cycle_src_param or default_reason
 		if _has_v6_marketing_tables():
-			from crm_cskh.services import marketing_placement
+			from crm_cskh.services import contact_attempt, marketing_placement
 
-			reason_txt = clean_note or leave_reason or "Mở đợt chăm sóc lại / Đổi đơn vị tiếp nhận"
 			dnc_flag = bool(
 				frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
 				and cint(frappe.db.get_value("CRM Lead", wi.lead, "cskh_do_not_contact") or 0)
@@ -1955,17 +1987,76 @@ def execute_lifecycle_action(
 					open_new_cycle=False,
 					actor=actor,
 				)
-			rtype = (
-				"factory_transfer"
-				if (act_key == "switch_factory_new_cycle" or wi.get("status") in ACTIVE_WORK_ITEM_STATES)
-				else "resigned_recare"
-			)
+
+			if act_key == "switch_factory_new_cycle":
+				rtype = "factory_transfer"
+			else:
+				open_wi = frappe.db.get_value(
+					"CSKH Work Item",
+					{"lead": wi.lead, "status": ["in", list(ACTIVE_WORK_ITEM_STATES)]},
+					["name", "assigned_to", "status", "worker_stage"],
+					as_dict=True,
+				)
+				if open_wi:
+					open_plc_status = frappe.db.get_value(
+						"CSKH Placement", {"work_item": open_wi["name"]}, "employment_status"
+					)
+					if open_plc_status == "working":
+						rtype = "factory_transfer"
+					else:
+						prev_wi_id = str(open_wi["name"])
+						prev_stage = str(open_wi.get("worker_stage") or "")
+						marketing_placement._cancel_all_open_cycle_tasks_in_tx(
+							prev_wi_id,
+							actor=actor,
+							reason=f"Đóng đợt cũ để mở đợt chăm sóc lại: {reason_txt}",
+						)
+						if open_wi.get("status") == "queued" or not open_wi.get("assigned_to"):
+							close_vals: dict[str, object] = {
+								"status": "closed",
+								"closed_by": actor,
+								"closed_at": now_dt,
+								"completion_reason": f"Đóng đợt cũ để mở đợt chăm sóc lại: {reason_txt}",
+								"assigned_to": None,
+							}
+							if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+								close_vals["active_lead_lock"] = None
+							frappe.db.set_value(
+								"CSKH Work Item", prev_wi_id, close_vals, update_modified=True
+							)
+							frappe.db.delete("CSKH Active Claim", {"work_item": prev_wi_id})
+						else:
+							prev_lc = getattr(frappe.flags, "cskh_allow_lifecycle_close", False)
+							frappe.flags.cskh_allow_lifecycle_close = True
+							try:
+								contact_attempt.close_work_item(
+									work_item=prev_wi_id,
+									completion_reason=f"Đóng đợt cũ để mở đợt chăm sóc lại: {reason_txt}",
+									close_category="normal",
+									idempotency_key=f"recare-close:{prev_wi_id}",
+									actor=actor,
+								)
+							finally:
+								frappe.flags.cskh_allow_lifecycle_close = prev_lc
+						if prev_stage not in ("completed_7_days", "dropped_early"):
+							frappe.db.set_value(
+								"CSKH Work Item",
+								prev_wi_id,
+								"worker_stage",
+								"cycle_closed",
+								update_modified=False,
+							)
+						rtype = "resigned_recare"
+				else:
+					rtype = "resigned_recare"
+
 			v6_reopen = marketing_placement.open_new_care_cycle(
 				lead=wi.lead,
 				reason_type=rtype,
 				reason=reason_txt,
 				campaign=campaign,
-				source_group=cycle_source,
+				source_group=eff_cycle_src,
+				source_detail=eff_cycle_src,
 				referrer=referrer,
 				assigned_to=target_assignee or wi.get("assigned_to") or actor,
 				target_factory=fac_val,
@@ -1981,21 +2072,26 @@ def execute_lifecycle_action(
 			new_wi_row["work_item"] = new_wi_name
 			return {
 				"status": "reopened_new_cycle",
-				"action_type": "reopen_new_cycle",
-				"previous_work_item": wi.name,
+				"action_type": act_key,
+				"reason_type": rtype,
+				"worker_code": v6_reopen.get("worker_code"),
+				"previous_work_item": v6_reopen.get("previous_work_item") or wi.name,
 				"work_item": new_wi_name,
 				"lead": wi.lead,
 				"cycle_number": cint(v6_reopen.get("cycle_number") or 2),
+				"cycle_source": v6_reopen.get("cycle_source") or eff_cycle_src,
+				"cycle_source_group": v6_reopen.get("cycle_source_group") or "",
 				"confirmed_workdays": 0,
 				"over_7_days_achieved": False,
 				"cycle": enrich_work_item_dict(new_wi_row, today=today),
 			}
 		return _open_new_care_cycle_from_existing(
 			source_wi=wi,
+			act_key=act_key,
 			actor=actor,
 			is_admin=is_admin,
 			is_leader_in_scope=is_leader_in_scope,
-			cycle_source=cycle_source,
+			cycle_source=eff_cycle_src,
 			campaign=campaign,
 			referrer=referrer,
 			target_factory=fac_val,
@@ -2003,7 +2099,7 @@ def execute_lifecycle_action(
 			target_position=pos_val,
 			target_assignee=target_assignee,
 			override_dnc=parse_bool(override_dnc, default=False, field="override_dnc"),
-			reason=clean_note or leave_reason or "Mở đợt chăm sóc lại / Đổi đơn vị tiếp nhận",
+			reason=reason_txt,
 			now_dt=now_dt,
 		)
 
@@ -2355,6 +2451,7 @@ def _sync_v6_canonical_lifecycle(
 def _open_new_care_cycle_from_existing(
 	*,
 	source_wi: dict,
+	act_key: str = "reopen_new_cycle",
 	actor: str,
 	is_admin: bool,
 	is_leader_in_scope: bool,
@@ -2400,17 +2497,20 @@ def _open_new_care_cycle_from_existing(
 	# Close any currently active cycle on this lead first
 	for active_c in [w for w in all_cycles if w.get("status") in ACTIVE_WORK_ITEM_STATES]:
 		old_owner = active_c.get("assigned_to") or actor
+		close_updates: dict[str, object] = {
+			"status": "closed",
+			"owner_at_close": old_owner,
+			"closed_by": actor,
+			"closed_at": now_dt,
+			"completion_reason": f"Kết thúc để mở đợt chăm sóc mới #{prev_count + 1}: {reason}",
+			"assigned_to": None,
+		}
+		if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+			close_updates["active_lead_lock"] = None
 		frappe.db.set_value(
 			"CSKH Work Item",
 			active_c["name"],
-			{
-				"status": "closed",
-				"owner_at_close": old_owner,
-				"closed_by": actor,
-				"closed_at": now_dt,
-				"completion_reason": f"Kết thúc để mở đợt chăm sóc mới #{prev_count + 1}: {reason}",
-				"assigned_to": None,
-			},
+			close_updates,
 			update_modified=True,
 		)
 		old_meta = _load_raw_meta(active_c["name"])
@@ -2542,11 +2642,13 @@ def _open_new_care_cycle_from_existing(
 	)
 	return {
 		"status": "reopened_new_cycle",
-		"action_type": "reopen_new_cycle",
+		"action_type": act_key,
+		"reason_type": "factory_transfer" if act_key == "switch_factory_new_cycle" else "resigned_recare",
 		"previous_work_item": source_wi["name"],
 		"work_item": new_wi_name,
 		"lead": lead_id,
 		"cycle_number": prev_count + 1,
+		"cycle_source": clean_src,
 		"confirmed_workdays": 0,
 		"over_7_days_achieved": False,
 		"cycle": enriched_new,

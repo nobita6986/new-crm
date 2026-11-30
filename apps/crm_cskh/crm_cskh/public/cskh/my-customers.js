@@ -468,6 +468,12 @@
 			value: wi.evidence_note || '',
 			placeholder: cskh.t('Confirmation evidence / Note') + ' / ' + cskh.t('Leave / resignation reason'),
 		})
+		const cycleSourceInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			value: 'Chăm sóc lại',
+			placeholder: cskh.t('Cycle source'),
+		})
 
 		async function fireLifecycle(actionType, extra) {
 			cskh.clear(msgBox)
@@ -500,6 +506,16 @@
 						'info',
 						cskh.t("7 days confirmed — NOT achieved '> 7 days' yet (requires >= 8 days)")
 					)
+				} else if (res && res.status === 'reopened_new_cycle') {
+					cskh.toast(
+						'success',
+						'Đã mở đợt chăm sóc mới #' + (res.cycle_number || 2) + ' (0 ngày công cộng dồn).'
+					)
+					if (typeof onDone === 'function') await onDone()
+					if (res.work_item && res.work_item !== (wi.work_item_id || wi.work_item)) {
+						await openQuickRecord({ work_item: res.work_item, display_name: wi.display_name || wi.lead })
+					}
+					return
 				} else {
 					cskh.toast('success', cskh.t('Worker KCN milestone updated.'))
 				}
@@ -650,6 +666,10 @@
 					cskh.el('span', { text: cskh.t('Confirmation evidence / Note') }),
 					noteInput,
 				]),
+				cskh.el('label', { class: 'cskh-field' }, [
+					cskh.el('span', { text: cskh.t('Cycle source') + ' (đợt mới)' }),
+					cycleSourceInput,
+				]),
 			]),
 			cskh.el('div', { class: 'cskh-kcn-quick-bar', style: 'margin-top: 10px;' }, [
 				cskh.el('button', {
@@ -723,12 +743,26 @@
 				}),
 				cskh.el('button', {
 					type: 'button',
-					class: 'cskh-btn is-small',
-					text: cskh.t('Open re-care cycle / Switch company'),
+					class: 'cskh-btn is-primary is-small',
+					text: cskh.t('Open re-care cycle'),
 					onclick: function () {
 						fireLifecycle('reopen_new_cycle', {
-							cycle_source: 'Chăm sóc lại',
-							note: noteInput.value.trim() || 'Mở đợt chăm sóc lại / Đổi đơn vị tiếp nhận',
+							cycle_source: cycleSourceInput.value.trim() || 'Chăm sóc lại',
+							note: noteInput.value.trim() || 'Mở đợt chăm sóc lại',
+						})
+					},
+				}),
+				cskh.el('button', {
+					type: 'button',
+					class: 'cskh-btn is-small',
+					text: cskh.t('Switch receiving unit'),
+					onclick: function () {
+						fireLifecycle('switch_factory_new_cycle', {
+							cycle_source: cycleSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+							note:
+								noteInput.value.trim() ||
+								'Đổi đơn vị tiếp nhận' +
+									(facInput.value.trim() ? ' sang ' + facInput.value.trim() : ''),
 						})
 					},
 				}),
@@ -1740,26 +1774,81 @@
 					})
 				)
 			}
-			if (lookupRes.can_open_new_cycle && cur && cur.work_item) {
+			const previewSourceInput = cskh.el('input', {
+				class: 'cskh-input',
+				type: 'text',
+				value:
+					(document.getElementById('intake-source') &&
+						document.getElementById('intake-source').value) ||
+					'Chăm sóc lại',
+				placeholder: cskh.t('Cycle source'),
+			})
+			const previewFactoryInput = cskh.el('input', {
+				class: 'cskh-input',
+				type: 'text',
+				value: '',
+				placeholder: cskh.t('Receiving company / Factory'),
+			})
+			const canSwitchActiveCycle = !!(
+				cur &&
+				cur.work_item &&
+				!w.do_not_contact &&
+				(lookupRes.status === 'owned_by_me' || lookupRes.status === 'active_in_scope')
+			)
+			const canOpenReCareCycle = !!(lookupRes.can_open_new_cycle && cur && cur.work_item)
+			if (canOpenReCareCycle) {
 				actionBtns.push(
 					cskh.el('button', {
 						type: 'button',
 						class: 'cskh-btn is-success is-small',
-						text: cskh.t('Open re-care cycle / Switch company'),
+						text: cskh.t('Open re-care cycle'),
 						onclick: async function () {
 							try {
 								const res = await cskhP2Api.executeLifecycleAction({
 									work_item: cur.work_item,
 									action_type: 'reopen_new_cycle',
-									cycle_source:
-										(document.getElementById('intake-source') &&
-											document.getElementById('intake-source').value) ||
-										'Chăm sóc lại',
+									cycle_source: previewSourceInput.value.trim() || 'Chăm sóc lại',
+									target_factory: previewFactoryInput.value.trim() || null,
 									campaign:
 										(document.getElementById('intake-campaign') &&
 											document.getElementById('intake-campaign').value) ||
 										null,
 									note: 'Mở đợt chăm sóc lại từ tra cứu SĐT',
+								})
+								cskh.toast('success', 'Đã mở đợt chăm sóc mới #' + (res.cycle_number || 2))
+								await load()
+								await loadScope()
+								if (res && res.work_item) {
+									openQuickRecord({ work_item: res.work_item, display_name: w.display_name })
+								}
+							} catch (err) {
+								cskh.renderError(intakeAlert, err)
+							}
+						},
+					})
+				)
+			}
+			if (canSwitchActiveCycle || canOpenReCareCycle) {
+				actionBtns.push(
+					cskh.el('button', {
+						type: 'button',
+						class: 'cskh-btn is-small',
+						text: cskh.t('Switch receiving unit'),
+						onclick: async function () {
+							try {
+								const nextFac = previewFactoryInput.value.trim()
+								const res = await cskhP2Api.executeLifecycleAction({
+									work_item: cur.work_item,
+									action_type: 'switch_factory_new_cycle',
+									cycle_source: previewSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+									target_factory: nextFac || null,
+									campaign:
+										(document.getElementById('intake-campaign') &&
+											document.getElementById('intake-campaign').value) ||
+										null,
+									note:
+										'Đổi đơn vị tiếp nhận từ tra cứu SĐT' +
+										(nextFac ? ' sang ' + nextFac : ''),
 								})
 								cskh.toast('success', 'Đã mở đợt chăm sóc mới #' + (res.cycle_number || 2))
 								await load()
@@ -1813,6 +1902,18 @@
 							(w.original_source || '—'),
 					}),
 					cskh.el('div', { style: 'margin-top: 4px;' }, histNodes),
+					canSwitchActiveCycle || canOpenReCareCycle
+						? cskh.el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+								cskh.el('label', { class: 'cskh-field' }, [
+									cskh.el('span', { text: cskh.t('Cycle source') + ' (đợt mới)' }),
+									previewSourceInput,
+								]),
+								cskh.el('label', { class: 'cskh-field' }, [
+									cskh.el('span', { text: cskh.t('Receiving company / Factory') }),
+									previewFactoryInput,
+								]),
+							])
+						: null,
 					actionBtns.length
 						? cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, actionBtns)
 						: null,

@@ -41,6 +41,7 @@ from crm_cskh.services.errors import (
 	OutcomeNotCompatible,
 	OwnershipChanged,
 )
+from crm_cskh.services.import_service import sanitize_cell
 from crm_cskh.services.marketing_import import (
 	_get_authorized_team_users,
 	_open_care_cycle_in_tx,
@@ -2315,6 +2316,7 @@ def open_new_care_cycle(
 	reason: str,
 	campaign: str | None = None,
 	source_group: str | None = None,
+	source_detail: str | None = None,
 	referrer: str | None = None,
 	assigned_to: str | None = None,
 	transfer_date: str | None = None,
@@ -2344,22 +2346,30 @@ def open_new_care_cycle(
 		active_wi = frappe.db.get_value(
 			"CSKH Work Item",
 			{"lead": lead, "status": ["in", list(ACTIVE_WORK_ITEM_STATES)]},
-			["name", "assigned_to"],
+			["name", "assigned_to", "status", "worker_stage"],
 			as_dict=True,
 		)
 		if active_wi:
 			_assert_work_item_write_access(active_wi["name"], user, role_profile, lock=True)
 			prev_wi_id = str(active_wi["name"])
-			active_plc = frappe.db.get_value("CSKH Placement", {"work_item": prev_wi_id}, "name")
+			prev_stage = str(active_wi.get("worker_stage") or "")
+			active_plc = frappe.db.get_value(
+				"CSKH Placement",
+				{"work_item": prev_wi_id},
+				["name", "employment_status"],
+				as_dict=True,
+			)
 			t_date = str(getdate(transfer_date) if transfer_date else getdate(now_datetime()))
-			if active_plc:
+			if active_plc and str(active_plc.get("employment_status") or "working") == "working":
 				has_ms = bool(
-					frappe.db.exists("CSKH Milestone Event", {"placement": active_plc, "status": "effective"})
+					frappe.db.exists(
+						"CSKH Milestone Event", {"placement": active_plc["name"], "status": "effective"}
+					)
 				)
 				with authorized_v6_write():
 					frappe.db.set_value(
 						"CSKH Placement",
-						active_plc,
+						active_plc["name"],
 						{
 							"employment_status": "resigned",
 							"resigned_date": t_date,
@@ -2372,21 +2382,35 @@ def open_new_care_cycle(
 			_cancel_all_open_cycle_tasks_in_tx(
 				prev_wi_id, actor=user, reason=f"Đóng đợt cũ do chuyển nhà máy: {clean_reason}"
 			)
-			prev_lc = getattr(frappe.flags, "cskh_allow_lifecycle_close", False)
-			frappe.flags.cskh_allow_lifecycle_close = True
-			try:
-				contact_attempt.close_work_item(
-					work_item=prev_wi_id,
-					completion_reason=f"Đóng đợt cũ do chuyển đơn vị tiếp nhận: {clean_reason}",
-					close_category="normal",
-					idempotency_key=f"xfer-close:{prev_wi_id}",
-					actor=user,
+			if active_wi.get("status") == "queued" or not active_wi.get("assigned_to"):
+				close_vals: dict[str, object] = {
+					"status": "closed",
+					"closed_by": user,
+					"closed_at": now_datetime(),
+					"completion_reason": f"Đóng đợt cũ do chuyển đơn vị tiếp nhận: {clean_reason}",
+					"assigned_to": None,
+				}
+				if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+					close_vals["active_lead_lock"] = None
+				frappe.db.set_value("CSKH Work Item", prev_wi_id, close_vals, update_modified=True)
+				frappe.db.delete("CSKH Active Claim", {"work_item": prev_wi_id})
+			else:
+				prev_lc = getattr(frappe.flags, "cskh_allow_lifecycle_close", False)
+				frappe.flags.cskh_allow_lifecycle_close = True
+				try:
+					contact_attempt.close_work_item(
+						work_item=prev_wi_id,
+						completion_reason=f"Đóng đợt cũ do chuyển đơn vị tiếp nhận: {clean_reason}",
+						close_category="normal",
+						idempotency_key=f"xfer-close:{prev_wi_id}",
+						actor=user,
+					)
+				finally:
+					frappe.flags.cskh_allow_lifecycle_close = prev_lc
+			if prev_stage not in ("completed_7_days", "dropped_early"):
+				frappe.db.set_value(
+					"CSKH Work Item", prev_wi_id, "worker_stage", "cycle_closed", update_modified=False
 				)
-			finally:
-				frappe.flags.cskh_allow_lifecycle_close = prev_lc
-			frappe.db.set_value(
-				"CSKH Work Item", prev_wi_id, "worker_stage", "cycle_closed", update_modified=False
-			)
 
 	eff_assignee = assigned_to
 	if role_profile == "self":
@@ -2398,16 +2422,20 @@ def open_new_care_cycle(
 		if eff_assignee not in allowed_u:
 			raise Forbidden("Người nhận phụ trách nằm ngoài phạm vi nhóm quản lý.")
 
-	eff_src_grp = normalize_source_group(
-		source_group or ("resigned_recare" if rtype == "resigned_recare" else "other")
-	)
+	raw_src_grp = str(source_group or "").strip()
+	raw_src_det = str(source_detail or "").strip()
+	if raw_src_grp or raw_src_det:
+		eff_src_grp = normalize_source_group(raw_src_grp or None, raw_src_det or raw_src_grp or None)
+	else:
+		eff_src_grp = "resigned_recare" if rtype == "resigned_recare" else "other"
+	eff_acq_channel = sanitize_cell(raw_src_det or raw_src_grp or eff_src_grp)[:140] or eff_src_grp
 	camp_id = _resolve_or_default_campaign(campaign, "explicit_user" if eff_assignee else "unassigned_pool")
 	new_wi_id = _open_care_cycle_in_tx(
 		lead_id=lead,
 		campaign_id=camp_id,
 		source_group=eff_src_grp,
 		source_type="self_sourced" if role_profile == "self" else "company_assigned",
-		acquisition_channel=eff_src_grp,
+		acquisition_channel=eff_acq_channel,
 		referrer=referrer,
 		import_batch=None,
 		assignee=eff_assignee,
@@ -2427,14 +2455,47 @@ def open_new_care_cycle(
 		)
 		or {}
 	)
+	if frappe.db.table_exists("CSKH Audit Event"):
+		_log_audit_event(
+			entity_type="CSKH Work Item",
+			entity_name=new_wi_id,
+			event_type="factory_transfer_cycle_opened" if rtype == "factory_transfer" else "cycle_reopened",
+			actor=user,
+			reason=clean_reason,
+			before_obj={"previous_work_item": wi_row.get("previous_work_item")},
+			after_obj={
+				"work_item": new_wi_id,
+				"cycle_number": cint(wi_row.get("cycle_number") or 1),
+				"reason_type": rtype,
+				"cycle_source": eff_acq_channel,
+				"cycle_source_group": eff_src_grp,
+				"target_factory": str(target_factory or ""),
+				"workdays_completed": 0,
+			},
+			lead=lead,
+			work_item=new_wi_id,
+		)
+	worker_code_preserved = (
+		frappe.db.get_value("CRM Lead", lead, "cskh_worker_code")
+		if frappe.db.has_column("CRM Lead", "cskh_worker_code")
+		else None
+	) or f"WKR-{lead}"
+	init_detail_preserved = (
+		frappe.db.get_value("CRM Lead", lead, "cskh_initial_source_detail")
+		if frappe.db.has_column("CRM Lead", "cskh_initial_source_detail")
+		else None
+	) or frappe.db.get_value("CRM Lead", lead, "source")
 	return {
 		"work_item": new_wi_id,
 		"lead": lead,
+		"worker_code": worker_code_preserved,
 		"cycle_number": cint(wi_row.get("cycle_number") or 1),
 		"previous_work_item": wi_row.get("previous_work_item"),
 		"reason_type": rtype,
+		"cycle_source": eff_acq_channel,
 		"cycle_source_group": eff_src_grp,
 		"initial_source_group_preserved": frappe.db.get_value("CRM Lead", lead, "cskh_initial_source_group"),
+		"initial_source_detail_preserved": init_detail_preserved,
 		"workdays_completed": 0,
 		"has_gt7d_milestone": False,
 	}
@@ -2549,8 +2610,11 @@ def get_worker_dossier(
 			"previous_work_item",
 			"reopen_reason_type",
 			"campaign",
+			"acquisition_channel",
 			"cycle_source_group",
 			"referrer",
+			"target_factory",
+			"target_industrial_zone",
 			"status",
 			"worker_stage",
 			"assigned_to",
@@ -2559,12 +2623,15 @@ def get_worker_dossier(
 			"owner_at_close",
 			"attempt_count",
 			"connected_attempt_count",
+			"workdays_completed",
 			"has_gt7d_milestone",
 			"legacy_7d_rule",
 			"creation",
 		],
 		order_by="cycle_number desc, creation desc",
 	)
+	for cyc in cycles:
+		cyc["cycle_source"] = cyc.get("acquisition_channel") or cyc.get("cycle_source_group") or ""
 	interviews = (
 		frappe.db.get_all(
 			"CSKH Interview Appointment",

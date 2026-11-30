@@ -1,7 +1,7 @@
 # Hợp đồng API & Danh mục Trạng thái Chuẩn — Web CRM Marketing & Chăm sóc Người lao động
 
-- **Phiên bản:** `1.1.0` (`2026-11-30` — Hợp nhất nguồn dữ liệu `v6` & đóng `F-MKT-01`..`F-MKT-06`)
-- **Đối tượng áp dụng:** `T1A` (Giao diện Web/UI `/cskh/*`), `T1B` (Nghiệp vụ, API & Migration `crm_cskh`), `T1C` (Kiểm định độc lập `NT01–NT22` & `F-MKT-01..06`)
+- **Phiên bản:** `1.1.1` (`2026-11-30` — Đóng `F-MKT-01`..`F-MKT-08`: nguồn `v6` dùng chung, RBAC, CSV không tiêu đề, SQL pushdown, truyền `cycle_source` khi mở đợt lại/đổi đơn vị & hiển thị đúng tỷ lệ Cohort/Overview)
+- **Đối tượng áp dụng:** `T1A` (Giao diện Web/UI `/cskh/*`), `T1B` (Nghiệp vụ, API & Migration `crm_cskh`), `T1C` (Kiểm định độc lập `NT01–NT22` & `F-MKT-01..08`)
 - **Tài liệu gốc:** [`source-plan-20261128.txt`](source-plan-20261128.txt) & [`implementation-plan.md`](implementation-plan.md)
 - **Nền tảng kỹ thuật:** Frappe Framework + Frappe CRM + `crm_cskh` trên MariaDB (múi giờ lưu trữ sự kiện chuẩn UTC / hệ thống hiển thị & ngày nghiệp vụ theo `Asia/Ho_Chi_Minh` `UTC+7`).
 - **Nguồn dữ liệu dùng chung duy nhất (`F-MKT-01`):** Toàn bộ UI `/cskh/*` và API `crm_cskh.api.marketing_crm.*` đọc/ghi trực tiếp trên các DocType quan hệ `v6` (`CSKH Worker Phone`, `CSKH Referrer`, `CSKH Receiving Unit`, `CSKH Work Item`, `CSKH Interview Appointment`, `CSKH Joining Appointment`, `CSKH Placement`, `CSKH Workday Confirmation`, `CSKH Milestone Event`, `CSKH Phone Conflict`, `CSKH Audit Event`, `CSKH Export Job`). Bảng phụ `tabCSKH Marketing Cycle Meta` đã **dừng hoàn toàn mọi lệnh tạo bảng/ghi mới**; dữ liệu đã có (nếu tồn tại) được đối soát & chuyển đổi an toàn, có thể chạy lại nhiều lần qua `crm_cskh.patches.v6_0.marketing_crm_lifecycle.reconcile_and_migrate_legacy_cycle_meta`.
@@ -227,7 +227,9 @@
 5. **Nghỉ việc, Đính chính Mốc & Tuyển lại / Chuyển nhà máy**:
    - `POST crm_cskh.api.marketing_crm.record_resignation`: ghi ngày nghỉ (`actual_start_date <= resigned_date <= hôm nay`), lý do, `conclusive_early_resignation` (`bool`), dừng các nhắc việc sau nhận việc chưa hoàn thành, đóng đợt chăm sóc, đặt `recare_eligible_from`. **Nếu đã đạt mốc `>= 8` ngày trước đó thì giữ nguyên mốc hiệu lực (`resigned_after_milestone`, thuộc nhóm `A`)**.
    - `POST crm_cskh.api.marketing_crm.adjust_milestone`: chỉ Quản lý / Admin, bắt buộc `reason` (`action`: `void | reinstate | update_achieved_date`), lưu giá trị trước/sau vào `CSKH Audit Event` và tính lại báo cáo.
-   - `POST crm_cskh.api.marketing_crm.open_new_care_cycle`: chủ động mở đợt chăm sóc lại (`reason_type = "resigned_recare"`) hoặc chuyển nhà máy (`reason_type = "factory_transfer"` — tự đóng lần nhận việc & đợt cũ với `closure_type = "transferred_factory"` rồi mở đợt mới liên kết `previous_work_item`; **số ngày đi làm tại đơn vị cũ không cộng sang lần nhận việc mới**).
+   - `POST crm_cskh.api.marketing_crm.open_new_care_cycle` & `POST crm_cskh.api.marketing_crm.lifecycle_action` (`action_type = "reopen_new_cycle" | "switch_factory_new_cycle"`, `F-MKT-07`):
+     - Chủ động mở đợt chăm sóc lại (`reason_type = "resigned_recare"`) hoặc đổi đơn vị tiếp nhận (`reason_type = "factory_transfer"` — tự đóng lần nhận việc đang làm với `closure_type = "transferred_factory"`, giữ nguyên `closure_type` lịch sử nếu đã ghi nghỉ việc trước đó, đóng đợt cũ và mở đợt mới liên kết `previous_work_item`).
+     - Nhận `cycle_source` / `source_detail` + `source_group` trên cả `/cskh/work-item` và `/cskh/my-customers`: lưu nguyên văn nhãn nguồn đợt mới vào `acquisition_channel` (`cycle_source`) và chuẩn hóa nhóm nguồn đợt mới qua `marketing_import.normalize_source_group` vào `cycle_source_group`; giữ bất biến `cskh_worker_code`, `cskh_initial_source_group` và `cskh_initial_source_detail` (`original_source`) trên `CRM Lead`; bảo toàn toàn bộ lịch sử đợt/nhận việc/mốc cũ và khởi tạo `confirmed_workdays = 0` (không cộng dồn ngày công giữa các lần nhận việc — `NT07`, `NT12`).
 
 ### 3.5. Nhóm Báo cáo Tổng quan Từng CSKH, Cohort A/B/C/D, Danh sách Chi tiết & Xuất Excel (Pillar 4 — `NT16–NT19`, `F-MKT-05`, `F-MKT-06`)
 

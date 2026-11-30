@@ -2759,6 +2759,236 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			)
 			self.assertEqual(dd_m["total"], expected_val, f"1:1 parity mismatch on {check_metric}")
 
+	def test_f_mkt_07_nt07_nt12_reopen_and_switch_factory_preserve_worker_code_origin_history_and_independent_workdays(
+		self,
+	) -> None:
+		"""F-MKT-07 (`NT07`, `NT12`): Verify `reopen_new_cycle` and `switch_factory_new_cycle` with `cycle_source` on v6 tables preserve fixed worker_code, initial source, historical cycle/placement records, and count workdays strictly per new placement."""
+		import base64
+
+		from crm_cskh.api import marketing_crm as mkt_rpc
+
+		# --- Part A (`NT07`): Re-care cycle (`reopen_new_cycle`) with `cycle_source` after >=8d & resignation ---
+		self.h.now = datetime(2026, 11, 10, 8, 30, 0)
+		frappe.session.user = "staff.a@crm.vn"
+		csv_nt07 = "SĐT,Họ tên,Nguồn chi tiết,Nhà máy\n0916888999,Trần Văn Hồi Quy NT07,Facebook Ads Chiến Dịch 1,Canon Quế Võ\n"
+		up_a = mkt_rpc.upload_marketing_import_file(
+			file_name="nt07.csv",
+			content_base64=base64.b64encode(csv_nt07.encode("utf-8")).decode("ascii"),
+		)
+		prev_a = mkt_rpc.preview_marketing_import(
+			file_name=up_a["file_id"],
+			header_row=1,
+			mapping={
+				"phone": "SĐT",
+				"full_name": "Họ tên",
+				"source": "Nguồn chi tiết",
+				"target_factory": "Nhà máy",
+			},
+			source_group="facebook_ads",
+			assignment_mode="self_sourced",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_a["batch_id"])
+
+		lk_a1 = mkt_rpc.lookup_phone(phone="0916 888 999")
+		wi_a1 = lk_a1["work_item"]
+		lead_a = lk_a1["worker"]["lead"]
+		fixed_worker_code_a = lk_a1["worker"]["worker_code"]
+		self.assertTrue(fixed_worker_code_a.startswith("WKR-"))
+		self.assertEqual(lk_a1["worker"]["initial_source_group"], "facebook_ads")
+		self.assertEqual(lk_a1["worker"]["original_source"], "Facebook Ads Chiến Dịch 1")
+
+		# Log 1 contact attempt, place at Canon Quế Võ, confirm 8 workdays (achieves >= 8d milestone), then resign (without close_cycle=True, matching UI button)
+		mkt_rpc.record_contact_log(
+			work_item=wi_a1,
+			channel="phone_call",
+			outcome_code="interested_callback",
+			note="Đã tư vấn đơn Canon Quế Võ",
+			next_followup_at="2026-11-10 14:00:00",
+		)
+		mkt_rpc.lifecycle_action(
+			work_item=wi_a1,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-10",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 18, 17, 0, 0)
+		res_a8 = mkt_rpc.lifecycle_action(
+			work_item=wi_a1,
+			action_type="confirm_workdays",
+			check_date="2026-11-18",
+			confirmed_workdays=8,
+			confirmation_source="attendance_sheet",
+			evidence_note="Bảng công Canon xác nhận đủ 8 công",
+		)
+		self.assertTrue(res_a8["over_7_days_achieved"])
+
+		self.h.now = datetime(2026, 11, 20, 10, 0, 0)
+		mkt_rpc.lifecycle_action(
+			work_item=wi_a1,
+			action_type="record_resignation",
+			leave_date="2026-11-20",
+			leave_reason="Nghỉ việc về quê giải quyết việc riêng",
+		)
+
+		# Open Cycle #2 via `reopen_new_cycle` passing `cycle_source` (F-MKT-07 regression: must NOT raise AttributeError on `normalize_source_group`)
+		self.h.now = datetime(2026, 11, 22, 9, 0, 0)
+		reopen_a = mkt_rpc.lifecycle_action(
+			work_item=wi_a1,
+			action_type="reopen_new_cycle",
+			cycle_source="TikTok Tuyển Dụng Đợt 2",
+			referrer="CTV Lan",
+			target_factory="Luxshare Vân Trung",
+			target_industrial_zone="KCN Vân Trung",
+			note="Mở đợt chăm sóc lại cho ứng viên cũ",
+		)
+		self.assertEqual(reopen_a["status"], "reopened_new_cycle")
+		self.assertEqual(reopen_a["action_type"], "reopen_new_cycle")
+		self.assertEqual(reopen_a["reason_type"], "resigned_recare")
+		self.assertEqual(reopen_a["worker_code"], fixed_worker_code_a)
+		self.assertEqual(reopen_a["cycle_number"], 2)
+		self.assertEqual(reopen_a["previous_work_item"], wi_a1)
+		self.assertEqual(reopen_a["cycle_source"], "TikTok Tuyển Dụng Đợt 2")
+		self.assertEqual(reopen_a["cycle_source_group"], "tiktok_ads")
+		self.assertEqual(reopen_a["confirmed_workdays"], 0)
+		self.assertFalse(reopen_a["over_7_days_achieved"])
+
+		wi_a2 = reopen_a["work_item"]
+		prof_a2 = mkt_rpc.worker_profile(work_item=wi_a2)
+		self.assertEqual(prof_a2["worker"]["worker_code"], fixed_worker_code_a)
+		self.assertEqual(prof_a2["worker"]["initial_source_group"], "facebook_ads")
+		self.assertEqual(prof_a2["worker"]["original_source"], "Facebook Ads Chiến Dịch 1")
+		self.assertEqual(prof_a2["current_cycle"]["cycle_source"], "TikTok Tuyển Dụng Đợt 2")
+		self.assertEqual(prof_a2["current_cycle"]["cycle_source_group"], "tiktok_ads")
+		self.assertEqual(prof_a2["current_cycle"]["confirmed_workdays"], 0)
+		self.assertFalse(prof_a2["current_cycle"]["over_7_days_achieved"])
+
+		# Historical Cycle #1 & Placement #1 remain 100% preserved (8 days, effective milestone, closure_type='resigned_after_milestone', 1 attempt)
+		hist_a1 = next(c for c in prof_a2["cycle_history"] if c["work_item"] == wi_a1)
+		self.assertEqual(hist_a1["confirmed_workdays"], 8)
+		self.assertTrue(hist_a1["over_7_days_achieved"])
+		self.assertEqual(hist_a1["attempt_count"], 1)
+		dos_a = mkt_rpc.get_worker_dossier(lead=lead_a)
+		self.assertEqual(dos_a["worker"]["worker_code"], fixed_worker_code_a)
+		self.assertEqual(dos_a["placements"][0]["closure_type"], "resigned_after_milestone")
+		self.assertEqual(dos_a["placements"][0]["latest_confirmed_days"], 8)
+		self.assertEqual(len(dos_a["milestones"]), 1)
+		self.assertEqual(dos_a["milestones"][0]["status"], "effective")
+
+		# --- Part B (`NT12`): Switch receiving unit (`switch_factory_new_cycle`) with `cycle_source` & zero workday carry-over ---
+		self.h.now = datetime(2026, 11, 5, 8, 30, 0)
+		intake_b = worker_intake.add_self_sourced_worker(
+			phone="0916777888",
+			full_name="Lê Thị Chuyển Đơn Vị NT12",
+			acquisition_channel="Zalo Tuyển Dụng Gốc",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		wi_b1 = intake_b["work_item"]
+		lead_b = intake_b["lead"]
+		fixed_worker_code_b = self.h.get_value("CRM Lead", lead_b, "cskh_worker_code")
+
+		# Place at Factory A (Canon Quế Võ) on 2026-11-05 and confirm 5 workdays on 2026-11-10
+		mkt_rpc.lifecycle_action(
+			work_item=wi_b1,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-05",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 10, 17, 0, 0)
+		res_b5 = mkt_rpc.lifecycle_action(
+			work_item=wi_b1,
+			action_type="confirm_workdays",
+			check_date="2026-11-10",
+			confirmed_workdays=5,
+			confirmation_source="worker",
+			evidence_note="NLĐ báo đã làm 5 công tại Canon",
+		)
+		self.assertEqual(res_b5["confirmed_workdays"], 5)
+		self.assertFalse(res_b5["over_7_days_achieved"])
+
+		# Switch receiving unit via `switch_factory_new_cycle` with `cycle_source`
+		self.h.now = datetime(2026, 11, 11, 9, 0, 0)
+		sw_b = mkt_rpc.lifecycle_action(
+			work_item=wi_b1,
+			action_type="switch_factory_new_cycle",
+			cycle_source="CTV Hùng giới thiệu đổi xưởng",
+			referrer="CTV Hùng",
+			target_factory="Goertek Vina",
+			target_industrial_zone="KCN Quế Võ",
+			note="Đổi đơn vị tiếp nhận sang Goertek Vina",
+		)
+		self.assertEqual(sw_b["status"], "reopened_new_cycle")
+		self.assertEqual(sw_b["action_type"], "switch_factory_new_cycle")
+		self.assertEqual(sw_b["reason_type"], "factory_transfer")
+		self.assertEqual(sw_b["worker_code"], fixed_worker_code_b)
+		self.assertEqual(sw_b["cycle_number"], 2)
+		self.assertEqual(sw_b["previous_work_item"], wi_b1)
+		self.assertEqual(sw_b["cycle_source"], "CTV Hùng giới thiệu đổi xưởng")
+		self.assertEqual(sw_b["cycle_source_group"], "ctv_referral")
+		self.assertEqual(sw_b["confirmed_workdays"], 0)
+		self.assertFalse(sw_b["over_7_days_achieved"])
+		wi_b2 = sw_b["work_item"]
+
+		# Place at Factory B (Goertek Vina) on 2026-11-12 and confirm 3 workdays on 2026-11-15:
+		# Total across Factory A (5) + Factory B (3) = 8, MUST NOT achieve >=8d because Factory B only has 3 days (`NT12`)!
+		self.h.now = datetime(2026, 11, 12, 8, 30, 0)
+		mkt_rpc.lifecycle_action(
+			work_item=wi_b2,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-12",
+			target_factory="Goertek Vina",
+			target_industrial_zone="KCN Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 15, 17, 0, 0)
+		res_b2_3d = mkt_rpc.lifecycle_action(
+			work_item=wi_b2,
+			action_type="confirm_workdays",
+			check_date="2026-11-15",
+			confirmed_workdays=3,
+			confirmation_source="worker",
+			evidence_note="Làm 3 ngày tại Goertek Vina (không được cộng dồn 5 ngày Canon)",
+		)
+		self.assertEqual(res_b2_3d["confirmed_workdays"], 3)
+		self.assertFalse(res_b2_3d["over_7_days_achieved"])
+
+		# Confirm 7 days at Factory B -> still False (`NT13`); confirm 8 days at Factory B -> True (`NT14`)
+		self.h.now = datetime(2026, 11, 19, 17, 0, 0)
+		res_b2_7d = mkt_rpc.lifecycle_action(
+			work_item=wi_b2,
+			action_type="confirm_workdays",
+			check_date="2026-11-19",
+			confirmed_workdays=7,
+			confirmation_source="coordinator",
+			evidence_note="7 ngày tại Goertek",
+		)
+		self.assertFalse(res_b2_7d["over_7_days_achieved"])
+
+		self.h.now = datetime(2026, 11, 20, 17, 0, 0)
+		res_b2_8d = mkt_rpc.lifecycle_action(
+			work_item=wi_b2,
+			action_type="confirm_workdays",
+			check_date="2026-11-20",
+			confirmed_workdays=8,
+			confirmation_source="attendance_sheet",
+			evidence_note="Bảng công Goertek đủ 8 ngày riêng biệt",
+		)
+		self.assertTrue(res_b2_8d["over_7_days_achieved"])
+
+		dos_b = mkt_rpc.get_worker_dossier(lead=lead_b)
+		self.assertEqual(dos_b["worker"]["worker_code"], fixed_worker_code_b)
+		self.assertEqual(dos_b["worker"]["initial_source_group"], "self_sourced")
+		self.assertEqual(len(dos_b["placements"]), 2)
+		plc_by_wi = {p["work_item"]: p for p in dos_b["placements"]}
+		self.assertEqual(plc_by_wi[wi_b1]["closure_type"], "transferred_factory")
+		self.assertEqual(plc_by_wi[wi_b1]["latest_confirmed_days"], 5)
+		self.assertEqual(plc_by_wi[wi_b1]["has_effective_milestone"], 0)
+		self.assertEqual(plc_by_wi[wi_b2]["receiving_company"], "Goertek Vina")
+		self.assertEqual(plc_by_wi[wi_b2]["latest_confirmed_days"], 8)
+		self.assertEqual(plc_by_wi[wi_b2]["has_effective_milestone"], 1)
+
 
 def test_phone_cell_parser_unit_cases() -> None:
 	p = parse_marketing_phone_cell("912345678", accept_missing_zero=False)
