@@ -382,19 +382,50 @@ def ensure_v6_custom_fields() -> None:
 
 
 def _safe_add_unique(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
-	if callable(getattr(frappe.db, "add_unique", None)):
-		frappe.db.add_unique(dt, fields, idx_name)
-		return
+	"""Add a composite unique index idempotently, quoting every column name.
+
+	``frappe.db.add_unique`` does NOT quote column names with backticks, causing
+	a MariaDB 10.3+ SQL syntax error when a column name is a reserved word
+	(e.g. ``row_number`` became a window-function keyword in MariaDB 10.3).
+
+	We always bypass ``frappe.db.add_unique`` and emit raw
+	``CREATE UNIQUE INDEX IF NOT EXISTS`` with explicit backtick-quoted column
+	names.  ``IF NOT EXISTS`` preserves idempotency across repeated
+	``bench migrate`` runs.  This form is accepted by both MariaDB 10.3+ and
+	SQLite (used by the offline test suite).
+	"""
 	cols_sql = ", ".join(f"`{c}`" for c in fields)
-	frappe.db.sql(f"create unique index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})")
+	try:
+		frappe.db.sql(
+			f"create unique index if not exists `{idx_name}`"
+			f" on `tab{dt}` ({cols_sql})"
+		)
+	except Exception as exc:
+		# errno 1061 = Duplicate key name -- index already exists, safe to ignore.
+		import pymysql.err as _pe
+		if isinstance(exc, _pe.OperationalError) and getattr(exc, "args", (0,))[0] == 1061:
+			return
+		raise
 
 
 def _safe_add_index(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
-	if callable(getattr(frappe.db, "add_index", None)):
-		frappe.db.add_index(dt, fields, idx_name)
-		return
+	"""Add a composite index idempotently, quoting every column name.
+
+	`frappe.db.add_index` does not quote column names with backticks.
+	Always use raw CREATE INDEX with explicit backtick quoting and an
+	IF NOT EXISTS guard for idempotency across repeated ``bench migrate`` runs.
+	"""
 	cols_sql = ", ".join(f"`{c}`" for c in fields)
-	frappe.db.sql(f"create index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})")
+	try:
+		frappe.db.sql(
+			f"create index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})"
+		)
+	except Exception as exc:
+		# errno 1061 = Duplicate key name -- index already exists, safe to ignore.
+		import pymysql.err as _pe
+		if isinstance(exc, _pe.OperationalError) and getattr(exc, "args", (0,))[0] == 1061:
+			return
+		raise
 
 
 def ensure_v6_indexes() -> None:
