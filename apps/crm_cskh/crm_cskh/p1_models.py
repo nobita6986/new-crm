@@ -52,17 +52,33 @@ def ensure_indexes(doctype):
 	uniqueness rules of P1 §5.6 need `frappe.db.add_unique` and therefore live
 	here. Every call is idempotent (Frappe checks the constraint name first),
 	which is what makes `bench migrate` safe to run twice.
+
+	Important: `frappe.db.has_column("CSKH Work Item", ...)` must only be
+	called when `doctype == "CSKH Work Item"`.  During a fresh `bench migrate`
+	the DocTypes are synced in alphabetical order; if this function is called
+	for `CSKH Distribution Run` before `CSKH Work Item`'s table has been
+	created, the `has_column` probe issues a `SHOW COLUMNS FROM tabCSKH Work
+	Item` query that raises `pymysql.err.ProgrammingError` because the table
+	does not exist yet.
 	"""
-	unique = {
-		"CSKH Work Item": (
+	# Resolve the CSKH Work Item unique key lazily — only when we are actually
+	# processing that doctype so that the has_column probe never fires for an
+	# unrelated doctype whose table may already exist.
+	if doctype == "CSKH Work Item":
+		work_item_unique_cols = (
 			("campaign", "lead", "cycle_number")
 			if frappe.db.has_column("CSKH Work Item", "cycle_number")
 			else ("campaign", "lead")
-		),
+		)
+	else:
+		work_item_unique_cols = None
+
+	unique = {
+		"CSKH Work Item": work_item_unique_cols,
 		"CSKH Assignment Rule": ("campaign", "user", "version"),
 		"CSKH Import Batch Lead": ("import_batch", "lead"),
 	}
-	if doctype in unique:
+	if doctype in unique and unique[doctype] is not None:
 		frappe.db.add_unique(doctype, unique[doctype], "cskh_domain_unique")
 	indexes = {
 		"CSKH Work Item": (
