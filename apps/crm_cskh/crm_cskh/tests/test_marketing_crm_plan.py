@@ -2989,6 +2989,330 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.assertEqual(plc_by_wi[wi_b2]["latest_confirmed_days"], 8)
 		self.assertEqual(plc_by_wi[wi_b2]["has_effective_milestone"], 1)
 
+	def test_f_mkt_09_nt07_vietnamese_diacritic_source_normalization_ui_default_recare_dashboard_drilldown_excel_and_other_audit(
+		self,
+	) -> None:
+		"""F-MKT-09 (`NT07`): Verify accented/unaccented Vietnamese `normalize_source_group`, default UI `'Chăm sóc lại'` reopen -> Dashboard/Drilldown/Excel under filter `'NLĐ cũ chăm lại'`, and read-only audit + evidence-backed remediation of misclassified `'other'` rows."""
+		import base64
+		import io
+
+		import openpyxl
+
+		from crm_cskh.api import marketing_crm as mkt_rpc
+		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import (
+			audit_and_remediate_misclassified_other_source_groups,
+		)
+		from crm_cskh.services.marketing_import import normalize_source_group
+
+		# 1. Regression matrix for accented & unaccented Vietnamese labels (preserving canonical codes)
+		for raw_label, expected_code in (
+			("Chăm sóc lại", "resigned_recare"),
+			("Cham soc lai", "resigned_recare"),
+			("CHĂM SÓC LẠI", "resigned_recare"),
+			("NLĐ cũ chăm lại", "resigned_recare"),
+			("NLD cu cham lai", "resigned_recare"),
+			("Nguồn: NLĐ cũ chăm lại", "resigned_recare"),
+			("Lao động đã nghỉ chăm lại", "resigned_recare"),
+			("Cộng tác viên", "ctv_referral"),
+			("Cong tac vien", "ctv_referral"),
+			("CỘNG TÁC VIÊN (CTV)", "ctv_referral"),
+			("CTV giới thiệu", "ctv_referral"),
+			("Công nhân giới thiệu", "ctv_referral"),
+			("Gioi thieu", "ctv_referral"),
+			("Tự khai thác", "self_sourced"),
+			("Tu khai thac", "self_sourced"),
+			("TỰ KHAI THÁC", "self_sourced"),
+			("CSKH tự khai thác", "self_sourced"),
+			("Facebook Ads", "facebook_ads"),
+			("Quảng cáo Facebook", "facebook_ads"),
+			("TikTok Ads", "tiktok_ads"),
+			("Quảng cáo TikTok", "tiktok_ads"),
+			("Zalo", "other"),
+			("Website tuyển dụng", "other"),
+			("Nguồn khác", "other"),
+			("Đổi đơn vị tiếp nhận", "other"),
+		):
+			self.assertEqual(
+				normalize_source_group(None, raw_label),
+				expected_code,
+				f"normalize_source_group(None, {raw_label!r}) failed",
+			)
+			self.assertEqual(
+				normalize_source_group(raw_label, raw_label),
+				expected_code,
+				f"normalize_source_group({raw_label!r}, {raw_label!r}) failed",
+			)
+			# Also verify per-row source overrides fallback batch `source_group='other'`
+			self.assertEqual(
+				normalize_source_group("other", raw_label),
+				expected_code,
+				f"normalize_source_group('other', {raw_label!r}) failed",
+			)
+
+		# 2. UI Reopen with default label `"Chăm sóc lại"` -> preserves worker_code & initial source,
+		#    and SAME worker record appears 1:1 on Dashboard, Drilldown, and Excel under `"NLĐ cũ chăm lại"`!
+		self.h.now = datetime(2026, 11, 10, 9, 0, 0)
+		frappe.session.user = "staff.a@crm.vn"
+		csv_init = "SĐT,Họ tên,Nguồn\n0917222333,Nguyễn Thị NT07 Chuẩn,Facebook Ads Chiến Dịch Tháng 11\n"
+		up = mkt_rpc.upload_marketing_import_file(
+			file_name="nt07_init.csv",
+			content_base64=base64.b64encode(csv_init.encode("utf-8")).decode("ascii"),
+		)
+		prev = mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			header_row=1,
+			mapping={"phone": "SĐT", "full_name": "Họ tên", "source": "Nguồn"},
+			source_group="facebook_ads",
+			assignment_mode="self_sourced",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+
+		lk1 = mkt_rpc.lookup_phone(phone="0917222333")
+		wi_1 = lk1["work_item"]
+		lead_id = lk1["worker"]["lead"]
+		fixed_wcode = lk1["worker"]["worker_code"]
+
+		# Complete Cycle #1 (place & resign)
+		mkt_rpc.lifecycle_action(
+			work_item=wi_1,
+			action_type="record_actual_start",
+			actual_start_date="2026-11-10",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 14, 17, 0, 0)
+		mkt_rpc.lifecycle_action(
+			work_item=wi_1,
+			action_type="record_resignation",
+			leave_date="2026-11-14",
+			leave_reason="Nghỉ phép cá nhân",
+		)
+
+		# Reopen Cycle #2 from UI using the exact default UI label `"Chăm sóc lại"`
+		self.h.now = datetime(2026, 11, 20, 9, 30, 0)
+		reop = mkt_rpc.lifecycle_action(
+			work_item=wi_1,
+			action_type="reopen_new_cycle",
+			cycle_source="Chăm sóc lại",
+			target_factory="Luxshare Vân Trung",
+			target_industrial_zone="KCN Vân Trung",
+			note="Mở đợt chăm sóc lại",
+		)
+		wi_2 = reop["work_item"]
+		self.assertEqual(reop["lead"], lead_id)
+		self.assertEqual(reop["worker_code"], fixed_wcode)
+		self.assertEqual(reop["cycle_number"], 2)
+		self.assertEqual(reop["cycle_source"], "Chăm sóc lại")
+		self.assertEqual(reop["cycle_source_group"], "resigned_recare")
+
+		prof2 = mkt_rpc.worker_profile(work_item=wi_2)
+		self.assertEqual(prof2["worker"]["worker_code"], fixed_wcode)
+		self.assertEqual(prof2["worker"]["initial_source_group"], "facebook_ads")
+		self.assertEqual(prof2["worker"]["original_source"], "Facebook Ads Chiến Dịch Tháng 11")
+		self.assertEqual(prof2["current_cycle"]["cycle_source"], "Chăm sóc lại")
+		self.assertEqual(prof2["current_cycle"]["cycle_source_group"], "resigned_recare")
+
+		# Filter Dashboard, Drilldown, and Excel by BOTH `"NLĐ cũ chăm lại"` (UI label) AND `"resigned_recare"` (select value)
+		for filter_val in ("NLĐ cũ chăm lại", "resigned_recare"):
+			ov = mkt_rpc.get_cskh_overview(
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-20 12:00:00",
+				source=filter_val,
+				source_mode="cycle",
+			)
+			self.assertEqual(ov["filter_echo"]["cycle_source_group"], "resigned_recare")
+			self.assertEqual(ov["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+			self.assertEqual(ov["summary_cards"]["active_cycles_now"]["value"], 1)
+			src_map = {r["source_group"]: r for r in ov["by_source_rows"]}
+			self.assertIn("resigned_recare", src_map)
+			self.assertEqual(src_map["resigned_recare"]["label_vi"], "NLĐ cũ chăm lại")
+			self.assertEqual(src_map["resigned_recare"]["cycles_opened"], 1)
+
+			dd = mkt_rpc.get_marketing_drilldown(
+				metric_key="cycles_opened_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-20 12:00:00",
+				source=filter_val,
+				source_mode="cycle",
+			)
+			self.assertEqual(dd["total"], 1)
+			self.assertEqual(dd["items"][0]["worker_code"], fixed_wcode)
+			self.assertEqual(dd["items"][0]["work_item"], wi_2)
+			self.assertEqual(dd["items"][0]["initial_source_group"], "facebook_ads")
+			self.assertEqual(dd["items"][0]["cycle_source_group"], "resigned_recare")
+			self.assertEqual(dd["items"][0]["cycle_source_label_vi"], "NLĐ cũ chăm lại")
+			self.assertEqual(dd["items"][0]["cycle_source_detail"], "Chăm sóc lại")
+
+			exp_dd = mkt_rpc.export_marketing_excel(
+				export_target="drilldown",
+				metric_key="cycles_opened_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-20 12:00:00",
+				source=filter_val,
+				source_mode="cycle",
+			)
+			self.assertEqual(exp_dd["row_count"], 1)
+			dl_dd = mkt_rpc.download_marketing_export(job_id=exp_dd["job_id"])
+			wb_dd = openpyxl.load_workbook(io.BytesIO(dl_dd["content"]))
+			ws_dd = wb_dd["Danh_Sach_Chi_Tiet"]
+			dd_rows = list(ws_dd.iter_rows(values_only=True))
+			self.assertEqual(len(dd_rows), 2)
+			row_strs = [str(c or "") for c in dd_rows[1]]
+			self.assertIn(fixed_wcode, row_strs)
+			self.assertIn(wi_2, row_strs)
+			self.assertIn("facebook_ads", row_strs)
+			self.assertIn("resigned_recare", row_strs)
+			self.assertIn("NLĐ cũ chăm lại (Chăm sóc lại)", row_strs)
+
+			exp_ov = mkt_rpc.export_marketing_excel(
+				export_target="overview_per_cskh",
+				date_from="2026-11-01",
+				date_to="2026-11-30",
+				as_of="2026-11-20 12:00:00",
+				source=filter_val,
+				source_mode="cycle",
+			)
+			dl_ov = mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+			wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+			src_sheet_cells = [
+				str(c or "") for r in wb_ov["Theo_Nguon"].iter_rows(values_only=True) for c in r
+			]
+			self.assertIn("resigned_recare", src_sheet_cells)
+			self.assertIn("NLĐ cũ chăm lại", src_sheet_cells)
+
+		# Verify `source_mode='original'` still attributes this worker's origin to `facebook_ads` (NOT `resigned_recare`)
+		dd_orig_fb = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period",
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-20 12:00:00",
+			source="Facebook Ads",
+			source_mode="original",
+		)
+		self.assertEqual(dd_orig_fb["total"], 2)  # Cycle #1 and Cycle #2 of the same Facebook-origin worker
+		dd_orig_recare = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period",
+			date_from="2026-11-01",
+			date_to="2026-11-30",
+			as_of="2026-11-20 12:00:00",
+			source="NLĐ cũ chăm lại",
+			source_mode="original",
+		)
+		self.assertEqual(dd_orig_recare["total"], 0)
+
+		# 3. Read-only audit (`apply=False`) & controlled remediation (`apply=True`) for DEV rows misclassified as `'other'`
+		# Seed 3 misclassified Work Items + 1 Lead (with clear accented evidence) and 3 legitimate `'other'` Work Items + 1 Lead
+		for suffix, isg, isd, wi_acq, rrt in (
+			("MIS-RECARE", "facebook_ads", "Facebook", "Chăm sóc lại", "resigned_recare"),
+			("MIS-CTV", "other", "Cộng tác viên giới thiệu", "Cộng tác viên", "new_intake"),
+			("MIS-SELF", "self_sourced", "Tự khai thác", "Tự khai thác", "new_intake"),
+			("LEGIT-ZALO", "other", "Website tuyển dụng", "Zalo", "new_intake"),
+			("LEGIT-OTHER", "facebook_ads", "Facebook", "Nguồn khác", "new_intake"),
+			("LEGIT-XFER", "facebook_ads", "Facebook", "Đổi đơn vị tiếp nhận", "factory_transfer"),
+		):
+			lid_x = f"LEAD-F09-{suffix}"
+			wid_x = f"WI-F09-{suffix}"
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"name": lid_x,
+					"first_name": f"Ứng viên {suffix}",
+					"lead_name": f"Ứng viên {suffix}",
+					"mobile_no": f"+84971000{len(suffix):03d}",
+					"cskh_worker_code": f"WKR-{suffix}",
+					"cskh_initial_source_group": isg,
+					"cskh_initial_source_detail": isd,
+					"source": isd,
+				}
+			).insert()
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"name": wid_x,
+					"campaign": "CAMP-KCN-01",
+					"lead": lid_x,
+					"status": "closed",
+					"cycle_number": 2 if rrt != "new_intake" else 1,
+					"cycle_source_group": "other",
+					"acquisition_channel": wi_acq,
+					"reopen_reason_type": rrt,
+				}
+			).insert()
+
+		# Attach a Placement with `cycle_source_group='other'` to `WI-F09-MIS-RECARE` to verify placement sync on `apply=True`
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Placement",
+				"name": "PLC-F09-MIS-RECARE",
+				"work_item": "WI-F09-MIS-RECARE",
+				"lead": "LEAD-F09-MIS-RECARE",
+				"campaign": "CAMP-KCN-01",
+				"cycle_source_group": "other",
+				"receiving_company": "Luxshare Vân Trung",
+				"actual_start_date": "2026-11-20",
+				"owner_at_placement": "staff.a@crm.vn",
+				"employment_status": "working",
+			}
+		).insert()
+
+		# Step 3a: Read-only audit (`apply=False` default) -> ZERO DB mutations!
+		audit_ro = audit_and_remediate_misclassified_other_source_groups(apply=False)
+		self.assertEqual(audit_ro["mode"], "read_only_audit")
+		self.assertEqual(audit_ro["work_items_other_total"], 6)
+		self.assertEqual(audit_ro["work_items_remediable_count"], 3)
+		self.assertEqual(audit_ro["work_items_legitimate_other_preserved_count"], 3)
+		self.assertEqual(
+			audit_ro["work_items_by_proposed_group"],
+			{"ctv_referral": 1, "resigned_recare": 1, "self_sourced": 1},
+		)
+		self.assertEqual(audit_ro["leads_other_total"], 2)
+		self.assertEqual(audit_ro["leads_remediable_count"], 1)
+		self.assertEqual(audit_ro["leads_legitimate_other_preserved_count"], 1)
+		self.assertEqual(audit_ro["audit_events_logged_count"], 0)
+		# Verify DB was NOT modified in read-only mode
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", "WI-F09-MIS-RECARE", "cycle_source_group"), "other"
+		)
+		self.assertEqual(
+			self.h.get_value("CRM Lead", "LEAD-F09-MIS-CTV", "cskh_initial_source_group"), "other"
+		)
+
+		# Step 3b: Controlled remediation (`apply=True`) -> fixes ONLY evidence-backed rows & preserves legitimate `'other'`!
+		rem = audit_and_remediate_misclassified_other_source_groups(apply=True, actor="mgr.north@crm.vn")
+		self.assertEqual(rem["mode"], "applied")
+		self.assertEqual(rem["work_items_remediable_count"], 3)
+		self.assertEqual(rem["placements_synced_count"], 1)
+		self.assertEqual(rem["audit_events_logged_count"], 4)
+
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", "WI-F09-MIS-RECARE", "cycle_source_group"), "resigned_recare"
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", "WI-F09-MIS-RECARE", "acquisition_channel"), "Chăm sóc lại"
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Placement", "PLC-F09-MIS-RECARE", "cycle_source_group"), "resigned_recare"
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", "WI-F09-MIS-CTV", "cycle_source_group"), "ctv_referral"
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", "WI-F09-MIS-SELF", "cycle_source_group"), "self_sourced"
+		)
+		self.assertEqual(
+			self.h.get_value("CRM Lead", "LEAD-F09-MIS-CTV", "cskh_initial_source_group"), "ctv_referral"
+		)
+
+		# Legitimate `'other'` records MUST remain `'other'`!
+		for legit_wi in ("WI-F09-LEGIT-ZALO", "WI-F09-LEGIT-OTHER", "WI-F09-LEGIT-XFER"):
+			self.assertEqual(self.h.get_value("CSKH Work Item", legit_wi, "cycle_source_group"), "other")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", "LEAD-F09-LEGIT-ZALO", "cskh_initial_source_group"), "other"
+		)
+
 
 def test_phone_cell_parser_unit_cases() -> None:
 	p = parse_marketing_phone_cell("912345678", accept_missing_zero=False)

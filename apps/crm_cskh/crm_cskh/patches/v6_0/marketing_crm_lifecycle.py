@@ -45,31 +45,32 @@ _SOURCE_ALIAS_MAP = {
 
 
 def _infer_source_group(raw_val: str | None) -> str:
+	from crm_cskh.services.marketing_import import normalize_source_group
+
 	low = str(raw_val or "").strip().lower()
 	if not low:
 		return "other"
-	if low in ("facebook_ads", "tiktok_ads", "ctv_referral", "resigned_recare", "self_sourced", "other"):
-		return low
-	if "facebook" in low or "fb" in low:
-		return "facebook_ads"
-	if "tiktok" in low:
-		return "tiktok_ads"
-	if "ctv" in low or "cộng tác viên" in low or "giới thiệu" in low or "gioi thieu" in low:
-		return "ctv_referral"
-	if "chăm sóc lại" in low or "recare" in low:
-		return "resigned_recare"
-	if "tự khai thác" in low or "self" in low or "zalo" in low:
+	matched = normalize_source_group(None, raw_val)
+	if matched != "other":
+		return matched
+	if "zalo" in low:
 		return "self_sourced"
 	return "other"
 
 
 def _infer_source_group_sql(col_expr: str) -> str:
+	probe = f"lower(coalesce({col_expr}, ''))"
 	return f"""case
-		when lower(coalesce({col_expr}, '')) like '%facebook%' or lower(coalesce({col_expr}, '')) like '%fb%' then 'facebook_ads'
-		when lower(coalesce({col_expr}, '')) like '%tiktok%' then 'tiktok_ads'
-		when lower(coalesce({col_expr}, '')) like '%ctv%' or lower(coalesce({col_expr}, '')) like '%cộng tác viên%' or lower(coalesce({col_expr}, '')) like '%giới thiệu%' then 'ctv_referral'
-		when lower(coalesce({col_expr}, '')) like '%chăm sóc lại%' or lower(coalesce({col_expr}, '')) like '%recare%' then 'resigned_recare'
-		when lower(coalesce({col_expr}, '')) like '%tự khai thác%' or lower(coalesce({col_expr}, '')) like '%self%' then 'self_sourced'
+		when {probe} like '%facebook%' or {probe} in ('fb', 'fb ads') then 'facebook_ads'
+		when {probe} like '%tiktok%' or {probe} like '%tik tok%' then 'tiktok_ads'
+		when {probe} like '%ctv%' or {probe} like '%cong tac vien%' or {probe} like '%cộng tác viên%'
+			or {probe} like '%gioi thieu%' or {probe} like '%giới thiệu%' then 'ctv_referral'
+		when {probe} like '%cham soc lai%' or {probe} like '%chăm sóc lại%'
+			or {probe} like '%cham lai%' or {probe} like '%chăm lại%'
+			or {probe} like '%nld cu%' or {probe} like '%nlđ cũ%'
+			or {probe} like '%da nghi%' or {probe} like '%đã nghỉ%'
+			or {probe} like '%recare%' then 'resigned_recare'
+		when {probe} like '%tu khai thac%' or {probe} like '%tự khai thác%' or {probe} like '%self%' then 'self_sourced'
 		when coalesce({col_expr}, '') = '' then 'other'
 		else 'other'
 	end"""
@@ -681,6 +682,244 @@ def reconcile_and_migrate_legacy_cycle_meta(*, dry_run: bool = False) -> dict[st
 
 	summary["details"] = details
 	return summary
+
+
+def audit_and_remediate_misclassified_other_source_groups(
+	*, apply: bool = False, actor: str = "Administrator"
+) -> dict[str, object]:
+	"""F-MKT-09 (`NT07`): Read-only audit (`apply=False` default) and evidence-backed remediation (`apply=True`) for DEV records misclassified as `'other'`.
+
+	Guarantees:
+	- `apply=False` (default) performs ZERO database writes and returns deterministic counts & row-level evidence.
+	- Only rows with explicit stored evidence (`acquisition_channel` / `cskh_initial_source_detail` / `source` matching
+	  a canonical Vietnamese accented/unaccented label, or `reopen_reason_type == 'resigned_recare'` with generic `'other'`/empty label)
+	  are proposed/remediated.
+	- Legitimate `'other'` records (e.g. `'Zalo'`, `'Website'`, `'Nguồn khác'`, `'Tuyển trực tiếp cổng KCN'`, `'Đổi đơn vị tiếp nhận'`,
+	  or rows without non-`'other'` evidence) are 100% preserved untouched.
+	- When `apply=True`, syncs `CSKH Placement.cycle_source_group` if present and records an append-only `CSKH Audit Event` per row.
+	"""
+	from collections import Counter
+
+	from crm_cskh.services.marketing_import import normalize_source_group
+
+	wi_by_proposed: Counter[str] = Counter()
+	wi_remediable: list[dict[str, object]] = []
+	wi_preserved_samples: list[dict[str, object]] = []
+	wi_other_total = 0
+	wi_preserved_count = 0
+	placements_synced = 0
+	audit_logged = 0
+
+	if (
+		hasattr(frappe, "db")
+		and frappe.db.table_exists("CSKH Work Item")
+		and frappe.db.has_column("CSKH Work Item", "cycle_source_group")
+	):
+		ac_col = (
+			"`acquisition_channel`" if frappe.db.has_column("CSKH Work Item", "acquisition_channel") else "''"
+		)
+		rrt_col = (
+			"`reopen_reason_type`" if frappe.db.has_column("CSKH Work Item", "reopen_reason_type") else "''"
+		)
+		cyc_col = "`cycle_number`" if frappe.db.has_column("CSKH Work Item", "cycle_number") else "1"
+		st_col = "`source_type`" if frappe.db.has_column("CSKH Work Item", "source_type") else "''"
+		wi_rows = (
+			frappe.db.sql(
+				f"""
+				select `name`, `lead`, {cyc_col} as `cycle_number`, `cycle_source_group`,
+				       {ac_col} as `acquisition_channel`, {rrt_col} as `reopen_reason_type`,
+				       {st_col} as `source_type`
+				from `tabCSKH Work Item`
+				where coalesce(`cycle_source_group`, '') = 'other'
+				order by `name` asc
+				""",
+				as_dict=True,
+			)
+			or []
+		)
+		wi_other_total = len(wi_rows)
+		for r in wi_rows:
+			wi_id = str(r["name"])
+			lead_id = str(r.get("lead") or "")
+			acq = str(r.get("acquisition_channel") or "").strip()
+			rrt = str(r.get("reopen_reason_type") or "").strip()
+
+			proposed_grp: str | None = None
+			basis = ""
+			inferred = normalize_source_group(None, acq) if acq else "other"
+			if inferred != "other":
+				proposed_grp = inferred
+				basis = f"acquisition_channel='{acq}'"
+			elif rrt == "resigned_recare" and acq in ("", "other"):
+				proposed_grp = "resigned_recare"
+				basis = "reopen_reason_type='resigned_recare'"
+
+			if proposed_grp and proposed_grp != "other":
+				wi_by_proposed[proposed_grp] += 1
+				entry = {
+					"work_item": wi_id,
+					"lead": lead_id,
+					"cycle_number": cint(r.get("cycle_number") or 1),
+					"current_group": "other",
+					"proposed_group": proposed_grp,
+					"acquisition_channel": acq,
+					"reopen_reason_type": rrt,
+					"evidence_basis": basis,
+				}
+				wi_remediable.append(entry)
+				if apply:
+					frappe.db.set_value(
+						"CSKH Work Item", wi_id, "cycle_source_group", proposed_grp, update_modified=False
+					)
+					plc_id = (
+						frappe.db.get_value(
+							"CSKH Placement",
+							{"work_item": wi_id, "cycle_source_group": "other"},
+							"name",
+						)
+						if frappe.db.table_exists("CSKH Placement")
+						else None
+					)
+					if plc_id:
+						with authorized_v6_write():
+							frappe.db.set_value(
+								"CSKH Placement",
+								str(plc_id),
+								"cycle_source_group",
+								proposed_grp,
+								update_modified=False,
+							)
+						placements_synced += 1
+					if frappe.db.table_exists("CSKH Audit Event"):
+						with authorized_v6_write():
+							frappe.get_doc(
+								{
+									"doctype": "CSKH Audit Event",
+									"entity_type": "CSKH Work Item",
+									"entity_name": wi_id,
+									"lead": lead_id or None,
+									"work_item": wi_id,
+									"placement": str(plc_id) if plc_id else None,
+									"event_type": "source_group_remediation_f_mkt_09",
+									"actor": actor,
+									"occurred_at": now_datetime(),
+									"reason": f"Sửa nhóm nguồn đợt bị gán nhầm 'other' do lỗi bỏ dấu F-MKT-09 ({basis})",
+									"before_json": json.dumps(
+										{"cycle_source_group": "other"}, ensure_ascii=False
+									),
+									"after_json": json.dumps(
+										{
+											"cycle_source_group": proposed_grp,
+											"acquisition_channel_preserved": acq,
+										},
+										ensure_ascii=False,
+									),
+								}
+							).insert(ignore_permissions=True)
+						audit_logged += 1
+			else:
+				wi_preserved_count += 1
+				if len(wi_preserved_samples) < 20:
+					wi_preserved_samples.append(
+						{
+							"work_item": wi_id,
+							"lead": lead_id,
+							"acquisition_channel": acq,
+							"reopen_reason_type": rrt,
+							"reason_preserved": "no_canonical_source_evidence",
+						}
+					)
+
+	lead_by_proposed: Counter[str] = Counter()
+	lead_remediable: list[dict[str, object]] = []
+	lead_other_total = 0
+	lead_preserved_count = 0
+
+	if (
+		hasattr(frappe, "db")
+		and frappe.db.table_exists("CRM Lead")
+		and frappe.db.has_column("CRM Lead", "cskh_initial_source_group")
+	):
+		det_col = (
+			"`cskh_initial_source_detail`"
+			if frappe.db.has_column("CRM Lead", "cskh_initial_source_detail")
+			else "''"
+		)
+		src_col = "`source`" if frappe.db.has_column("CRM Lead", "source") else "''"
+		lead_rows = (
+			frappe.db.sql(
+				f"""
+				select `name`, `cskh_initial_source_group`, {det_col} as `cskh_initial_source_detail`, {src_col} as `source`
+				from `tabCRM Lead`
+				where coalesce(`cskh_initial_source_group`, '') = 'other'
+				order by `name` asc
+				""",
+				as_dict=True,
+			)
+			or []
+		)
+		lead_other_total = len(lead_rows)
+		for lr in lead_rows:
+			lid = str(lr["name"])
+			det = str(lr.get("cskh_initial_source_detail") or lr.get("source") or "").strip()
+			inf_l = normalize_source_group(None, det) if det else "other"
+			if inf_l != "other":
+				lead_by_proposed[inf_l] += 1
+				lead_remediable.append(
+					{
+						"lead": lid,
+						"current_group": "other",
+						"proposed_group": inf_l,
+						"initial_source_detail": det,
+						"evidence_basis": f"initial_source_detail='{det}'",
+					}
+				)
+				if apply:
+					frappe.db.set_value(
+						"CRM Lead", lid, "cskh_initial_source_group", inf_l, update_modified=False
+					)
+					if frappe.db.table_exists("CSKH Audit Event"):
+						with authorized_v6_write():
+							frappe.get_doc(
+								{
+									"doctype": "CSKH Audit Event",
+									"entity_type": "CRM Lead",
+									"entity_name": lid,
+									"lead": lid,
+									"event_type": "source_group_remediation_f_mkt_09",
+									"actor": actor,
+									"occurred_at": now_datetime(),
+									"reason": f"Sửa nguồn gốc ban đầu bị gán nhầm 'other' có căn cứ ({det})",
+									"before_json": json.dumps(
+										{"cskh_initial_source_group": "other"}, ensure_ascii=False
+									),
+									"after_json": json.dumps(
+										{"cskh_initial_source_group": inf_l, "detail_preserved": det},
+										ensure_ascii=False,
+									),
+								}
+							).insert(ignore_permissions=True)
+						audit_logged += 1
+			else:
+				lead_preserved_count += 1
+
+	return {
+		"mode": "applied" if apply else "read_only_audit",
+		"apply": bool(apply),
+		"work_items_other_total": wi_other_total,
+		"work_items_remediable_count": len(wi_remediable),
+		"work_items_legitimate_other_preserved_count": wi_preserved_count,
+		"work_items_by_proposed_group": dict(sorted(wi_by_proposed.items())),
+		"work_items_remediable_items": wi_remediable,
+		"work_items_preserved_samples": wi_preserved_samples,
+		"leads_other_total": lead_other_total,
+		"leads_remediable_count": len(lead_remediable),
+		"leads_legitimate_other_preserved_count": lead_preserved_count,
+		"leads_by_proposed_group": dict(sorted(lead_by_proposed.items())),
+		"leads_remediable_items": lead_remediable,
+		"placements_synced_count": placements_synced,
+		"audit_events_logged_count": audit_logged,
+	}
 
 
 def execute() -> None:

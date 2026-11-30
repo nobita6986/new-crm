@@ -53,6 +53,7 @@ from crm_cskh.p2_permissions import ROLE_BOD
 from crm_cskh.p3_models import authorized_export_write
 from crm_cskh.services.errors import Conflict, Forbidden, InvalidRequest, NotFound
 from crm_cskh.services.marketing_import import (
+	VALID_SOURCE_GROUPS,
 	_get_authorized_team_users,
 	neutralize_spreadsheet_text,
 	normalize_source_group,
@@ -62,6 +63,15 @@ from crm_cskh.services.phone_identity import to_national_vn_phone
 REDACTED_NAME_AFTER_TRANSFER = "[Đã ẩn PII sau bàn giao]"
 REDACTED_PHONE_AFTER_TRANSFER = "[Đã ẩn PII]"
 EXPORT_DB_BATCH_SIZE = 500
+
+SOURCE_GROUP_LABELS_VI: dict[str, str] = {
+	"facebook_ads": "Facebook Ads",
+	"tiktok_ads": "TikTok Ads",
+	"ctv_referral": "CTV giới thiệu",
+	"resigned_recare": "NLĐ cũ chăm lại",
+	"self_sourced": "CSKH tự khai thác",
+	"other": "Nguồn khác",
+}
 
 DRILLDOWN_METRIC_ALIASES: dict[str, str] = {
 	"on_time_task_completion_rate": "tasks_completed_on_time_in_period",
@@ -393,7 +403,11 @@ def _sql_source_group_expr(primary_expr: str, fallback_expr: str = "''") -> str:
 		when {probe} like '%%tiktok%%' or {probe} like '%%tik tok%%' then 'tiktok_ads'
 		when {probe} like '%%ctv%%' or {probe} like '%%cong tac vien%%' or {probe} like '%%cộng tác viên%%'
 			or {probe} like '%%gioi thieu%%' or {probe} like '%%giới thiệu%%' then 'ctv_referral'
-		when {probe} like '%%cham soc lai%%' or {probe} like '%%chăm sóc lại%%' or {probe} like '%%recare%%'
+		when {probe} like '%%cham soc lai%%' or {probe} like '%%chăm sóc lại%%'
+			or {probe} like '%%cham lai%%' or {probe} like '%%chăm lại%%'
+			or {probe} like '%%nld cu%%' or {probe} like '%%nlđ cũ%%' or {probe} like '%%nlĐ cũ%%'
+			or {probe} like '%%tuyen lai%%' or {probe} like '%%tuyển lại%%'
+			or {probe} like '%%recare%%' or {probe} like '%%re-care%%' or {probe} like '%%re care%%'
 			or {probe} like '%%da nghi%%' or {probe} like '%%đã nghỉ%%' then 'resigned_recare'
 		when coalesce({primary_expr}, '') = 'self_sourced' or {probe} like '%%tu khai thac%%'
 			or {probe} like '%%tự khai thác%%' or {probe} like '%%self%%' then 'self_sourced'
@@ -1178,6 +1192,7 @@ def _constituent_select_columns_sql(plan: _MetricSqlPlan) -> str:
 	l_source = "`l`.`source`" if has_lead else "null"
 	l_wcode = _col("CRM Lead", "l", "cskh_worker_code", "null") if has_lead else "null"
 	l_isg = _col("CRM Lead", "l", "cskh_initial_source_group", "null") if has_lead else "null"
+	l_isd = _col("CRM Lead", "l", "cskh_initial_source_detail", "null") if has_lead else "null"
 
 	wi_cyc_num = _col("CSKH Work Item", "wi", "cycle_number", "1")
 	wi_csg = _col("CSKH Work Item", "wi", "cycle_source_group", "null")
@@ -1256,6 +1271,7 @@ def _constituent_select_columns_sql(plan: _MetricSqlPlan) -> str:
 		{l_source} as `lead_source`,
 		{l_wcode} as `lead_worker_code`,
 		{l_isg} as `lead_initial_source_group`,
+		{l_isd} as `lead_initial_source_detail`,
 		{p_cols},
 		{ms_cols},
 		{plan.attributed_user_expr} as `attributed_user`,
@@ -1305,12 +1321,22 @@ def _serialize_joined_sql_row(
 		pii_redacted = False
 		pii_redacted_due_to_transfer = False
 
-	eff_cyc_src = normalize_source_group(
-		str(row.get("wi_cycle_source_group") or row.get("wi_source_type") or "") or None,
-		str(row.get("wi_acquisition_channel") or "") or None,
+	stored_csg = str(row.get("wi_cycle_source_group") or "").strip()
+	raw_cyc_detail = str(row.get("wi_acquisition_channel") or "").strip()
+	eff_cyc_src = (
+		stored_csg
+		if stored_csg in VALID_SOURCE_GROUPS
+		else normalize_source_group(
+			str(row.get("wi_source_type") or "") or None,
+			raw_cyc_detail or None,
+		)
 	)
-	eff_init_src = normalize_source_group(
-		str(row.get("lead_initial_source_group") or row.get("lead_source") or "") or None
+	stored_isg = str(row.get("lead_initial_source_group") or "").strip()
+	raw_init_detail = str(row.get("lead_initial_source_detail") or row.get("lead_source") or "").strip()
+	eff_init_src = (
+		stored_isg
+		if stored_isg in VALID_SOURCE_GROUPS
+		else normalize_source_group(None, raw_init_detail or None)
 	)
 	ms_achieved = bool(row.get("ms_name")) or bool(cint(row.get("plc_has_effective_milestone")))
 	c_days = cint(row.get("plc_latest_confirmed_days") or 0)
@@ -1330,9 +1356,13 @@ def _serialize_joined_sql_row(
 		"pii_redacted_due_to_transfer": pii_redacted_due_to_transfer,
 		"campaign": str(row.get("wi_campaign") or ""),
 		"initial_source_group": eff_init_src,
+		"initial_source_label_vi": SOURCE_GROUP_LABELS_VI.get(eff_init_src, eff_init_src),
+		"initial_source_detail": raw_init_detail or eff_init_src,
 		"original_source": eff_init_src,
 		"cycle_source_group": eff_cyc_src,
-		"cycle_source": eff_cyc_src,
+		"cycle_source_label_vi": SOURCE_GROUP_LABELS_VI.get(eff_cyc_src, eff_cyc_src),
+		"cycle_source_detail": raw_cyc_detail or eff_cyc_src,
+		"cycle_source": raw_cyc_detail or eff_cyc_src,
 		"referrer": str(row.get("wi_referrer") or row.get("plc_referrer") or ""),
 		"receiving_company": str(row.get("plc_receiving_company") or row.get("wi_target_factory") or ""),
 		"target_factory": str(row.get("plc_receiving_company") or row.get("wi_target_factory") or ""),
@@ -2017,6 +2047,7 @@ def get_cskh_overview(
 	by_source_rows = [
 		{
 			"source_group": sg,
+			"label_vi": SOURCE_GROUP_LABELS_VI.get(sg, sg),
 			**vals,
 			"cycle_to_placement_rate": _rate_metric(vals["placements"], vals["cycles_opened"]),
 		}
@@ -2543,6 +2574,7 @@ def export_marketing_excel(
 		)
 		src_headers = [
 			"Nhóm nguồn đợt",
+			"Tên nguồn hiển thị",
 			"Đợt mở trong kỳ",
 			"Nhận việc thực tế",
 			"Đạt >=8 ngày",
@@ -2551,6 +2583,7 @@ def export_marketing_excel(
 		src_rows = [
 			[
 				s["source_group"],
+				s.get("label_vi") or SOURCE_GROUP_LABELS_VI.get(s["source_group"], s["source_group"]),
 				s["cycles_opened"],
 				s["placements"],
 				s["milestones_gt7d"],
@@ -2637,6 +2670,7 @@ def export_marketing_excel(
 			"Số điện thoại",
 			"Nguồn gốc ban đầu",
 			"Nguồn đợt hiện tại",
+			"Nhãn nguồn đợt (Hiển thị)",
 			"CTV giới thiệu",
 			"Đơn vị tiếp nhận",
 			"Khu công nghiệp",
@@ -2659,6 +2693,13 @@ def export_marketing_excel(
 						item["primary_phone"] or "",
 						item["initial_source_group"],
 						item["cycle_source_group"],
+						(
+							f"{item['cycle_source_label_vi']} ({item['cycle_source_detail']})"
+							if item.get("cycle_source_detail")
+							and item["cycle_source_detail"]
+							not in (item["cycle_source_group"], item["cycle_source_label_vi"])
+							else item.get("cycle_source_label_vi") or item["cycle_source_group"]
+						),
 						item["referrer"],
 						item["receiving_company"],
 						item["industrial_zone"],

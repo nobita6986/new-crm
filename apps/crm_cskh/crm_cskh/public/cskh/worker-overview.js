@@ -3106,7 +3106,40 @@
 	}
 	if (sourceInput) {
 		sourceInput.addEventListener('change', function () {
-			if (quickSourceSelect) quickSourceSelect.value = sourceInput.value.trim() || ''
+			if (!quickSourceSelect) return
+			const raw = sourceInput.value.trim()
+			const norm = raw
+				.normalize('NFD')
+				.replace(/[đĐ]/g, 'd')
+				.replace(/[\u0300-\u036f]/g, '')
+				.toLowerCase()
+			if (!raw) {
+				quickSourceSelect.value = ''
+			} else if (SOURCE_LABELS[raw]) {
+				quickSourceSelect.value = raw
+			} else if (norm.indexOf('facebook') !== -1 || norm === 'fb' || norm === 'fb ads') {
+				quickSourceSelect.value = 'facebook_ads'
+			} else if (norm.indexOf('tiktok') !== -1 || norm.indexOf('tik tok') !== -1) {
+				quickSourceSelect.value = 'tiktok_ads'
+			} else if (
+				norm.indexOf('ctv') !== -1 ||
+				norm.indexOf('cong tac vien') !== -1 ||
+				norm.indexOf('gioi thieu') !== -1
+			) {
+				quickSourceSelect.value = 'ctv_referral'
+			} else if (
+				norm.indexOf('cham soc lai') !== -1 ||
+				norm.indexOf('cham lai') !== -1 ||
+				norm.indexOf('nld cu') !== -1 ||
+				norm.indexOf('da nghi') !== -1 ||
+				norm.indexOf('recare') !== -1
+			) {
+				quickSourceSelect.value = 'resigned_recare'
+			} else if (norm.indexOf('tu khai thac') !== -1 || norm.indexOf('self') !== -1) {
+				quickSourceSelect.value = 'self_sourced'
+			} else {
+				quickSourceSelect.value = ''
+			}
 		})
 	}
 

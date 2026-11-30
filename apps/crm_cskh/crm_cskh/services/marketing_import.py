@@ -171,20 +171,71 @@ def _clean_display_name(raw_name: str | None) -> str:
 	return re.sub(r"\s+", " ", s).strip()
 
 
-def normalize_source_group(raw_group: str | None, raw_source_text: str | None = None) -> str:
-	if raw_group and str(raw_group).strip() in VALID_SOURCE_GROUPS:
-		return str(raw_group).strip()
-	probe = _norm_header(raw_source_text or raw_group or "")
-	if "facebook" in probe or probe in ("fb", "fb ads"):
+def _fold_vn_for_match(val: object) -> str:
+	"""Fold Vietnamese text to lowercase ASCII tokens strictly for matching (never alters display/stored labels)."""
+	raw = str(val or "").strip()
+	if not raw:
+		return ""
+	nfkd = unicodedata.normalize("NFKD", raw.replace("đ", "d").replace("Đ", "D"))
+	ascii_only = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+	cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", ascii_only).lower()
+	return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _match_folded_source_group(probe: str) -> str | None:
+	if not probe:
+		return None
+	tokens = set(probe.split())
+	if "facebook" in probe or "fb" in tokens:
 		return "facebook_ads"
 	if "tiktok" in probe or "tik tok" in probe:
 		return "tiktok_ads"
-	if "ctv" in probe or "cong tac vien" in probe or "gioi thieu" in probe:
+	if (
+		"ctv" in tokens
+		or "ctv" in probe
+		or "cong tac vien" in probe
+		or "gioi thieu" in probe
+		or "collaborator" in probe
+		or "referral" in probe
+	):
 		return "ctv_referral"
-	if "cham soc lai" in probe or "recare" in probe or "da nghi" in probe:
+	if (
+		"cham soc lai" in probe
+		or "cham lai" in probe
+		or "recare" in probe
+		or "re care" in probe
+		or "da nghi" in probe
+		or "nld cu" in probe
+		or "lao dong cu" in probe
+		or "ung vien cu" in probe
+		or "tuyen lai" in probe
+	):
 		return "resigned_recare"
-	if "tu khai thac" in probe or "self" in probe:
+	if (
+		"tu khai thac" in probe
+		or "self sourced" in probe
+		or probe == "self"
+		or "cskh tu tim" in probe
+		or "tu tim nguon" in probe
+	):
 		return "self_sourced"
+	return None
+
+
+def normalize_source_group(raw_group: str | None, raw_source_text: str | None = None) -> str:
+	"""Map canonical code or accented/unaccented Vietnamese source label to `VALID_SOURCE_GROUPS` (`F-MKT-09`)."""
+	grp = str(raw_group or "").strip()
+	if grp in VALID_SOURCE_GROUPS and grp != "other":
+		return grp
+	txt = str(raw_source_text or "").strip()
+	if txt in VALID_SOURCE_GROUPS and txt != "other":
+		return txt
+	for candidate in (txt, "" if grp == "other" else grp):
+		if not candidate:
+			continue
+		matched = _match_folded_source_group(_fold_vn_for_match(candidate))
+		if matched:
+			return matched
 	return "other"
 
 
