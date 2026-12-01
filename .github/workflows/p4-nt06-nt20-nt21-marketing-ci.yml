@@ -8,7 +8,7 @@
 #   - All `actions/checkout@v4` steps enforce `persist-credentials: false`.
 #   - Split checkouts:
 #       1) Workflow & CI probe scripts -> `$GITHUB_WORKSPACE` (mounted read-only at `/ci-probes`)
-#       2) Pinned application commit `db0c251b951471e2d47943e750f886298409b8b1` -> `app/`
+#       2) Pinned application commit `73a3e2f674cdece41f9c4d1ce4f365301b4c3994` -> `app/`
 #          (mounted read-only at `/src`, verified 100% clean & matching tree SHAs).
 #   - Ephemeral random per-job credentials (`openssl rand -hex 24`) redacted before upload.
 
@@ -23,7 +23,7 @@ on:
       app_commit_sha:
         description: "Application commit SHA under test (must match pinned SHA)"
         required: true
-        default: "db0c251b951471e2d47943e750f886298409b8b1"
+        default: "73a3e2f674cdece41f9c4d1ce4f365301b4c3994"
 
 permissions:
   contents: read
@@ -33,9 +33,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PINNED_APP_SHA: "db0c251b951471e2d47943e750f886298409b8b1"
-  PINNED_APPS_TREE_SHA: "7bbe9c4812cb009297aa893ae28866e487a3958e"
-  PINNED_CSKH_TREE_SHA: "bb3adee9adcae31d35d58d5f2a63f9ab591db920"
+  PINNED_APP_SHA: "73a3e2f674cdece41f9c4d1ce4f365301b4c3994"
+  PINNED_APPS_TREE_SHA: "0193f2f1bd3be75609ec3439df62ef597df41411"
+  PINNED_CSKH_TREE_SHA: "864841bfb1cdc1c7e5e236f84531176a0d0a5742"
   MARIADB_IMAGE: "mariadb:11.8@sha256:f16d7a344413e519dff518f27bdb221388f84b0d274c97c4fb5f2cb0dc1b34fa"
   REDIS_IMAGE: "redis:8.6-alpine@sha256:ac2da09bc822f325a9f68f533120b86fa39c1b8db46b3aa7c1bbea7fdfd4fcba"
   BENCH_IMAGE: "frappe/bench:v5.31.0@sha256:3b75943bf00a1db92723d99ec34fbfa92f4b67b9b643ae1e96750899b7fbd980"
@@ -692,14 +692,86 @@ jobs:
           "${compose[@]}" exec -T -u root bench chown -R frappe:frappe /workspace
           "${compose[@]}" exec -T bench bash /src/deploy/dev/bootstrap.sh
           "${compose[@]}" exec -T bench bash /src/deploy/dev/seed/run-seed.sh
-          "${compose[@]}" exec -T -w /workspace/frappe-bench/sites bench bash -lc '
-            mkdir -p /tmp/nt21-evidence
-            /workspace/frappe-bench/env/bin/python /ci-probes/nt21_backup_restore_verify.py \
-              --mode prepare-source \
-              --src-site nt21-src.localhost \
-              --bench-dir /workspace/frappe-bench \
-              --manifest /tmp/nt21-evidence/nt21-src-manifest.json
-          '
+          "${compose[@]}" exec -T -w /workspace/frappe-bench/sites bench bash -s <<'EOF'
+          set -euo pipefail
+          mkdir -p /tmp/nt21-evidence
+
+          snap_src_counts() {
+            cd /workspace/frappe-bench/sites
+            /workspace/frappe-bench/env/bin/python - "$1" <<'PY'
+          import json
+          import sys
+          import frappe
+
+          phase = sys.argv[1]
+          frappe.init(site="nt21-src.localhost", sites_path="/workspace/frappe-bench/sites")
+          frappe.connect()
+          try:
+              doctypes = (
+                  "CRM Lead",
+                  "CSKH Worker Phone",
+                  "CSKH Identity Index",
+                  "CSKH Active Claim",
+                  "CSKH Work Item",
+              )
+              print(json.dumps({"phase": phase, "counts": {dt: int(frappe.db.count(dt)) for dt in doctypes}}, sort_keys=True))
+          finally:
+              frappe.destroy()
+          PY
+          }
+
+          pre_migrate_json="$(snap_src_counts post_seed_pre_migrate)"
+          cd /workspace/frappe-bench
+          bench --site nt21-src.localhost migrate
+          post_m1_json="$(snap_src_counts post_migrate_1)"
+          bench --site nt21-src.localhost migrate
+          post_m2_json="$(snap_src_counts post_migrate_2)"
+
+          cd /workspace/frappe-bench/sites
+          /workspace/frappe-bench/env/bin/python /ci-probes/nt21_backup_restore_verify.py \
+            --mode prepare-source \
+            --src-site nt21-src.localhost \
+            --bench-dir /workspace/frappe-bench \
+            --manifest /tmp/nt21-evidence/nt21-src-manifest.json
+
+          /workspace/frappe-bench/env/bin/python - "$pre_migrate_json" "$post_m1_json" "$post_m2_json" /tmp/nt21-evidence/nt21-src-manifest.json /tmp/nt21-evidence/nt21-src-migrate-idempotency.json <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          pre = json.loads(sys.argv[1])
+          m1 = json.loads(sys.argv[2])
+          m2 = json.loads(sys.argv[3])
+          manifest = json.loads(Path(sys.argv[4]).read_text(encoding="utf-8"))
+          src_counts = manifest["src_counts"]
+
+          assert pre["counts"]["CRM Lead"] > 0, f"Expected seeded CRM Leads before migrate: {pre}"
+          assert m1["counts"]["CSKH Worker Phone"] >= m1["counts"]["CRM Lead"], (
+              f"after_migrate backfill incomplete after 1st migrate: {m1}"
+          )
+          assert m1["counts"]["CSKH Worker Phone"] > pre["counts"]["CSKH Worker Phone"], (
+              f"after_migrate did not backfill CSKH Worker Phone after run-seed: pre={pre}, m1={m1}"
+          )
+          assert m2["counts"] == m1["counts"], (
+              f"Repeated migrate on source site was NOT idempotent: m1={m1}, m2={m2}"
+          )
+          assert src_counts["CSKH Worker Phone"] >= src_counts["CRM Lead"] > 0, (
+              f"Source manifest CSKH Worker Phone shortfall before backup: {src_counts}"
+          )
+
+          out = {
+              "pre_migrate": pre["counts"],
+              "post_migrate_1": m1["counts"],
+              "post_migrate_2": m2["counts"],
+              "backfilled_worker_phones": m1["counts"]["CSKH Worker Phone"] - pre["counts"]["CSKH Worker Phone"],
+              "repeated_migrate_idempotent": True,
+              "manifest_crm_lead": src_counts["CRM Lead"],
+              "manifest_worker_phone": src_counts["CSKH Worker Phone"],
+          }
+          Path(sys.argv[5]).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+          print("[NT21][prepare-source] Source backfill & repeated migrate idempotency OK:", json.dumps(out))
+          PY
+          EOF
 
       - name: "Backup source site with public & private files"
         id: backup
