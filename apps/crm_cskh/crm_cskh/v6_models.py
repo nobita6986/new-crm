@@ -521,13 +521,53 @@ def ensure_v6_indexes() -> None:
 	lookups = {
 		"CSKH Work Item": (
 			(("status", "assigned_to", "next_action_due"), "cskh_wi_status_owner_due_idx"),
+			(("status", "assigned_to", "attempt_count"), "cskh_wi_active_cov_idx"),
 			(("assigned_at", "cycle_source_group"), "cskh_wi_opened_src_idx"),
+			(("lead", "assigned_at", "creation"), "cskh_wi_lead_opened_idx"),
+			(
+				("assigned_at", "assigned_to", "owner_at_close", "closed_by", "status", "cycle_source_group"),
+				"cskh_wi_opened_cov_idx",
+			),
+			(("assigned_at", "creation", "assigned_to", "owner_at_close"), "cskh_wi_create_null_idx"),
+			(("has_gt7d_milestone", "assigned_to"), "cskh_wi_gt7d_idx"),
+			(("cycle_source_group",), "cskh_wi_cyc_src_idx"),
+			(("assigned_to",), "cskh_wi_assg_idx"),
+			(("owner_at_close",), "cskh_wi_oac_idx"),
+			(("campaign",), "cskh_wi_camp_idx"),
+			(("referrer",), "cskh_wi_ref_idx"),
+			(("target_factory",), "cskh_wi_factory_idx"),
 		),
+		"CSKH Contact Attempt": (
+			(
+				(
+					"occurred_at",
+					"performed_by",
+					"work_item",
+					"lead",
+					"connected_snapshot",
+					"contact_attempt_snapshot",
+				),
+				"cskh_att_occ_cov_idx",
+			),
+			(
+				(
+					"performed_by",
+					"occurred_at",
+					"work_item",
+					"lead",
+					"connected_snapshot",
+					"contact_attempt_snapshot",
+				),
+				"cskh_att_perf_occ_cov_idx",
+			),
+		),
+		"CSKH Attempt Correction": ((("attempt", "action", "status"), "cskh_ac_att_act_idx"),),
 		"CSKH Worker Phone": (
 			(("lead", "is_active"), "cskh_wp_lead_active_idx"),
 			(("normalized_phone", "is_active"), "cskh_wp_phone_active_idx"),
 		),
 		"CSKH Interview Appointment": (
+			(("creation", "owner_user"), "cskh_iv_cre_owner_idx"),
 			(("scheduled_at", "status", "owner_user"), "cskh_iv_sched_owner_idx"),
 			(("attended_at", "status", "result_owner"), "cskh_iv_att_owner_idx"),
 		),
@@ -535,17 +575,37 @@ def ensure_v6_indexes() -> None:
 			(("expected_start_date", "status", "owner_user"), "cskh_ja_exp_owner_idx"),
 		),
 		"CSKH Placement": (
+			(("work_item", "has_effective_milestone", "employment_status"), "cskh_plc_wi_cov_idx"),
 			(("actual_start_date", "owner_at_placement", "employment_status"), "cskh_plc_cohort_idx"),
 			(("employment_status", "expected_milestone_check_date"), "cskh_plc_verdue_idx"),
+			(("closure_type", "resigned_date", "owner_at_placement"), "cskh_plc_res_idx"),
+			(("receiving_company",), "cskh_plc_comp_idx"),
+			(("owner_at_placement", "receiving_company"), "cskh_plc_own_comp_idx"),
 		),
 		"CSKH Workday Confirmation": ((("placement", "check_date"), "cskh_wdc_plc_chk_idx"),),
-		"CSKH Milestone Event": ((("status", "confirmed_at", "credited_owner"), "cskh_mse_period_idx"),),
+		"CSKH Milestone Event": (
+			(("status", "confirmed_at", "credited_owner"), "cskh_mse_period_idx"),
+			(("placement", "status", "credited_owner"), "cskh_mse_plc_st_idx"),
+		),
 		"CSKH Phone Conflict": ((("status", "normalized_phone"), "cskh_pc_status_phone_idx"),),
 	}
 	for dt, specs in lookups.items():
 		if frappe.db.table_exists(dt):
 			for fields, idx_name in specs:
 				_safe_add_index(dt, fields, idx_name)
+
+	if frappe.db.table_exists("CRM Lead") and frappe.db.has_column("CRM Lead", "creation"):
+		_safe_add_index("CRM Lead", ("creation",), "cskh_lead_creation_idx")
+	if (
+		frappe.db.table_exists("CRM Task")
+		and frappe.db.has_column("CRM Task", "cskh_is_followup")
+		and frappe.db.has_column("CRM Task", "cskh_work_item")
+	):
+		_safe_add_index(
+			"CRM Task",
+			("cskh_is_followup", "due_date", "status", "assigned_to", "cskh_work_item"),
+			"cskh_task_due_cov_idx",
+		)
 
 
 def ensure_v6_seeds() -> None:

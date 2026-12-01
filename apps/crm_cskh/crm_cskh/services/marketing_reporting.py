@@ -387,6 +387,72 @@ def _user_in_scope(user_id: str | None, spec: MarketingFilterSpec) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _is_mariadb() -> bool:
+	return str(getattr(frappe.db, "db_type", "") or "").lower() == "mariadb"
+
+
+def _sql_is_empty_dt(col_sql: str) -> str:
+	if _is_mariadb():
+		return f"{col_sql} is null"
+	return f"({col_sql} is null or {col_sql} = '')"
+
+
+def _sql_non_empty_dt(col_sql: str) -> str:
+	if _is_mariadb():
+		return f"{col_sql} is not null"
+	return f"({col_sql} is not null and {col_sql} != '')"
+
+
+def _sql_dt_coalesce(primary_sql: str, fallback_sql: str) -> str:
+	if _is_mariadb():
+		return f"coalesce({primary_sql}, {fallback_sql})"
+	return f"coalesce(nullif({primary_sql}, ''), {fallback_sql})"
+
+
+def _sql_opened_dt_expr(alias: str = "wi") -> str:
+	return _sql_dt_coalesce(f"`{alias}`.`assigned_at`", f"`{alias}`.`creation`")
+
+
+def _sql_opened_dt_range_pred(alias: str, p_start_str: str, p_end_str: str) -> tuple[str, list[object]]:
+	"""SARGable `[p_start, p_end)` filter for `coalesce(assigned_at, creation)` unlocking index range scans."""
+	a_col = f"`{alias}`.`assigned_at`"
+	c_col = f"`{alias}`.`creation`"
+	non_empty_a = _sql_non_empty_dt(a_col)
+	empty_a = _sql_is_empty_dt(a_col)
+	pred = (
+		f"(({non_empty_a} and {a_col} >= %s and {a_col} < %s) "
+		f"or ({empty_a} and {c_col} >= %s and {c_col} < %s))"
+	)
+	return pred, [p_start_str, p_end_str, p_start_str, p_end_str]
+
+
+def _spec_needs_lead_join(spec: MarketingFilterSpec) -> bool:
+	return bool(spec.initial_source_group)
+
+
+def _spec_needs_plc_join(spec: MarketingFilterSpec) -> bool:
+	return bool(spec.referrer or spec.receiving_unit or spec.receiving_company or spec.industrial_zone)
+
+
+def _ever_gt7d_keys_join_sql(has_plc: bool, has_ms: bool, has_wi_ms_col: bool) -> str | None:
+	"""Derived UNION of `CSKH Work Item` keys that have reached `>7d` via flag or effective milestone."""
+	branches: list[str] = []
+	if has_wi_ms_col:
+		branches.append(
+			"select `wi_g`.`name` as `wi_name` from `tabCSKH Work Item` `wi_g` where `wi_g`.`has_gt7d_milestone` = 1"
+		)
+	if has_plc and has_ms:
+		branches.append(
+			"select `p_g`.`work_item` as `wi_name` from `tabCSKH Milestone Event` `ms_g` "
+			"inner join `tabCSKH Placement` `p_g` on `p_g`.`name` = `ms_g`.`placement` "
+			"where `ms_g`.`status` = 'effective'"
+		)
+	if not branches:
+		return None
+	union_sql = "\nunion\n".join(branches)
+	return f"inner join (\n{union_sql}\n) `gt7d_keys` on `gt7d_keys`.`wi_name` = `wi`.`name`"
+
+
 def _col(doctype: str, alias: str, field: str, default_sql: str = "null") -> str:
 	if frappe.db.table_exists(doctype) and frappe.db.has_column(doctype, field):
 		return f"`{alias}`.`{field}`"
@@ -432,13 +498,13 @@ def _sql_cohort_bucket_expr(
 	plc_alias: str = "p", ms_alias: str = "ms", *, as_of_iso: str
 ) -> tuple[str, list[object]]:
 	"""Canonical SQL `CASE` classifying `CSKH Placement` into mutually exclusive `A | B | C | D` (`NT16`, `NT17`)."""
+	non_empty_chk = _sql_non_empty_dt(f"`{plc_alias}`.`expected_milestone_check_date`")
 	expr = f"""(case
 		when `{ms_alias}`.`name` is not null or coalesce(`{plc_alias}`.`has_effective_milestone`, 0) = 1 then 'A'
 		when coalesce(`{plc_alias}`.`employment_status`, 'working') = 'resigned'
 			and coalesce(`{plc_alias}`.`closure_type`, '') in ('resigned_before_milestone', 'transferred_factory') then 'B'
 		when coalesce(`{plc_alias}`.`closure_type`, '') = 'resigned_unverified' then 'D'
-		when `{plc_alias}`.`expected_milestone_check_date` is not null
-			and `{plc_alias}`.`expected_milestone_check_date` != ''
+		when {non_empty_chk}
 			and `{plc_alias}`.`expected_milestone_check_date` <= %s then 'D'
 		else 'C'
 	end)"""
@@ -589,17 +655,20 @@ def _append_redaction_safe_search_sql(
 
 def _base_cycle_joins_sql(
 	*,
+	include_lead: bool = True,
 	include_plc: bool = True,
 	include_eff_ms: bool = True,
 	plc_inner: bool = False,
+	lead_inner: bool = False,
 ) -> str:
-	has_lead = frappe.db.table_exists("CRM Lead")
+	has_lead = include_lead and frappe.db.table_exists("CRM Lead")
 	has_plc = include_plc and frappe.db.table_exists("CSKH Placement")
 	has_ms = has_plc and include_eff_ms and frappe.db.table_exists("CSKH Milestone Event")
 
 	parts = []
 	if has_lead:
-		parts.append("left join `tabCRM Lead` `l` on `l`.`name` = `wi`.`lead`")
+		l_kw = "inner join" if lead_inner else "left join"
+		parts.append(f"{l_kw} `tabCRM Lead` `l` on `l`.`name` = `wi`.`lead`")
 	if has_plc:
 		join_kw = "inner join" if plc_inner else "left join"
 		parts.append(f"{join_kw} `tabCSKH Placement` `p` on `p`.`work_item` = `wi`.`name`")
@@ -622,6 +691,7 @@ class _MetricSqlPlan:
 	has_plc_join: bool
 	has_ms_join: bool
 	extra_select_sql: str = ""
+	agg_from_sql: str = ""
 
 
 def _resolve_metric_key(raw_key: str) -> str:
@@ -652,13 +722,18 @@ def _build_metric_sql_plan(
 	as_of_dt_str = eff_spec.as_of_dt.strftime("%Y-%m-%d %H:%M:%S")
 	as_of_d_str = eff_spec.as_of_date.isoformat()
 
+	has_lead = frappe.db.table_exists("CRM Lead")
 	has_plc = frappe.db.table_exists("CSKH Placement")
 	has_ms = has_plc and frappe.db.table_exists("CSKH Milestone Event")
+	has_search = bool(search and str(search).strip())
+	need_lead_dim = has_search or _spec_needs_lead_join(eff_spec)
+	need_plc_dim = has_search or _spec_needs_plc_join(eff_spec)
+	has_dnc_col = has_lead and frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
 	dnc_col = _col("CRM Lead", "l", "cskh_do_not_contact", "0")
 	owner_close_col = _col("CSKH Work Item", "wi", "owner_at_close", "''")
 	closed_by_col = _col("CSKH Work Item", "wi", "closed_by", "''")
 	hist_owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), nullif({closed_by_col}, ''), '')"
-	opened_dt_expr = "coalesce(nullif(`wi`.`assigned_at`, ''), `wi`.`creation`)"
+	opened_dt_expr = _sql_opened_dt_expr("wi")
 
 	clauses: list[str] = ["1=1"]
 	params: list[object] = []
@@ -676,28 +751,43 @@ def _build_metric_sql_plan(
 		"uncontacted_active_cycles_now",
 		"ever_gt7d_historical",
 	):
+		extra_from_parts: list[str] = []
 		from_sql = f"`tabCSKH Work Item` `wi`\n{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
 		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
 
+		need_lead_agg = need_lead_dim
+		need_plc_agg = need_plc_dim
+		need_ms_agg = False
+		lead_inner_agg = False
+
 		if resolved_key == "new_workers_in_period":
-			if not frappe.db.table_exists("CRM Lead"):
+			if not has_lead:
 				return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+			from_sql = (
+				"`tabCSKH Work Item` `wi`\n"
+				f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True, lead_inner=True)}"
+			)
+			need_lead_agg = True
+			lead_inner_agg = True
 			attr_expr = hist_owner_expr
-			clauses.append(f"{opened_dt_expr} >= %s and {opened_dt_expr} < %s")
-			params.extend([p_start_str, p_end_str])
+			opened_pred, opened_params = _sql_opened_dt_range_pred("wi", p_start_str, p_end_str)
+			clauses.append(opened_pred)
+			params.extend(opened_params)
 			clauses.append("`l`.`creation` >= %s and `l`.`creation` < %s")
 			params.extend([p_start_str, p_end_str])
 			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
 			# Deduplicate 1 row per `lead` in SQL (earliest opened qualifying cycle in period)
 			sub_clauses: list[str] = ["`wi_d`.`lead` = `wi`.`lead`"]
 			sub_params: list[object] = []
-			sub_opened = "coalesce(nullif(`wi_d`.`assigned_at`, ''), `wi_d`.`creation`)"
-			sub_clauses.append(f"{sub_opened} >= %s and {sub_opened} < %s")
-			sub_params.extend([p_start_str, p_end_str])
+			sub_opened = _sql_opened_dt_expr("wi_d")
+			sub_opened_pred, sub_opened_params = _sql_opened_dt_range_pred("wi_d", p_start_str, p_end_str)
+			sub_clauses.append(sub_opened_pred)
+			sub_params.extend(sub_opened_params)
 			sub_owner_close = _col("CSKH Work Item", "wi_d", "owner_at_close", "''")
 			sub_closed_by = _col("CSKH Work Item", "wi_d", "closed_by", "''")
 			sub_hist_owner = f"coalesce(nullif(`wi_d`.`assigned_to`, ''), nullif({sub_owner_close}, ''), nullif({sub_closed_by}, ''), '')"
 			_append_owner_scope_sql(sub_clauses, sub_params, sub_hist_owner, eff_spec)
+			sub_has_plc = has_plc and _spec_needs_plc_join(eff_spec)
 			_append_dimension_filters_sql(
 				sub_clauses,
 				sub_params,
@@ -705,10 +795,10 @@ def _build_metric_sql_plan(
 				wi_alias="wi_d",
 				lead_alias="l",
 				plc_alias="p_d",
-				has_plc_join=has_plc,
+				has_plc_join=sub_has_plc,
 			)
 			plc_sub_join = (
-				"left join `tabCSKH Placement` `p_d` on `p_d`.`work_item` = `wi_d`.`name`" if has_plc else ""
+				"left join `tabCSKH Placement` `p_d` on `p_d`.`work_item` = `wi_d`.`name`" if sub_has_plc else ""
 			)
 			clauses.append(
 				f"`wi`.`name` = (select `wi_d`.`name` from `tabCSKH Work Item` `wi_d` {plc_sub_join} "
@@ -726,8 +816,9 @@ def _build_metric_sql_plan(
 			"cycle_conversion:closed_without_gt7d",
 		):
 			attr_expr = hist_owner_expr
-			clauses.append(f"{opened_dt_expr} >= %s and {opened_dt_expr} < %s")
-			params.extend([p_start_str, p_end_str])
+			opened_pred, opened_params = _sql_opened_dt_range_pred("wi", p_start_str, p_end_str)
+			clauses.append(opened_pred)
+			params.extend(opened_params)
 			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
 			has_gt7d_sql = (
 				"(`ms`.`name` is not null or coalesce(`p`.`has_effective_milestone`, 0) = 1)"
@@ -743,40 +834,70 @@ def _build_metric_sql_plan(
 				if not has_plc:
 					return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
 				clauses.append("`p`.`name` is not null")
+				need_plc_agg = True
 			elif resolved_key == "cycle_conversion:gt7d":
 				clauses.append(has_gt7d_sql)
+				need_plc_agg = need_plc_agg or has_plc
+				need_ms_agg = has_ms
 			elif resolved_key == "cycle_conversion:in_progress":
 				clauses.append(f"(not ({has_gt7d_sql}) and ({in_prog_sql}))")
+				need_plc_agg = need_plc_agg or has_plc
+				need_ms_agg = has_ms
 			elif resolved_key == "cycle_conversion:closed_without_gt7d":
 				clauses.append(f"(not ({has_gt7d_sql}) and not ({in_prog_sql}))")
+				need_plc_agg = need_plc_agg or has_plc
+				need_ms_agg = has_ms
 			order_by = f"{opened_dt_expr} desc, `wi`.`name` desc"
 
 		elif resolved_key in ("active_cycles_now", "uncontacted_active_cycles_now"):
 			attr_expr = "coalesce(`wi`.`assigned_to`, '')"
 			clauses.append("`wi`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold')")
 			clauses.append(f"coalesce({dnc_col}, 0) = 0")
+			need_lead_agg = need_lead_agg or has_dnc_col
 			if resolved_key == "uncontacted_active_cycles_now":
 				clauses.append("coalesce(`wi`.`attempt_count`, 0) = 0")
 			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
-			order_by = "coalesce(`wi`.`assigned_at`, `wi`.`creation`) desc, `wi`.`name` desc"
+			order_by = f"{opened_dt_expr} desc, `wi`.`name` desc"
 
 		else:  # ever_gt7d_historical
-			wi_ms_col = _col("CSKH Work Item", "wi", "has_gt7d_milestone", "0")
+			has_wi_ms_col = frappe.db.has_column("CSKH Work Item", "has_gt7d_milestone")
+			gt7d_join = _ever_gt7d_keys_join_sql(has_plc, has_ms, has_wi_ms_col)
+			if not gt7d_join:
+				return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
+			extra_from_parts.append(gt7d_join)
+			from_sql = f"`tabCSKH Work Item` `wi`\n{gt7d_join}\n{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+			need_plc_agg = need_plc_agg or has_plc
+			need_ms_agg = has_ms
 			if has_ms:
 				attr_expr = f"coalesce(nullif(`ms`.`credited_owner`, ''), nullif(`p`.`owner_at_placement`, ''), {hist_owner_expr})"
-				clauses.append(f"(`ms`.`name` is not null or coalesce({wi_ms_col}, 0) = 1)")
 			elif has_plc:
 				attr_expr = f"coalesce(nullif(`p`.`owner_at_placement`, ''), {hist_owner_expr})"
-				clauses.append(f"coalesce({wi_ms_col}, 0) = 1")
 			else:
 				attr_expr = hist_owner_expr
-				clauses.append(f"coalesce({wi_ms_col}, 0) = 1")
 			_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
 			order_by = "`wi`.`creation` desc, `wi`.`name` desc"
 
 		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
+		agg_joins = _base_cycle_joins_sql(
+			include_lead=need_lead_agg,
+			include_plc=need_plc_agg,
+			include_eff_ms=need_ms_agg,
+			lead_inner=lead_inner_agg,
+		)
+		agg_from_sql = "\n".join(
+			p_sql for p_sql in ("`tabCSKH Work Item` `wi`", *extra_from_parts, agg_joins) if p_sql
+		)
 		return _MetricSqlPlan(
-			True, from_sql, " and ".join(clauses), params, attr_expr, "null", order_by, has_plc, has_ms
+			True,
+			from_sql,
+			" and ".join(clauses),
+			params,
+			attr_expr,
+			"null",
+			order_by,
+			has_plc,
+			has_ms,
+			agg_from_sql=agg_from_sql,
 		)
 
 	# --- Family 2: Contact Attempts in period (`performed_by`) ---
@@ -792,6 +913,18 @@ def _build_metric_sql_plan(
 			"`tabCSKH Contact Attempt` `att`\n"
 			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `att`.`work_item`\n"
 			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		)
+		agg_joins = _base_cycle_joins_sql(
+			include_lead=need_lead_dim, include_plc=need_plc_dim, include_eff_ms=False
+		)
+		agg_from_sql = "\n".join(
+			p_sql
+			for p_sql in (
+				"`tabCSKH Contact Attempt` `att`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `att`.`work_item`",
+				agg_joins,
+			)
+			if p_sql
 		)
 		att_snap_col = _col("CSKH Contact Attempt", "att", "contact_attempt_snapshot", "1")
 		conn_snap_col = _col("CSKH Contact Attempt", "att", "connected_snapshot", "0")
@@ -827,11 +960,12 @@ def _build_metric_sql_plan(
 					f"coalesce({_col('CSKH Contact Attempt', 'att2', 'connected_snapshot', '0')}, 0) = 1"
 				)
 			_append_owner_scope_sql(sub_c, sub_p, "coalesce(`att2`.`performed_by`, '')", eff_spec)
+			sub_has_plc = has_plc and _spec_needs_plc_join(eff_spec)
 			_append_dimension_filters_sql(
-				sub_c, sub_p, eff_spec, wi_alias="wi2", lead_alias="l", plc_alias="p2", has_plc_join=has_plc
+				sub_c, sub_p, eff_spec, wi_alias="wi2", lead_alias="l", plc_alias="p2", has_plc_join=sub_has_plc
 			)
 			plc2_join = (
-				"left join `tabCSKH Placement` `p2` on `p2`.`work_item` = `wi2`.`name`" if has_plc else ""
+				"left join `tabCSKH Placement` `p2` on `p2`.`work_item` = `wi2`.`name`" if sub_has_plc else ""
 			)
 			clauses.append(
 				f"`att`.`name` = (select `att2`.`name` from `tabCSKH Contact Attempt` `att2` "
@@ -860,6 +994,7 @@ def _build_metric_sql_plan(
 			has_plc,
 			has_ms,
 			extra_select_sql=extra_sel,
+			agg_from_sql=agg_from_sql,
 		)
 
 	# --- Family 3: Follow-up & Care Tasks (`CRM Task`) ---
@@ -875,9 +1010,22 @@ def _build_metric_sql_plan(
 			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `t`.`cskh_work_item`\n"
 			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
 		)
+		need_lead_task = need_lead_dim or (resolved_key == "tasks_overdue_now" and has_dnc_col)
+		agg_joins = _base_cycle_joins_sql(
+			include_lead=need_lead_task, include_plc=need_plc_dim, include_eff_ms=False
+		)
+		agg_from_sql = "\n".join(
+			p_sql
+			for p_sql in (
+				"`tabCRM Task` `t`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `t`.`cskh_work_item`",
+				agg_joins,
+			)
+			if p_sql
+		)
 		attr_expr = "coalesce(nullif(`t`.`assigned_to`, ''), nullif(`wi`.`assigned_to`, ''), '')"
-		clauses.append("coalesce(`t`.`cskh_is_followup`, 0) = 1")
-		clauses.append("`t`.`due_date` is not null and `t`.`due_date` != ''")
+		clauses.append("`t`.`cskh_is_followup` = 1")
+		clauses.append(_sql_non_empty_dt("`t`.`due_date`"))
 		_append_owner_scope_sql(clauses, params, attr_expr, eff_spec)
 		_append_dimension_filters_sql(clauses, params, eff_spec, has_plc_join=has_plc)
 
@@ -893,7 +1041,7 @@ def _build_metric_sql_plan(
 			clauses.append("`t`.`due_date` >= %s and `t`.`due_date` < %s")
 			params.extend([p_start_str, p_end_str])
 			clauses.append("`t`.`status` = 'Done'")
-			clauses.append("coalesce(nullif(`t`.`modified`, ''), `t`.`due_date`) <= `t`.`due_date`")
+			clauses.append(f"{_sql_dt_coalesce('`t`.`modified`', '`t`.`due_date`')} <= `t`.`due_date`")
 
 		_append_redaction_safe_search_sql(clauses, params, search, eff_spec, has_plc_join=has_plc)
 		extra_sel = ", `t`.`name` as `extra_task_id`, `t`.`due_date` as `extra_due_date`, `t`.`status` as `extra_task_status`"
@@ -908,6 +1056,7 @@ def _build_metric_sql_plan(
 			has_plc,
 			has_ms,
 			extra_select_sql=extra_sel,
+			agg_from_sql=agg_from_sql,
 		)
 
 	# --- Family 4: Interview Appointments (`NT11`) ---
@@ -925,8 +1074,21 @@ def _build_metric_sql_plan(
 			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `iv`.`work_item`\n"
 			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
 		)
+		agg_joins = _base_cycle_joins_sql(
+			include_lead=need_lead_dim, include_plc=need_plc_dim, include_eff_ms=False
+		)
+		agg_from_sql = "\n".join(
+			p_sql
+			for p_sql in (
+				"`tabCSKH Interview Appointment` `iv`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `iv`.`work_item`",
+				agg_joins,
+			)
+			if p_sql
+		)
 		iv_owner_expr = "coalesce(nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
 		res_owner_expr = "coalesce(nullif(`iv`.`result_owner`, ''), nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		non_empty_att = _sql_non_empty_dt("`iv`.`attended_at`")
 		if resolved_key == "interviews_created_in_period":
 			attr_expr = iv_owner_expr
 			clauses.append("`iv`.`creation` >= %s and `iv`.`creation` < %s")
@@ -938,23 +1100,17 @@ def _build_metric_sql_plan(
 			params.extend([p_start_str, p_end_str])
 		elif resolved_key == "interviews_attended_passed_in_period":
 			attr_expr = res_owner_expr
-			clauses.append(
-				"`iv`.`status` = 'passed' and `iv`.`attended_at` is not null and `iv`.`attended_at` != ''"
-			)
+			clauses.append(f"`iv`.`status` = 'passed' and {non_empty_att}")
 			clauses.append("`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s")
 			params.extend([p_start_str, p_end_str])
 		elif resolved_key == "interviews_attended_failed_in_period":
 			attr_expr = res_owner_expr
-			clauses.append(
-				"`iv`.`status` = 'failed' and `iv`.`attended_at` is not null and `iv`.`attended_at` != ''"
-			)
+			clauses.append(f"`iv`.`status` = 'failed' and {non_empty_att}")
 			clauses.append("`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s")
 			params.extend([p_start_str, p_end_str])
 		else:  # interviews_attended_actual_in_period (passed + failed)
 			attr_expr = res_owner_expr
-			clauses.append(
-				"`iv`.`status` in ('passed', 'failed') and `iv`.`attended_at` is not null and `iv`.`attended_at` != ''"
-			)
+			clauses.append(f"`iv`.`status` in ('passed', 'failed') and {non_empty_att}")
 			clauses.append("`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s")
 			params.extend([p_start_str, p_end_str])
 
@@ -975,6 +1131,7 @@ def _build_metric_sql_plan(
 			has_plc,
 			has_ms,
 			extra_select_sql=extra_sel,
+			agg_from_sql=agg_from_sql,
 		)
 
 	# --- Family 5: Joining Appointments (`NT11`) ---
@@ -985,6 +1142,18 @@ def _build_metric_sql_plan(
 			"`tabCSKH Joining Appointment` `ja`\n"
 			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `ja`.`work_item`\n"
 			f"{_base_cycle_joins_sql(include_plc=True, include_eff_ms=True)}"
+		)
+		agg_joins = _base_cycle_joins_sql(
+			include_lead=need_lead_dim, include_plc=need_plc_dim, include_eff_ms=False
+		)
+		agg_from_sql = "\n".join(
+			p_sql
+			for p_sql in (
+				"`tabCSKH Joining Appointment` `ja`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `ja`.`work_item`",
+				agg_joins,
+			)
+			if p_sql
 		)
 		attr_expr = "coalesce(nullif(`ja`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
 		clauses.append("coalesce(`ja`.`status`, '') != 'canceled'")
@@ -1003,6 +1172,7 @@ def _build_metric_sql_plan(
 			"`ja`.`expected_start_date` desc, `ja`.`name` desc",
 			has_plc,
 			has_ms,
+			agg_from_sql=agg_from_sql,
 		)
 
 	# --- Family 6: Actual Placements & Cohort A / B / C / D (`NT16`, `NT17`, `F-MKT-06`) ---
@@ -1023,7 +1193,7 @@ def _build_metric_sql_plan(
 			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
 		lead_join = (
 			"left join `tabCRM Lead` `l` on `l`.`name` = coalesce(`p`.`lead`, `wi`.`lead`)"
-			if frappe.db.table_exists("CRM Lead")
+			if has_lead
 			else ""
 		)
 		ms_join = (
@@ -1041,17 +1211,28 @@ def _build_metric_sql_plan(
 			)
 			if part
 		)
+		needs_ms_bucket = resolved_key not in ("new_placements_in_period", "resigned_before_milestone_in_period")
+		agg_from_sql = "\n".join(
+			part
+			for part in (
+				"`tabCSKH Placement` `p`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `p`.`work_item`",
+				lead_join if need_lead_dim else "",
+				ms_join if needs_ms_bucket else "",
+			)
+			if part
+		)
+		non_empty_chk = _sql_non_empty_dt("`p`.`expected_milestone_check_date`")
 		bucket_expr, bucket_params = (
 			_sql_cohort_bucket_expr("p", "ms", as_of_iso=as_of_d_str)
 			if has_ms
 			else (
-				"""(case
+				f"""(case
 					when coalesce(`p`.`has_effective_milestone`, 0) = 1 then 'A'
 					when coalesce(`p`.`employment_status`, 'working') = 'resigned'
 						and coalesce(`p`.`closure_type`, '') in ('resigned_before_milestone', 'transferred_factory') then 'B'
 					when coalesce(`p`.`closure_type`, '') = 'resigned_unverified' then 'D'
-					when `p`.`expected_milestone_check_date` is not null
-						and `p`.`expected_milestone_check_date` != ''
+					when {non_empty_chk}
 						and `p`.`expected_milestone_check_date` <= %s then 'D'
 					else 'C'
 				end)""",
@@ -1117,6 +1298,7 @@ def _build_metric_sql_plan(
 			"`p`.`actual_start_date` desc, `p`.`name` desc",
 			True,
 			has_ms,
+			agg_from_sql=agg_from_sql,
 		)
 
 	# --- Family 7: Effective Milestones confirmed in period (`credited_owner`) ---
@@ -1125,7 +1307,7 @@ def _build_metric_sql_plan(
 			return _MetricSqlPlan(False, "", "1=0", [], "''", "null", "`wi`.`name` asc", False, False)
 		lead_join = (
 			"left join `tabCRM Lead` `l` on `l`.`name` = coalesce(`p`.`lead`, `wi`.`lead`)"
-			if frappe.db.table_exists("CRM Lead")
+			if has_lead
 			else ""
 		)
 		from_sql = "\n".join(
@@ -1135,6 +1317,16 @@ def _build_metric_sql_plan(
 				"inner join `tabCSKH Placement` `p` on `p`.`name` = `ms`.`placement`",
 				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = coalesce(nullif(`ms`.`work_item`, ''), `p`.`work_item`)",
 				lead_join,
+			)
+			if part
+		)
+		agg_from_sql = "\n".join(
+			part
+			for part in (
+				"`tabCSKH Milestone Event` `ms`",
+				"inner join `tabCSKH Placement` `p` on `p`.`name` = `ms`.`placement`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = coalesce(nullif(`ms`.`work_item`, ''), `p`.`work_item`)",
+				lead_join if need_lead_dim else "",
 			)
 			if part
 		)
@@ -1155,6 +1347,7 @@ def _build_metric_sql_plan(
 			"`ms`.`confirmed_at` desc, `ms`.`name` desc",
 			True,
 			True,
+			agg_from_sql=agg_from_sql,
 		)
 
 	raise InvalidRequest(f"Mã chỉ số '{resolved_key}' không được hỗ trợ.")
@@ -1163,17 +1356,19 @@ def _build_metric_sql_plan(
 def _count_plan(plan: _MetricSqlPlan) -> int:
 	if not plan.available:
 		return 0
-	row = frappe.db.sql(f"select count(*) from {plan.from_sql} where {plan.where_sql}", tuple(plan.params))
+	from_sql = plan.agg_from_sql or plan.from_sql
+	row = frappe.db.sql(f"select count(*) from {from_sql} where {plan.where_sql}", tuple(plan.params))
 	return cint(row[0][0]) if row else 0
 
 
 def _group_count_by_staff(plan: _MetricSqlPlan) -> dict[str, int]:
 	if not plan.available:
 		return {}
+	from_sql = plan.agg_from_sql or plan.from_sql
 	rows = frappe.db.sql(
 		f"""
 		select {plan.attributed_user_expr} as `staff_user`, count(*) as `cnt`
-		from {plan.from_sql}
+		from {from_sql}
 		where {plan.where_sql}
 		group by {plan.attributed_user_expr}
 		""",
@@ -1471,7 +1666,7 @@ def _load_user_full_names(users: Iterable[str]) -> dict[str, str]:
 
 
 def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) -> dict[str, object]:
-	"""Populate UI dropdown/datalist options via lightweight `SELECT DISTINCT` scoped SQL queries."""
+	"""Populate UI dropdown/datalist options via lightweight index-backed `SELECT DISTINCT` queries."""
 	opt_teams: list[dict[str, str]] = []
 	if frappe.db.table_exists("CRM Sales Hierarchy"):
 		t_clauses = ["coalesce(`is_group`, 0) = 1"]
@@ -1511,11 +1706,105 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 			opt_camps_map[str(cp["name"])] = str(cp.get("title") or cp.get("code") or cp["name"])
 
 	if frappe.db.table_exists("CSKH Work Item"):
-		wi_clauses: list[str] = ["1=1"]
-		wi_params: list[object] = []
-		owner_close_col = _col("CSKH Work Item", "wi", "owner_at_close", "''")
-		owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), '')"
-		if spec.role_profile in ("team", "self") and spec.allowed_users is not None:
+		has_oac = frappe.db.has_column("CSKH Work Item", "owner_at_close")
+		has_csg = frappe.db.has_column("CSKH Work Item", "cycle_source_group")
+		has_ref = frappe.db.has_column("CSKH Work Item", "referrer")
+		has_tf = frappe.db.has_column("CSKH Work Item", "target_factory")
+		if spec.allowed_users is None:
+			# Global Admin/BOD dropdowns: single-column Loose Index Scans avoid full-table CASE/temp sorts
+			for ur in (
+				frappe.db.sql(
+					"select distinct `assigned_to` as `u` from `tabCSKH Work Item` "
+					"where `assigned_to` is not null and `assigned_to` != '' limit 200",
+					as_dict=True,
+				)
+				or []
+			):
+				if ur.get("u") and _user_in_scope(str(ur["u"]), spec):
+					opt_staff_set.add(str(ur["u"]))
+			if has_oac:
+				for ur in (
+					frappe.db.sql(
+						"select distinct `owner_at_close` as `u` from `tabCSKH Work Item` "
+						"where `owner_at_close` is not null and `owner_at_close` != '' limit 200",
+						as_dict=True,
+					)
+					or []
+				):
+					if ur.get("u") and _user_in_scope(str(ur["u"]), spec):
+						opt_staff_set.add(str(ur["u"]))
+
+			if has_csg:
+				for sr in (
+					frappe.db.sql(
+						"select distinct `cycle_source_group` as `sg` from `tabCSKH Work Item` "
+						"where `cycle_source_group` is not null and `cycle_source_group` != '' limit 20",
+						as_dict=True,
+					)
+					or []
+				):
+					if sr.get("sg"):
+						opt_sources.add(normalize_source_group(str(sr["sg"])))
+				cyc_src_sql = _sql_cycle_source_expr("wi")
+				for sr in (
+					frappe.db.sql(
+						f"select distinct {cyc_src_sql} as `sg` from `tabCSKH Work Item` `wi` "
+						"where (`wi`.`cycle_source_group` is null or `wi`.`cycle_source_group` = '') limit 50",
+						as_dict=True,
+					)
+					or []
+				):
+					if sr.get("sg"):
+						opt_sources.add(str(sr["sg"]))
+			else:
+				cyc_src_sql = _sql_cycle_source_expr("wi")
+				for sr in (
+					frappe.db.sql(
+						f"select distinct {cyc_src_sql} as `sg` from `tabCSKH Work Item` `wi` where 1=1 limit 50",
+						as_dict=True,
+					)
+					or []
+				):
+					if sr.get("sg"):
+						opt_sources.add(str(sr["sg"]))
+
+			if has_ref:
+				for rr in (
+					frappe.db.sql(
+						"select distinct `referrer` as `ref` from `tabCSKH Work Item` "
+						"where `referrer` is not null and `referrer` != '' limit 200",
+						as_dict=True,
+					)
+					or []
+				):
+					if rr.get("ref"):
+						opt_referrers.add(str(rr["ref"]))
+			if has_tf:
+				for fr in (
+					frappe.db.sql(
+						"select distinct `target_factory` as `fac` from `tabCSKH Work Item` "
+						"where `target_factory` is not null and `target_factory` != '' limit 200",
+						as_dict=True,
+					)
+					or []
+				):
+					if fr.get("fac"):
+						opt_companies.add(str(fr["fac"]))
+			for cr in (
+				frappe.db.sql(
+					"select distinct `campaign` as `camp` from `tabCSKH Work Item` "
+					"where `campaign` is not null and `campaign` != '' limit 200",
+					as_dict=True,
+				)
+				or []
+			):
+				if cr.get("camp") and str(cr["camp"]) not in opt_camps_map:
+					opt_camps_map[str(cr["camp"])] = str(cr["camp"])
+		else:
+			wi_clauses: list[str] = ["1=1"]
+			wi_params: list[object] = []
+			owner_close_col = _col("CSKH Work Item", "wi", "owner_at_close", "''")
+			owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), '')"
 			base_scope = (
 				MarketingFilterSpec(
 					**{
@@ -1526,38 +1815,49 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 				if spec.role_profile == "team"
 				else spec
 			)
-			_append_owner_scope_sql(wi_clauses, wi_params, owner_expr, base_scope)
-		wi_where = " and ".join(wi_clauses)
-		cyc_src_sql = _sql_cycle_source_expr("wi")
-		wi_ref_col = _col("CSKH Work Item", "wi", "referrer", "null")
-		wi_tf_col = _col("CSKH Work Item", "wi", "target_factory", "null")
-		for r in (
-			frappe.db.sql(
-				f"""
-			select distinct {owner_expr} as `u`, {cyc_src_sql} as `sg`,
-			       {wi_ref_col} as `ref`, {wi_tf_col} as `fac`, `wi`.`campaign` as `camp`
-			from `tabCSKH Work Item` `wi`
-			where {wi_where}
-			limit 500
-			""",
-				tuple(wi_params),
-				as_dict=True,
-			)
-			or []
-		):
-			if r.get("u") and _user_in_scope(str(r["u"]), spec):
-				opt_staff_set.add(str(r["u"]))
-			if r.get("sg"):
-				opt_sources.add(str(r["sg"]))
-			if r.get("ref"):
-				opt_referrers.add(str(r["ref"]))
-			if r.get("fac"):
-				opt_companies.add(str(r["fac"]))
-			if r.get("camp") and str(r["camp"]) not in opt_camps_map:
-				opt_camps_map[str(r["camp"])] = str(r["camp"])
+			if base_scope.allowed_users:
+				ordered_u = sorted(base_scope.allowed_users)
+				ph = ", ".join(["%s"] * len(ordered_u))
+				if has_oac:
+					wi_clauses.append(f"(`wi`.`assigned_to` in ({ph}) or {owner_close_col} in ({ph}))")
+					wi_params.extend([*ordered_u, *ordered_u])
+				else:
+					wi_clauses.append(f"`wi`.`assigned_to` in ({ph})")
+					wi_params.extend(ordered_u)
+				_append_owner_scope_sql(wi_clauses, wi_params, owner_expr, base_scope)
+			else:
+				wi_clauses.append("1=0")
+			wi_where = " and ".join(wi_clauses)
+			cyc_src_sql = _sql_cycle_source_expr("wi")
+			wi_ref_col = _col("CSKH Work Item", "wi", "referrer", "null")
+			wi_tf_col = _col("CSKH Work Item", "wi", "target_factory", "null")
+			for r in (
+				frappe.db.sql(
+					f"""
+				select distinct {owner_expr} as `u`, {cyc_src_sql} as `sg`,
+				       {wi_ref_col} as `ref`, {wi_tf_col} as `fac`, `wi`.`campaign` as `camp`
+				from `tabCSKH Work Item` `wi`
+				where {wi_where}
+				limit 500
+				""",
+					tuple(wi_params),
+					as_dict=True,
+				)
+				or []
+			):
+				if r.get("u") and _user_in_scope(str(r["u"]), spec):
+					opt_staff_set.add(str(r["u"]))
+				if r.get("sg"):
+					opt_sources.add(str(r["sg"]))
+				if r.get("ref"):
+					opt_referrers.add(str(r["ref"]))
+				if r.get("fac"):
+					opt_companies.add(str(r["fac"]))
+				if r.get("camp") and str(r["camp"]) not in opt_camps_map:
+					opt_camps_map[str(r["camp"])] = str(r["camp"])
 
 	if frappe.db.table_exists("CSKH Placement"):
-		p_clauses: list[str] = ["coalesce(`receiving_company`, '') != ''"]
+		p_clauses: list[str] = ["`receiving_company` is not null", "`receiving_company` != ''"]
 		p_params: list[object] = []
 		_append_owner_scope_sql(p_clauses, p_params, "coalesce(`owner_at_placement`, '')", spec)
 		for pr in (
@@ -1607,6 +1907,890 @@ def _card_spec(
 # ---------------------------------------------------------------------------
 # Public Reporting & Export Service Functions
 # ---------------------------------------------------------------------------
+
+
+def _add_grouped_metric(
+	counts: dict[str, int],
+	grouped_by_staff: dict[str, dict[str, int]],
+	extra_staff: set[str],
+	spec: MarketingFilterSpec,
+	metric_key: str,
+	staff_user: str,
+	delta: int,
+	*,
+	track_staff_metric: bool = True,
+) -> None:
+	if not delta:
+		return
+	counts[metric_key] += delta
+	if staff_user:
+		if track_staff_metric:
+			grouped_by_staff[metric_key][staff_user] += delta
+		if _user_in_scope(staff_user, spec):
+			extra_staff.add(staff_user)
+
+
+def _collect_overview_care_cycle_metrics(
+	spec: MarketingFilterSpec,
+	counts: dict[str, int],
+	grouped_by_staff: dict[str, dict[str, int]],
+	extra_staff: set[str],
+	source_groups: dict[str, dict[str, int]],
+) -> None:
+	"""Aggregate Family 1 CareCycle metrics in 4 single-pass index-backed SQL queries."""
+	if not frappe.db.table_exists("CSKH Work Item"):
+		return
+	p_start_str = spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+	p_end_str = spec.period_end_dt_exclusive.strftime("%Y-%m-%d %H:%M:%S")
+	has_lead = frappe.db.table_exists("CRM Lead")
+	has_plc = frappe.db.table_exists("CSKH Placement")
+	has_ms = has_plc and frappe.db.table_exists("CSKH Milestone Event")
+	need_lead_dim = _spec_needs_lead_join(spec)
+	need_plc_dim = _spec_needs_plc_join(spec)
+	has_dnc_col = has_lead and frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
+	dnc_col = _col("CRM Lead", "l", "cskh_do_not_contact", "0")
+	owner_close_col = _col("CSKH Work Item", "wi", "owner_at_close", "''")
+	closed_by_col = _col("CSKH Work Item", "wi", "closed_by", "''")
+	hist_owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), nullif({closed_by_col}, ''), '')"
+	sg_expr = _sql_cycle_source_expr("wi")
+
+	# Query 1A: `cycles_opened_in_period` + `cycle_conversion:*` + `by_source.cycles_opened`
+	open_from = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCSKH Work Item` `wi`",
+			_base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc, include_eff_ms=has_ms),
+		)
+		if p_s
+	)
+	open_clauses: list[str] = ["1=1"]
+	open_params: list[object] = []
+	opened_pred, opened_params = _sql_opened_dt_range_pred("wi", p_start_str, p_end_str)
+	open_clauses.append(opened_pred)
+	open_params.extend(opened_params)
+	_append_owner_scope_sql(open_clauses, open_params, hist_owner_expr, spec)
+	_append_dimension_filters_sql(open_clauses, open_params, spec, has_plc_join=has_plc)
+
+	has_gt7d_sql = (
+		"(`ms`.`name` is not null or coalesce(`p`.`has_effective_milestone`, 0) = 1)"
+		if has_ms
+		else ("coalesce(`p`.`has_effective_milestone`, 0) = 1" if has_plc else "1=0")
+	)
+	in_prog_sql = "`wi`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold') " + (
+		"and (`p`.`name` is null or coalesce(`p`.`employment_status`, 'working') = 'working')"
+		if has_plc
+		else ""
+	)
+	placed_sum_sql = "sum(case when `p`.`name` is not null then 1 else 0 end)" if has_plc else "0"
+	open_rows = (
+		frappe.db.sql(
+			f"""
+			select {hist_owner_expr} as `staff_user`,
+			       {sg_expr} as `sg`,
+			       count(*) as `total_cnt`,
+			       {placed_sum_sql} as `placed_cnt`,
+			       sum(case when ({has_gt7d_sql}) then 1 else 0 end) as `gt7d_cnt`,
+			       sum(case when (not ({has_gt7d_sql}) and ({in_prog_sql})) then 1 else 0 end) as `in_prog_cnt`,
+			       sum(case when (not ({has_gt7d_sql}) and not ({in_prog_sql})) then 1 else 0 end) as `closed_no_gt7d_cnt`
+			from {open_from}
+			where {' and '.join(open_clauses)}
+			group by {hist_owner_expr}, {sg_expr}
+			""",
+			tuple(open_params),
+			as_dict=True,
+		)
+		or []
+	)
+	for r in open_rows:
+		u = str(r.get("staff_user") or "")
+		t_cnt = cint(r["total_cnt"])
+		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "cycles_opened_in_period", u, t_cnt)
+		counts["cycle_conversion:total"] += t_cnt
+		if has_plc:
+			counts["cycle_conversion:placed"] += cint(r["placed_cnt"])
+		counts["cycle_conversion:gt7d"] += cint(r["gt7d_cnt"])
+		counts["cycle_conversion:in_progress"] += cint(r["in_prog_cnt"])
+		counts["cycle_conversion:closed_without_gt7d"] += cint(r["closed_no_gt7d_cnt"])
+		source_groups[str(r.get("sg") or "other")]["cycles_opened"] += t_cnt
+
+	# Query 1B: `active_cycles_now` + `uncontacted_active_cycles_now`
+	act_from = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCSKH Work Item` `wi`",
+			_base_cycle_joins_sql(
+				include_lead=(need_lead_dim or has_dnc_col), include_plc=need_plc_dim, include_eff_ms=False
+			),
+		)
+		if p_s
+	)
+	act_clauses: list[str] = ["1=1", "`wi`.`status` in ('queued', 'assigned', 'in_progress', 'on_hold')"]
+	act_params: list[object] = []
+	act_clauses.append(f"coalesce({dnc_col}, 0) = 0")
+	_append_owner_scope_sql(act_clauses, act_params, "coalesce(`wi`.`assigned_to`, '')", spec)
+	_append_dimension_filters_sql(act_clauses, act_params, spec, has_plc_join=need_plc_dim)
+	act_rows = (
+		frappe.db.sql(
+			f"""
+			select coalesce(`wi`.`assigned_to`, '') as `staff_user`,
+			       count(*) as `active_cnt`,
+			       sum(case when coalesce(`wi`.`attempt_count`, 0) = 0 then 1 else 0 end) as `uncontacted_cnt`
+			from {act_from}
+			where {' and '.join(act_clauses)}
+			group by coalesce(`wi`.`assigned_to`, '')
+			""",
+			tuple(act_params),
+			as_dict=True,
+		)
+		or []
+	)
+	for r in act_rows:
+		u = str(r.get("staff_user") or "")
+		_add_grouped_metric(
+			counts, grouped_by_staff, extra_staff, spec, "active_cycles_now", u, cint(r["active_cnt"])
+		)
+		_add_grouped_metric(
+			counts,
+			grouped_by_staff,
+			extra_staff,
+			spec,
+			"uncontacted_active_cycles_now",
+			u,
+			cint(r["uncontacted_cnt"]),
+		)
+
+	# Query 1C: `new_workers_in_period` via single-pass `ROW_NUMBER()` CTE (zero correlated `wi_d` scan)
+	if has_lead:
+		nw_from = "\n".join(
+			p_s
+			for p_s in (
+				"`tabCSKH Work Item` `wi`",
+				_base_cycle_joins_sql(
+					include_lead=True, include_plc=need_plc_dim, include_eff_ms=False, lead_inner=True
+				),
+			)
+			if p_s
+		)
+		nw_clauses: list[str] = ["1=1", opened_pred, "`l`.`creation` >= %s and `l`.`creation` < %s"]
+		nw_params: list[object] = [*opened_params, p_start_str, p_end_str]
+		_append_owner_scope_sql(nw_clauses, nw_params, hist_owner_expr, spec)
+		_append_dimension_filters_sql(nw_clauses, nw_params, spec, has_plc_join=need_plc_dim)
+		opened_dt_expr = _sql_opened_dt_expr("wi")
+		nw_rows = (
+			frappe.db.sql(
+				f"""
+				with `ranked_nw` as (
+					select {hist_owner_expr} as `staff_user`,
+					       row_number() over (
+					         partition by `wi`.`lead`
+					         order by {opened_dt_expr} asc, `wi`.`name` asc
+					       ) as `rn`
+					from {nw_from}
+					where {' and '.join(nw_clauses)}
+				)
+				select `staff_user`, count(*) as `cnt`
+				from `ranked_nw`
+				where `rn` = 1
+				group by `staff_user`
+				""",
+				tuple(nw_params),
+				as_dict=True,
+			)
+			or []
+		)
+		for r in nw_rows:
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"new_workers_in_period",
+				str(r.get("staff_user") or ""),
+				cint(r["cnt"]),
+				track_staff_metric=False,
+			)
+
+	# Query 1D: `ever_gt7d_historical` via SARGable derived UNION key set
+	has_wi_ms_col = frappe.db.has_column("CSKH Work Item", "has_gt7d_milestone")
+	gt7d_join = _ever_gt7d_keys_join_sql(has_plc, has_ms, has_wi_ms_col)
+	if gt7d_join:
+		eg_from = "\n".join(
+			p_s
+			for p_s in (
+				"`tabCSKH Work Item` `wi`",
+				gt7d_join,
+				_base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc, include_eff_ms=has_ms),
+			)
+			if p_s
+		)
+		if has_ms:
+			eg_attr = f"coalesce(nullif(`ms`.`credited_owner`, ''), nullif(`p`.`owner_at_placement`, ''), {hist_owner_expr})"
+		elif has_plc:
+			eg_attr = f"coalesce(nullif(`p`.`owner_at_placement`, ''), {hist_owner_expr})"
+		else:
+			eg_attr = hist_owner_expr
+		eg_clauses: list[str] = ["1=1"]
+		eg_params: list[object] = []
+		_append_owner_scope_sql(eg_clauses, eg_params, eg_attr, spec)
+		_append_dimension_filters_sql(eg_clauses, eg_params, spec, has_plc_join=has_plc)
+		eg_rows = (
+			frappe.db.sql(
+				f"""
+				select {eg_attr} as `staff_user`, count(*) as `cnt`
+				from {eg_from}
+				where {' and '.join(eg_clauses)}
+				group by {eg_attr}
+				""",
+				tuple(eg_params),
+				as_dict=True,
+			)
+			or []
+		)
+		for r in eg_rows:
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"ever_gt7d_historical",
+				str(r.get("staff_user") or ""),
+				cint(r["cnt"]),
+				track_staff_metric=False,
+			)
+
+
+def _collect_overview_contact_metrics(
+	spec: MarketingFilterSpec,
+	counts: dict[str, int],
+	grouped_by_staff: dict[str, dict[str, int]],
+	extra_staff: set[str],
+	trend_map: dict[str, dict[str, int]],
+) -> None:
+	"""Aggregate Family 2 Contact Attempt counts, trends, and distinct worker totals in 2 single-pass queries."""
+	if not frappe.db.table_exists("CSKH Contact Attempt"):
+		return
+	p_start_str = spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+	p_end_str = spec.period_end_dt_exclusive.strftime("%Y-%m-%d %H:%M:%S")
+	need_lead_dim = _spec_needs_lead_join(spec)
+	need_plc_dim = _spec_needs_plc_join(spec)
+	has_plc_join = need_plc_dim and frappe.db.table_exists("CSKH Placement")
+	att_joins = _base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False)
+	from_sql = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCSKH Contact Attempt` `att`",
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `att`.`work_item`",
+			att_joins,
+		)
+		if p_s
+	)
+	att_snap_col = _col("CSKH Contact Attempt", "att", "contact_attempt_snapshot", "1")
+	conn_snap_col = _col("CSKH Contact Attempt", "att", "connected_snapshot", "0")
+	clauses: list[str] = [
+		"1=1",
+		f"coalesce({att_snap_col}, 1) = 1",
+		"`att`.`occurred_at` >= %s and `att`.`occurred_at` < %s",
+	]
+	params: list[object] = [p_start_str, p_end_str]
+	if frappe.db.table_exists("CSKH Attempt Correction"):
+		clauses.append(
+			"not exists (select 1 from `tabCSKH Attempt Correction` `ac_v` "
+			"where `ac_v`.`attempt` = `att`.`name` and `ac_v`.`action` = 'void' and `ac_v`.`status` = 'approved')"
+		)
+	_append_owner_scope_sql(clauses, params, "coalesce(`att`.`performed_by`, '')", spec)
+	_append_dimension_filters_sql(clauses, params, spec, has_plc_join=has_plc_join)
+	where_sql = " and ".join(clauses)
+
+	# Query 2A: Contact logs + connected logs by staff & day (eliminates 6 separate scans)
+	log_rows = (
+		frappe.db.sql(
+			f"""
+			select coalesce(`att`.`performed_by`, '') as `staff_user`,
+			       substr(`att`.`occurred_at`, 1, 10) as `dk`,
+			       count(*) as `contact_cnt`,
+			       sum(case when coalesce({conn_snap_col}, 0) = 1 then 1 else 0 end) as `connected_cnt`
+			from {from_sql}
+			where {where_sql}
+			group by coalesce(`att`.`performed_by`, ''), substr(`att`.`occurred_at`, 1, 10)
+			""",
+			tuple(params),
+			as_dict=True,
+		)
+		or []
+	)
+	for r in log_rows:
+		u = str(r.get("staff_user") or "")
+		c_cnt = cint(r["contact_cnt"])
+		conn_cnt = cint(r["connected_cnt"])
+		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "contact_logs_in_period", u, c_cnt)
+		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "connected_logs_in_period", u, conn_cnt)
+		dk = str(r.get("dk") or "")[:10]
+		if dk in trend_map:
+			trend_map[dk]["contact_logs"] += c_cnt
+			trend_map[dk]["connected_logs"] += conn_cnt
+
+	# Query 2B: Distinct workers contacted + distinct connected workers via single-pass CTE (zero `att2` subquery)
+	distinct_rows = (
+		frappe.db.sql(
+			f"""
+			with `att_ranked` as (
+				select coalesce(`att`.`performed_by`, '') as `staff_user`,
+				       max(case when coalesce({conn_snap_col}, 0) = 1 then 1 else 0 end) over (
+				         partition by `wi`.`lead`
+				       ) as `lead_has_conn`,
+				       row_number() over (
+				         partition by `wi`.`lead`
+				         order by `att`.`occurred_at` desc, `att`.`name` desc
+				       ) as `rn`
+				from {from_sql}
+				where {where_sql}
+			)
+			select `staff_user`,
+			       count(*) as `distinct_cnt`,
+			       sum(`lead_has_conn`) as `distinct_conn_cnt`
+			from `att_ranked`
+			where `rn` = 1
+			group by `staff_user`
+			""",
+			tuple(params),
+			as_dict=True,
+		)
+		or []
+	)
+	for r in distinct_rows:
+		u = str(r.get("staff_user") or "")
+		_add_grouped_metric(
+			counts,
+			grouped_by_staff,
+			extra_staff,
+			spec,
+			"distinct_workers_contacted_in_period",
+			u,
+			cint(r["distinct_cnt"]),
+		)
+		counts["distinct_connected_workers_in_period"] += cint(r["distinct_conn_cnt"])
+
+
+def _collect_overview_task_metrics(
+	spec: MarketingFilterSpec,
+	counts: dict[str, int],
+	grouped_by_staff: dict[str, dict[str, int]],
+	extra_staff: set[str],
+) -> None:
+	"""Aggregate Family 3 CRM Task metrics in 2 single-pass index-backed queries."""
+	if not (
+		frappe.db.table_exists("CRM Task")
+		and frappe.db.has_column("CRM Task", "cskh_is_followup")
+		and frappe.db.has_column("CRM Task", "cskh_work_item")
+	):
+		return
+	p_start_str = spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+	p_end_str = spec.period_end_dt_exclusive.strftime("%Y-%m-%d %H:%M:%S")
+	as_of_dt_str = spec.as_of_dt.strftime("%Y-%m-%d %H:%M:%S")
+	has_lead = frappe.db.table_exists("CRM Lead")
+	has_dnc_col = has_lead and frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
+	dnc_col = _col("CRM Lead", "l", "cskh_do_not_contact", "0")
+	need_lead_dim = _spec_needs_lead_join(spec)
+	need_plc_dim = _spec_needs_plc_join(spec)
+	has_plc_join = need_plc_dim and frappe.db.table_exists("CSKH Placement")
+	attr_expr = "coalesce(nullif(`t`.`assigned_to`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+	non_empty_due = _sql_non_empty_dt("`t`.`due_date`")
+	mod_or_due = _sql_dt_coalesce("`t`.`modified`", "`t`.`due_date`")
+
+	# Query 3A: `tasks_due_in_period` + `tasks_completed_on_time_in_period`
+	due_from = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCRM Task` `t`",
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `t`.`cskh_work_item`",
+			_base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False),
+		)
+		if p_s
+	)
+	due_clauses: list[str] = [
+		"1=1",
+		"`t`.`cskh_is_followup` = 1",
+		non_empty_due,
+		"`t`.`due_date` >= %s and `t`.`due_date` < %s",
+	]
+	due_params: list[object] = [p_start_str, p_end_str]
+	_append_owner_scope_sql(due_clauses, due_params, attr_expr, spec)
+	_append_dimension_filters_sql(due_clauses, due_params, spec, has_plc_join=has_plc_join)
+	due_rows = (
+		frappe.db.sql(
+			f"""
+			select {attr_expr} as `staff_user`,
+			       count(*) as `due_cnt`,
+			       sum(case when `t`.`status` = 'Done' and {mod_or_due} <= `t`.`due_date` then 1 else 0 end) as `on_time_cnt`
+			from {due_from}
+			where {' and '.join(due_clauses)}
+			group by {attr_expr}
+			""",
+			tuple(due_params),
+			as_dict=True,
+		)
+		or []
+	)
+	for r in due_rows:
+		u = str(r.get("staff_user") or "")
+		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "tasks_due_in_period", u, cint(r["due_cnt"]))
+		counts["tasks_completed_on_time_in_period"] += cint(r["on_time_cnt"])
+
+	# Query 3B: `tasks_overdue_now`
+	ov_from = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCRM Task` `t`",
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `t`.`cskh_work_item`",
+			_base_cycle_joins_sql(
+				include_lead=(need_lead_dim or has_dnc_col), include_plc=has_plc_join, include_eff_ms=False
+			),
+		)
+		if p_s
+	)
+	ov_clauses: list[str] = [
+		"1=1",
+		"`t`.`cskh_is_followup` = 1",
+		non_empty_due,
+		"`t`.`status` in ('Backlog', 'Todo', 'In Progress')",
+		f"coalesce({dnc_col}, 0) = 0",
+		"`t`.`due_date` < %s",
+	]
+	ov_params: list[object] = [as_of_dt_str]
+	_append_owner_scope_sql(ov_clauses, ov_params, attr_expr, spec)
+	_append_dimension_filters_sql(ov_clauses, ov_params, spec, has_plc_join=has_plc_join)
+	ov_rows = (
+		frappe.db.sql(
+			f"""
+			select {attr_expr} as `staff_user`, count(*) as `cnt`
+			from {ov_from}
+			where {' and '.join(ov_clauses)}
+			group by {attr_expr}
+			""",
+			tuple(ov_params),
+			as_dict=True,
+		)
+		or []
+	)
+	for r in ov_rows:
+		_add_grouped_metric(
+			counts,
+			grouped_by_staff,
+			extra_staff,
+			spec,
+			"tasks_overdue_now",
+			str(r.get("staff_user") or ""),
+			cint(r["cnt"]),
+		)
+
+
+def _collect_overview_appointment_metrics(
+	spec: MarketingFilterSpec,
+	counts: dict[str, int],
+	grouped_by_staff: dict[str, dict[str, int]],
+	extra_staff: set[str],
+	source_groups: dict[str, dict[str, int]],
+) -> None:
+	"""Aggregate Family 4 Interviews & Family 5 Joining Appointments in 4 index-backed queries."""
+	p_start_str = spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+	p_end_str = spec.period_end_dt_exclusive.strftime("%Y-%m-%d %H:%M:%S")
+	d_from_str = spec.date_from.isoformat()
+	d_to_str = spec.date_to.isoformat()
+	need_lead_dim = _spec_needs_lead_join(spec)
+	need_plc_dim = _spec_needs_plc_join(spec)
+	has_plc_join = need_plc_dim and frappe.db.table_exists("CSKH Placement")
+	joins_sql = _base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False)
+
+	if frappe.db.table_exists("CSKH Interview Appointment"):
+		iv_from = "\n".join(
+			p_s
+			for p_s in (
+				"`tabCSKH Interview Appointment` `iv`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `iv`.`work_item`",
+				joins_sql,
+			)
+			if p_s
+		)
+		iv_owner_expr = "coalesce(nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		res_owner_expr = "coalesce(nullif(`iv`.`result_owner`, ''), nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		sg_expr = _sql_cycle_source_expr("wi")
+
+		# Query 4A: `interviews_scheduled_in_period` + `by_source.interviews_scheduled`
+		sc_clauses: list[str] = [
+			"1=1",
+			"coalesce(`iv`.`status`, '') != 'canceled'",
+			"`iv`.`scheduled_at` >= %s and `iv`.`scheduled_at` < %s",
+		]
+		sc_params: list[object] = [p_start_str, p_end_str]
+		_append_owner_scope_sql(sc_clauses, sc_params, iv_owner_expr, spec)
+		_append_dimension_filters_sql(sc_clauses, sc_params, spec, has_plc_join=has_plc_join)
+		for r in (
+			frappe.db.sql(
+				f"""
+				select {iv_owner_expr} as `staff_user`, {sg_expr} as `sg`, count(*) as `cnt`
+				from {iv_from}
+				where {' and '.join(sc_clauses)}
+				group by {iv_owner_expr}, {sg_expr}
+				""",
+				tuple(sc_params),
+				as_dict=True,
+			)
+			or []
+		):
+			cnt = cint(r["cnt"])
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"interviews_scheduled_in_period",
+				str(r.get("staff_user") or ""),
+				cnt,
+			)
+			source_groups[str(r.get("sg") or "other")]["interviews_scheduled"] += cnt
+
+		# Query 4B: `interviews_attended_passed_in_period` + `interviews_attended_failed_in_period`
+		att_clauses: list[str] = [
+			"1=1",
+			"`iv`.`status` in ('passed', 'failed')",
+			_sql_non_empty_dt("`iv`.`attended_at`"),
+			"`iv`.`attended_at` >= %s and `iv`.`attended_at` < %s",
+		]
+		att_params: list[object] = [p_start_str, p_end_str]
+		_append_owner_scope_sql(att_clauses, att_params, res_owner_expr, spec)
+		_append_dimension_filters_sql(att_clauses, att_params, spec, has_plc_join=has_plc_join)
+		for r in (
+			frappe.db.sql(
+				f"""
+				select {res_owner_expr} as `staff_user`,
+				       sum(case when `iv`.`status` = 'passed' then 1 else 0 end) as `pass_cnt`,
+				       sum(case when `iv`.`status` = 'failed' then 1 else 0 end) as `fail_cnt`
+				from {iv_from}
+				where {' and '.join(att_clauses)}
+				group by {res_owner_expr}
+				""",
+				tuple(att_params),
+				as_dict=True,
+			)
+			or []
+		):
+			u = str(r.get("staff_user") or "")
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"interviews_attended_passed_in_period",
+				u,
+				cint(r["pass_cnt"]),
+			)
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"interviews_attended_failed_in_period",
+				u,
+				cint(r["fail_cnt"]),
+			)
+
+		# Query 4C: `interviews_created_in_period`
+		cr_clauses: list[str] = ["1=1", "`iv`.`creation` >= %s and `iv`.`creation` < %s"]
+		cr_params: list[object] = [p_start_str, p_end_str]
+		_append_owner_scope_sql(cr_clauses, cr_params, iv_owner_expr, spec)
+		_append_dimension_filters_sql(cr_clauses, cr_params, spec, has_plc_join=has_plc_join)
+		for r in (
+			frappe.db.sql(
+				f"""
+				select {iv_owner_expr} as `staff_user`, count(*) as `cnt`
+				from {iv_from}
+				where {' and '.join(cr_clauses)}
+				group by {iv_owner_expr}
+				""",
+				tuple(cr_params),
+				as_dict=True,
+			)
+			or []
+		):
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"interviews_created_in_period",
+				str(r.get("staff_user") or ""),
+				cint(r["cnt"]),
+				track_staff_metric=False,
+			)
+
+	if frappe.db.table_exists("CSKH Joining Appointment"):
+		ja_from = "\n".join(
+			p_s
+			for p_s in (
+				"`tabCSKH Joining Appointment` `ja`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `ja`.`work_item`",
+				joins_sql,
+			)
+			if p_s
+		)
+		ja_attr = "coalesce(nullif(`ja`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
+		ja_clauses: list[str] = [
+			"1=1",
+			"coalesce(`ja`.`status`, '') != 'canceled'",
+			"`ja`.`expected_start_date` >= %s and `ja`.`expected_start_date` <= %s",
+		]
+		ja_params: list[object] = [d_from_str, d_to_str]
+		_append_owner_scope_sql(ja_clauses, ja_params, ja_attr, spec)
+		_append_dimension_filters_sql(ja_clauses, ja_params, spec, has_plc_join=has_plc_join)
+		for r in (
+			frappe.db.sql(
+				f"""
+				select {ja_attr} as `staff_user`, count(*) as `cnt`
+				from {ja_from}
+				where {' and '.join(ja_clauses)}
+				group by {ja_attr}
+				""",
+				tuple(ja_params),
+				as_dict=True,
+			)
+			or []
+		):
+			_add_grouped_metric(
+				counts,
+				grouped_by_staff,
+				extra_staff,
+				spec,
+				"joining_appointments_in_period",
+				str(r.get("staff_user") or ""),
+				cint(r["cnt"]),
+			)
+
+
+def _collect_overview_placement_and_milestone_metrics(
+	spec: MarketingFilterSpec,
+	counts: dict[str, int],
+	grouped_by_staff: dict[str, dict[str, int]],
+	extra_staff: set[str],
+	source_groups: dict[str, dict[str, int]],
+	trend_map: dict[str, dict[str, int]],
+) -> None:
+	"""Aggregate Family 6 Placements & Cohort A-D plus Family 7 Milestones in 4 queries."""
+	has_plc = frappe.db.table_exists("CSKH Placement")
+	if not has_plc:
+		return
+	has_lead = frappe.db.table_exists("CRM Lead")
+	has_ms = frappe.db.table_exists("CSKH Milestone Event")
+	need_lead_dim = _spec_needs_lead_join(spec)
+	p_start_str = spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
+	p_end_str = spec.period_end_dt_exclusive.strftime("%Y-%m-%d %H:%M:%S")
+	d_from_str = spec.date_from.isoformat()
+	d_to_str = spec.date_to.isoformat()
+	as_of_d_str = spec.as_of_date.isoformat()
+
+	lead_join = (
+		"left join `tabCRM Lead` `l` on `l`.`name` = coalesce(`p`.`lead`, `wi`.`lead`)"
+		if (has_lead and need_lead_dim)
+		else ""
+	)
+	ms_join = (
+		"left join `tabCSKH Milestone Event` `ms` on `ms`.`placement` = `p`.`name` and `ms`.`status` = 'effective'"
+		if has_ms
+		else ""
+	)
+	plc_bucket_from = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCSKH Placement` `p`",
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `p`.`work_item`",
+			lead_join,
+			ms_join,
+		)
+		if p_s
+	)
+	non_empty_chk = _sql_non_empty_dt("`p`.`expected_milestone_check_date`")
+	bucket_expr, _ = (
+		_sql_cohort_bucket_expr("p", "ms", as_of_iso=as_of_d_str)
+		if has_ms
+		else (
+			f"""(case
+				when coalesce(`p`.`has_effective_milestone`, 0) = 1 then 'A'
+				when coalesce(`p`.`employment_status`, 'working') = 'resigned'
+					and coalesce(`p`.`closure_type`, '') in ('resigned_before_milestone', 'transferred_factory') then 'B'
+				when coalesce(`p`.`closure_type`, '') = 'resigned_unverified' then 'D'
+				when {non_empty_chk}
+					and `p`.`expected_milestone_check_date` <= %s then 'D'
+				else 'C'
+			end)""",
+			[as_of_d_str],
+		)
+	)
+	safe_as_of_lit = f"'{date.fromisoformat(as_of_d_str).isoformat()}'"
+	inline_bucket = bucket_expr.replace("%s", safe_as_of_lit)
+	sg_expr = _sql_cycle_source_expr("wi")
+
+	# Query 6A: `new_placements_in_period` + `cohort:A/B/C/D` + `by_source` + `trend.placements`
+	plc_owner_expr = "coalesce(`p`.`owner_at_placement`, '')"
+	coh_clauses: list[str] = ["1=1", "`p`.`actual_start_date` >= %s and `p`.`actual_start_date` <= %s"]
+	coh_params: list[object] = [d_from_str, d_to_str]
+	_append_owner_scope_sql(coh_clauses, coh_params, plc_owner_expr, spec)
+	_append_dimension_filters_sql(coh_clauses, coh_params, spec, has_plc_join=True)
+	for r in (
+		frappe.db.sql(
+			f"""
+			select {plc_owner_expr} as `staff_user`,
+			       {sg_expr} as `sg`,
+			       substr(`p`.`actual_start_date`, 1, 10) as `dk`,
+			       count(*) as `total_cnt`,
+			       sum(case when {inline_bucket} = 'A' then 1 else 0 end) as `a_cnt`,
+			       sum(case when {inline_bucket} = 'B' then 1 else 0 end) as `b_cnt`,
+			       sum(case when {inline_bucket} = 'C' then 1 else 0 end) as `c_cnt`,
+			       sum(case when {inline_bucket} = 'D' then 1 else 0 end) as `d_cnt`
+			from {plc_bucket_from}
+			where {' and '.join(coh_clauses)}
+			group by {plc_owner_expr}, {sg_expr}, substr(`p`.`actual_start_date`, 1, 10)
+			""",
+			tuple(coh_params),
+			as_dict=True,
+		)
+		or []
+	):
+		u = str(r.get("staff_user") or "")
+		t_cnt = cint(r["total_cnt"])
+		a_cnt = cint(r["a_cnt"])
+		_add_grouped_metric(
+			counts, grouped_by_staff, extra_staff, spec, "new_placements_in_period", u, t_cnt
+		)
+		if u:
+			grouped_by_staff["cohort:A"][u] += a_cnt
+			grouped_by_staff["cohort:B"][u] += cint(r["b_cnt"])
+			grouped_by_staff["cohort:C"][u] += cint(r["c_cnt"])
+			grouped_by_staff["cohort:D"][u] += cint(r["d_cnt"])
+		sg_key = str(r.get("sg") or "other")
+		source_groups[sg_key]["placements"] += t_cnt
+		source_groups[sg_key]["milestones_gt7d"] += a_cnt
+		dk = str(r.get("dk") or "")[:10]
+		if dk in trend_map:
+			trend_map[dk]["placements"] += t_cnt
+
+	# Query 6B: Point-in-time monitoring (`monitoring_milestone_now` + `verification_due_now` + `active_working_gt7d_now`)
+	mon_owner_expr = "coalesce(nullif(`wi`.`assigned_to`, ''), nullif(`p`.`owner_at_placement`, ''), '')"
+	mon_clauses: list[str] = [
+		"1=1",
+		f"(coalesce(`p`.`employment_status`, '') = 'working' or {inline_bucket} = 'D')",
+	]
+	mon_params: list[object] = []
+	_append_owner_scope_sql(mon_clauses, mon_params, mon_owner_expr, spec)
+	_append_dimension_filters_sql(mon_clauses, mon_params, spec, has_plc_join=True)
+	for r in (
+		frappe.db.sql(
+			f"""
+			select {mon_owner_expr} as `staff_user`,
+			       sum(case when coalesce(`p`.`employment_status`, '') = 'working' and {inline_bucket} in ('C', 'D') then 1 else 0 end) as `mon_cnt`,
+			       sum(case when {inline_bucket} = 'D' then 1 else 0 end) as `vdue_cnt`,
+			       sum(case when coalesce(`p`.`employment_status`, '') = 'working' and {inline_bucket} = 'A' then 1 else 0 end) as `act_gt7d_cnt`
+			from {plc_bucket_from}
+			where {' and '.join(mon_clauses)}
+			group by {mon_owner_expr}
+			""",
+			tuple(mon_params),
+			as_dict=True,
+		)
+		or []
+	):
+		u = str(r.get("staff_user") or "")
+		_add_grouped_metric(
+			counts, grouped_by_staff, extra_staff, spec, "monitoring_milestone_now", u, cint(r["mon_cnt"])
+		)
+		_add_grouped_metric(
+			counts, grouped_by_staff, extra_staff, spec, "verification_due_now", u, cint(r["vdue_cnt"])
+		)
+		counts["active_working_gt7d_now"] += cint(r["act_gt7d_cnt"])
+
+	# Query 6C: `resigned_before_milestone_in_period`
+	res_from = "\n".join(
+		p_s
+		for p_s in (
+			"`tabCSKH Placement` `p`",
+			"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = `p`.`work_item`",
+			lead_join,
+		)
+		if p_s
+	)
+	res_clauses: list[str] = [
+		"1=1",
+		"coalesce(`p`.`closure_type`, '') = 'resigned_before_milestone'",
+		"`p`.`resigned_date` >= %s and `p`.`resigned_date` <= %s",
+	]
+	res_params: list[object] = [d_from_str, d_to_str]
+	_append_owner_scope_sql(res_clauses, res_params, plc_owner_expr, spec)
+	_append_dimension_filters_sql(res_clauses, res_params, spec, has_plc_join=True)
+	for r in (
+		frappe.db.sql(
+			f"""
+			select {plc_owner_expr} as `staff_user`, count(*) as `cnt`
+			from {res_from}
+			where {' and '.join(res_clauses)}
+			group by {plc_owner_expr}
+			""",
+			tuple(res_params),
+			as_dict=True,
+		)
+		or []
+	):
+		_add_grouped_metric(
+			counts,
+			grouped_by_staff,
+			extra_staff,
+			spec,
+			"resigned_before_milestone_in_period",
+			str(r.get("staff_user") or ""),
+			cint(r["cnt"]),
+		)
+
+	# Query 7: `milestones_confirmed_in_period` + `trend.milestones_gt7d`
+	if has_ms:
+		ms_from = "\n".join(
+			p_s
+			for p_s in (
+				"`tabCSKH Milestone Event` `ms`",
+				"inner join `tabCSKH Placement` `p` on `p`.`name` = `ms`.`placement`",
+				"inner join `tabCSKH Work Item` `wi` on `wi`.`name` = coalesce(nullif(`ms`.`work_item`, ''), `p`.`work_item`)",
+				lead_join,
+			)
+			if p_s
+		)
+		ms_attr = "coalesce(nullif(`ms`.`credited_owner`, ''), nullif(`p`.`owner_at_placement`, ''), '')"
+		ms_clauses: list[str] = [
+			"1=1",
+			"`ms`.`status` = 'effective'",
+			"`ms`.`confirmed_at` >= %s and `ms`.`confirmed_at` < %s",
+		]
+		ms_params: list[object] = [p_start_str, p_end_str]
+		_append_owner_scope_sql(ms_clauses, ms_params, ms_attr, spec)
+		_append_dimension_filters_sql(ms_clauses, ms_params, spec, has_plc_join=True)
+		for r in (
+			frappe.db.sql(
+				f"""
+				select {ms_attr} as `staff_user`,
+				       substr(`ms`.`confirmed_at`, 1, 10) as `dk`,
+				       count(*) as `cnt`
+				from {ms_from}
+				where {' and '.join(ms_clauses)}
+				group by {ms_attr}, substr(`ms`.`confirmed_at`, 1, 10)
+				""",
+				tuple(ms_params),
+				as_dict=True,
+			)
+			or []
+		):
+			u = str(r.get("staff_user") or "")
+			cnt = cint(r["cnt"])
+			_add_grouped_metric(
+				counts, grouped_by_staff, extra_staff, spec, "milestones_confirmed_in_period", u, cnt
+			)
+			dk = str(r.get("dk") or "")[:10]
+			if dk in trend_map:
+				trend_map[dk]["milestones_gt7d"] += cnt
 
 
 def get_cskh_overview(
@@ -1678,8 +2862,54 @@ def get_cskh_overview(
 		"cycle_conversion:in_progress",
 		"cycle_conversion:closed_without_gt7d",
 	)
-	plans = {k: _build_metric_sql_plan(k, spec) for k in card_keys}
-	counts = {k: _count_plan(p) for k, p in plans.items()}
+	counts: dict[str, int] = {k: 0 for k in card_keys}
+	per_staff_metric_keys = (
+		"active_cycles_now",
+		"uncontacted_active_cycles_now",
+		"tasks_overdue_now",
+		"tasks_due_in_period",
+		"cycles_opened_in_period",
+		"distinct_workers_contacted_in_period",
+		"contact_logs_in_period",
+		"connected_logs_in_period",
+		"interviews_scheduled_in_period",
+		"interviews_attended_passed_in_period",
+		"interviews_attended_failed_in_period",
+		"joining_appointments_in_period",
+		"new_placements_in_period",
+		"monitoring_milestone_now",
+		"verification_due_now",
+		"milestones_confirmed_in_period",
+		"resigned_before_milestone_in_period",
+		"cohort:A",
+		"cohort:B",
+		"cohort:C",
+		"cohort:D",
+	)
+	grouped_by_staff: dict[str, dict[str, int]] = {mk: defaultdict(int) for mk in per_staff_metric_keys}
+	source_groups: dict[str, dict[str, int]] = defaultdict(
+		lambda: {"cycles_opened": 0, "interviews_scheduled": 0, "placements": 0, "milestones_gt7d": 0}
+	)
+	trend_map: dict[str, dict[str, int]] = {}
+	cur_d = spec.date_from
+	while cur_d <= spec.date_to:
+		trend_map[cur_d.isoformat()] = {
+			"contact_logs": 0,
+			"connected_logs": 0,
+			"placements": 0,
+			"milestones_gt7d": 0,
+		}
+		cur_d += timedelta(days=1)
+
+	staff_candidates: set[str] = set()
+	if spec.allowed_users is None or len(spec.allowed_users) > 0:
+		_collect_overview_care_cycle_metrics(spec, counts, grouped_by_staff, staff_candidates, source_groups)
+		_collect_overview_contact_metrics(spec, counts, grouped_by_staff, staff_candidates, trend_map)
+		_collect_overview_task_metrics(spec, counts, grouped_by_staff, staff_candidates)
+		_collect_overview_appointment_metrics(spec, counts, grouped_by_staff, staff_candidates, source_groups)
+		_collect_overview_placement_and_milestone_metrics(
+			spec, counts, grouped_by_staff, staff_candidates, source_groups, trend_map
+		)
 
 	on_time_rate = _rate_metric(
 		counts["tasks_completed_on_time_in_period"],
@@ -1890,47 +3120,6 @@ def get_cskh_overview(
 		"conversion_rate": _rate_metric(gt7d_cnt, total_opened, is_finalized=(in_prog_cnt == 0)),
 	}
 
-	# Per-CSKH table via SQL `GROUP BY` (`O(1)` DB queries instead of `O(staff * N)` Python loops)
-	per_staff_metric_keys = (
-		"active_cycles_now",
-		"uncontacted_active_cycles_now",
-		"tasks_overdue_now",
-		"tasks_due_in_period",
-		"cycles_opened_in_period",
-		"distinct_workers_contacted_in_period",
-		"contact_logs_in_period",
-		"connected_logs_in_period",
-		"interviews_scheduled_in_period",
-		"interviews_attended_passed_in_period",
-		"interviews_attended_failed_in_period",
-		"joining_appointments_in_period",
-		"new_placements_in_period",
-		"monitoring_milestone_now",
-		"verification_due_now",
-		"milestones_confirmed_in_period",
-		"resigned_before_milestone_in_period",
-	)
-	grouped_by_staff: dict[str, dict[str, int]] = {
-		mk: _group_count_by_staff(plans[mk]) for mk in per_staff_metric_keys
-	}
-	for coh_k in ("cohort:A", "cohort:B", "cohort:C", "cohort:D"):
-		grouped_by_staff[coh_k] = _group_count_by_staff(_build_metric_sql_plan(coh_k, spec))
-
-	staff_candidates: set[str] = set()
-	for extra_mk in (
-		"new_workers_in_period",
-		"distinct_workers_contacted_in_period",
-		"tasks_due_in_period",
-		"interviews_created_in_period",
-		"ever_gt7d_historical",
-	):
-		for u in _group_count_by_staff(plans[extra_mk]):
-			if _user_in_scope(u, spec):
-				staff_candidates.add(u)
-	for gmap in grouped_by_staff.values():
-		for u in gmap:
-			if _user_in_scope(u, spec):
-				staff_candidates.add(u)
 	if spec.staff and _user_in_scope(spec.staff, spec):
 		staff_candidates.add(spec.staff)
 
@@ -1992,58 +3181,6 @@ def get_cskh_overview(
 			}
 		)
 
-	# By-source breakdown via SQL `GROUP BY` (`Plan §9.5`)
-	source_groups: dict[str, dict[str, int]] = defaultdict(
-		lambda: {"cycles_opened": 0, "interviews_scheduled": 0, "placements": 0, "milestones_gt7d": 0}
-	)
-	cyc_open_plan = plans["cycles_opened_in_period"]
-	if cyc_open_plan.available:
-		sg_expr = _sql_cycle_source_expr("wi")
-		for sr in (
-			frappe.db.sql(
-				f"select {sg_expr} as `sg`, count(*) as `cnt` from {cyc_open_plan.from_sql} where {cyc_open_plan.where_sql} group by {sg_expr}",
-				tuple(cyc_open_plan.params),
-				as_dict=True,
-			)
-			or []
-		):
-			source_groups[str(sr.get("sg") or "other")]["cycles_opened"] += cint(sr["cnt"])
-
-	iv_sched_plan = plans["interviews_scheduled_in_period"]
-	if iv_sched_plan.available:
-		sg_expr = _sql_cycle_source_expr("wi")
-		for ir in (
-			frappe.db.sql(
-				f"select {sg_expr} as `sg`, count(*) as `cnt` from {iv_sched_plan.from_sql} where {iv_sched_plan.where_sql} group by {sg_expr}",
-				tuple(iv_sched_plan.params),
-				as_dict=True,
-			)
-			or []
-		):
-			source_groups[str(ir.get("sg") or "other")]["interviews_scheduled"] += cint(ir["cnt"])
-
-	plc_plan = plans["new_placements_in_period"]
-	if plc_plan.available:
-		sg_expr = _sql_cycle_source_expr("wi")
-		for pr in (
-			frappe.db.sql(
-				f"""
-			select {sg_expr} as `sg`,
-			       count(*) as `plc_cnt`,
-			       sum(case when {plc_plan.cohort_bucket_expr} = 'A' then 1 else 0 end) as `a_cnt`
-			from {plc_plan.from_sql}
-			where {plc_plan.where_sql}
-			group by {sg_expr}
-			""",
-				tuple(plc_plan.params),
-				as_dict=True,
-			)
-			or []
-		):
-			sg_key = str(pr.get("sg") or "other")
-			source_groups[sg_key]["placements"] += cint(pr["plc_cnt"])
-			source_groups[sg_key]["milestones_gt7d"] += cint(pr["a_cnt"])
-
 	by_source_rows = [
 		{
 			"source_group": sg,
@@ -2083,43 +3220,23 @@ def get_cskh_overview(
 		},
 	]
 
-	# Daily activity trend via SQL `SUBSTR(..., 1, 10)` GROUP BY
-	trend_map: dict[str, dict[str, int]] = {}
-	cur_d = spec.date_from
-	while cur_d <= spec.date_to:
-		trend_map[cur_d.isoformat()] = {
-			"contact_logs": 0,
-			"connected_logs": 0,
-			"placements": 0,
-			"milestones_gt7d": 0,
-		}
-		cur_d += timedelta(days=1)
-
-	for trend_plan, date_expr, field_key in (
-		(plans["contact_logs_in_period"], "substr(`att`.`occurred_at`, 1, 10)", "contact_logs"),
-		(plans["connected_logs_in_period"], "substr(`att`.`occurred_at`, 1, 10)", "connected_logs"),
-		(plans["new_placements_in_period"], "substr(`p`.`actual_start_date`, 1, 10)", "placements"),
-		(plans["milestones_confirmed_in_period"], "substr(`ms`.`confirmed_at`, 1, 10)", "milestones_gt7d"),
-	):
-		if trend_plan.available:
-			for tr in (
-				frappe.db.sql(
-					f"select {date_expr} as `dk`, count(*) as `cnt` from {trend_plan.from_sql} where {trend_plan.where_sql} group by {date_expr}",
-					tuple(trend_plan.params),
-					as_dict=True,
-				)
-				or []
-			):
-				dk = str(tr.get("dk") or "")[:10]
-				if dk in trend_map:
-					trend_map[dk][field_key] += cint(tr["cnt"])
-
 	daily_activity_trend = [{"date": k, **v} for k, v in sorted(trend_map.items())]
 	filter_options = _query_filter_options_sql(spec, staff_candidates)
 
-	upcoming_interviews = _query_plan_page(plans["interviews_scheduled_in_period"], spec, limit=12, offset=0)
-	mon_due_rows = _query_plan_page(plans["verification_due_now"], spec, limit=10, offset=0)
-	mon_act_rows = _query_plan_page(plans["monitoring_milestone_now"], spec, limit=10, offset=0)
+	preview_plans = {
+		k: _build_metric_sql_plan(k, spec)
+		for k in (
+			"interviews_scheduled_in_period",
+			"verification_due_now",
+			"monitoring_milestone_now",
+			"contact_logs_in_period",
+		)
+	}
+	upcoming_interviews = _query_plan_page(
+		preview_plans["interviews_scheduled_in_period"], spec, limit=12, offset=0
+	)
+	mon_due_rows = _query_plan_page(preview_plans["verification_due_now"], spec, limit=10, offset=0)
+	mon_act_rows = _query_plan_page(preview_plans["monitoring_milestone_now"], spec, limit=10, offset=0)
 	seen_mon_wi: set[str] = set()
 	workday_monitoring_list: list[dict[str, object]] = []
 	for mr in [*mon_due_rows, *mon_act_rows]:
@@ -2129,7 +3246,7 @@ def get_cskh_overview(
 			workday_monitoring_list.append(mr)
 			if len(workday_monitoring_list) >= 12:
 				break
-	recent_contact_logs = _query_plan_page(plans["contact_logs_in_period"], spec, limit=12, offset=0)
+	recent_contact_logs = _query_plan_page(preview_plans["contact_logs_in_period"], spec, limit=12, offset=0)
 
 	return {
 		"filter_echo": _filter_echo(spec),

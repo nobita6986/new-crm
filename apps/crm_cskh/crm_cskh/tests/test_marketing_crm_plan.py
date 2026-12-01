@@ -3636,6 +3636,373 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 						)
 					self.assertIsNone(permissions.linked_lead_has_permission(fdoc, "read", user="Administrator"))
 
+	def test_f_ci_23_overview_single_pass_sql_budget_and_exact_parity(self) -> None:
+		"""F-CI-23: Verify single-pass Overview query consolidation, ZERO `att2` subqueries, and 1:1 parity across edge cases."""
+		camp = self.h.make_doc(
+			{"doctype": "CSKH Campaign", "name": "CMP-FCI23", "title": "Chiến dịch F-CI-23", "code": "FCI23"}
+		).insert()
+
+		# Worker 1: Assigned NULL (`assigned_at` fallback -> `creation`), contacted by Staff A (connected) then Staff B (unconnected)
+		l1 = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-FCI23-1",
+				"lead_name": "Nguyễn Văn An",
+				"mobile_no": "+84911000111",
+				"cskh_worker_code": "WKR-FCI23-1",
+				"cskh_initial_source_group": "facebook_ads",
+				"creation": "2026-11-05 08:00:00",
+			}
+		).insert()
+		w1 = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-FCI23-1",
+				"lead": l1.name,
+				"campaign": camp.name,
+				"cycle_number": 1,
+				"cycle_source_group": "facebook_ads",
+				"status": "in_progress",
+				"assigned_to": "staff.b@crm.vn",
+				"assigned_at": None,
+				"creation": "2026-11-05 09:00:00",
+				"referrer": "REF-A",
+				"target_factory": "Nhà máy Alpha",
+				"attempt_count": 2,
+			}
+		).insert()
+		# Earlier connected attempt by Staff A -> credits `distinct_connected_workers_in_period`
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"name": "ATT-FCI23-1",
+				"work_item": w1.name,
+				"lead": l1.name,
+				"performed_by": "staff.a@crm.vn",
+				"occurred_at": "2026-11-06 10:00:00",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 1,
+				"outcome_code": "answered",
+				"channel": "call",
+			}
+		).insert()
+		# Later unconnected attempt by Staff B -> `distinct_workers_contacted_in_period` attributes to Staff B
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"name": "ATT-FCI23-2",
+				"work_item": w1.name,
+				"lead": l1.name,
+				"performed_by": "staff.b@crm.vn",
+				"occurred_at": "2026-11-07 11:00:00",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 0,
+				"outcome_code": "no_answer",
+				"channel": "call",
+			}
+		).insert()
+		# Voided attempt by Staff A -> must be excluded from all metrics & distinct counts
+		att_void = self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"name": "ATT-FCI23-VOID",
+				"work_item": w1.name,
+				"lead": l1.name,
+				"performed_by": "staff.a@crm.vn",
+				"occurred_at": "2026-11-08 12:00:00",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 1,
+				"outcome_code": "answered",
+				"channel": "call",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Attempt Correction",
+				"name": "AC-FCI23-VOID",
+				"attempt": att_void.name,
+				"action": "void",
+				"status": "approved",
+			}
+		).insert()
+
+		# Worker 2: Unassigned (`assigned_to=''`) cycle & attempt & placement -> must count in Admin/BOD totals, not per_cskh_rows
+		l2 = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-FCI23-2",
+				"lead_name": "Trần Văn Bình",
+				"mobile_no": "+84911000222",
+				"cskh_worker_code": "WKR-FCI23-2",
+				"cskh_initial_source_group": "tiktok_ads",
+				"creation": "2026-11-09 08:00:00",
+			}
+		).insert()
+		w2 = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-FCI23-2",
+				"lead": l2.name,
+				"campaign": camp.name,
+				"cycle_number": 1,
+				"cycle_source_group": "tiktok_ads",
+				"status": "completed",
+				"assigned_to": "",
+				"assigned_at": "2026-11-09 09:00:00",
+				"creation": "2026-11-09 09:00:00",
+				"has_gt7d_milestone": 1,
+			}
+		).insert()
+		p2 = self.h.make_doc(
+			{
+				"doctype": "CSKH Placement",
+				"name": "PLC-FCI23-2",
+				"work_item": w2.name,
+				"lead": l2.name,
+				"owner_at_placement": "",
+				"actual_start_date": "2026-11-10",
+				"employment_status": "working",
+				"has_effective_milestone": 1,
+				"receiving_company": "Nhà máy Beta",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Milestone Event",
+				"name": "MS-FCI23-2",
+				"placement": p2.name,
+				"work_item": w2.name,
+				"status": "effective",
+				"achieved_date": "2026-11-17",
+				"confirmed_at": "2026-11-17 15:00:00",
+				"credited_owner": "",
+			}
+		).insert()
+
+		# Worker 3: October Lead reopened in Nov; Follow-up tasks (overdue + on-time + late), interviews, joining, placement Cohort A (for Staff A)
+		l3 = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-FCI23-3",
+				"lead_name": "Lê Thị Cúc",
+				"mobile_no": "+84911000333",
+				"cskh_worker_code": "WKR-FCI23-3",
+				"cskh_initial_source_group": "facebook_ads",
+				"creation": "2026-10-01 07:00:00",
+			}
+		).insert()
+		w3 = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-FCI23-3",
+				"lead": l3.name,
+				"campaign": camp.name,
+				"cycle_number": 2,
+				"cycle_source_group": "facebook_ads",
+				"status": "completed",
+				"assigned_to": "staff.a@crm.vn",
+				"assigned_at": "2026-11-02 10:00:00",
+				"creation": "2026-10-01 08:00:00",
+				"referrer": "REF-A",
+				"target_factory": "Nhà máy Alpha",
+				"has_gt7d_milestone": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"name": "TASK-FCI23-ON",
+				"cskh_is_followup": 1,
+				"cskh_work_item": w3.name,
+				"assigned_to": "staff.a@crm.vn",
+				"due_date": "2026-11-12 17:00:00",
+				"modified": "2026-11-12 16:00:00",
+				"status": "Done",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"name": "TASK-FCI23-OD",
+				"cskh_is_followup": 1,
+				"cskh_work_item": w1.name,
+				"assigned_to": "staff.b@crm.vn",
+				"due_date": "2026-11-15 17:00:00",
+				"modified": "2026-11-16 09:00:00",
+				"status": "Todo",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Interview Appointment",
+				"name": "IV-FCI23-3",
+				"work_item": w3.name,
+				"owner_user": "staff.a@crm.vn",
+				"result_owner": "staff.a@crm.vn",
+				"status": "passed",
+				"creation": "2026-11-03 09:00:00",
+				"scheduled_at": "2026-11-04 10:00:00",
+				"attended_at": "2026-11-04 10:30:00",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Joining Appointment",
+				"name": "JA-FCI23-3",
+				"work_item": w3.name,
+				"owner_user": "staff.a@crm.vn",
+				"status": "scheduled",
+				"expected_start_date": "2026-11-06",
+			}
+		).insert()
+		p3 = self.h.make_doc(
+			{
+				"doctype": "CSKH Placement",
+				"name": "PLC-FCI23-3",
+				"work_item": w3.name,
+				"lead": l3.name,
+				"owner_at_placement": "staff.a@crm.vn",
+				"actual_start_date": "2026-11-06",
+				"employment_status": "working",
+				"has_effective_milestone": 1,
+				"receiving_company": "Nhà máy Alpha",
+				"referrer": "REF-A",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Milestone Event",
+				"name": "MS-FCI23-3",
+				"placement": p3.name,
+				"work_item": w3.name,
+				"status": "effective",
+				"achieved_date": "2026-11-14",
+				"confirmed_at": "2026-11-14 11:00:00",
+				"credited_owner": "staff.a@crm.vn",
+			}
+		).insert()
+
+		# Capture every SQL executed inside Admin `get_cskh_overview`
+		ov_sql: list[str] = []
+		orig_sql = frappe.db.sql
+
+		def _trace_sql(query, values=None, **kwargs):
+			ov_sql.append(str(query).lower())
+			return orig_sql(query, values, **kwargs)
+
+		frappe.db["sql"] = _trace_sql
+		try:
+			frappe.session.user = "admin@crm.vn"
+			ov_admin = mkt_rpc.get_cskh_overview(
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20 10:00:00",
+			)
+		finally:
+			frappe.db["sql"] = orig_sql
+
+		# Assert F-CI-23 SQL discipline: NO `att2`/`wi2` correlated subqueries, all fact queries have WHERE, bounded count
+		self.assertFalse(any("att2" in q for q in ov_sql), f"Correlated `att2` subquery found in: {ov_sql}")
+		self.assertFalse(any("wi_d" in q for q in ov_sql), f"Correlated `wi_d` subquery found in: {ov_sql}")
+		self.assertLessEqual(len(ov_sql), 32, f"Expected <=32 SQL queries in Overview, got {len(ov_sql)}")
+		for q in ov_sql:
+			q_norm = " ".join(q.split())
+			for fact_tbl in ("`tabcskh work item`", "`tabcskh placement`", "`tabcskh contact attempt`"):
+				if f"from {fact_tbl}" in q_norm:
+					self.assertIn(" where ", q_norm, f"Unfiltered full-table query detected: {q}")
+		att_queries = [q for q in ov_sql if "from `tabcskh contact attempt`" in " ".join(q.split())]
+		self.assertLessEqual(
+			len(att_queries), 3, f"Expected <=3 queries hitting Contact Attempt, got {len(att_queries)}"
+		)
+
+		# Verify Admin Overview cards match individual drilldown totals 1:1 (including empty-owner & void exclusion & NULL assigned_at!)
+		cards = ov_admin["summary_cards"]
+		self.assertEqual(cards["new_workers_in_period"]["value"], 2)  # L1 (NULL assigned_at->creation) + L2; L3 lead created Oct 1
+		self.assertEqual(cards["cycles_opened_in_period"]["value"], 3)
+		self.assertEqual(cards["distinct_workers_contacted_in_period"]["value"], 1)  # L1 via Staff B (voided ATT ignored)
+		self.assertEqual(cards["distinct_connected_workers_in_period"]["value"], 1)  # L1 had Staff A connected!
+		self.assertEqual(cards["contact_logs_in_period"]["value"], 2)  # ATT-1 + ATT-2 (void excluded)
+		self.assertEqual(cards["connected_logs_in_period"]["value"], 1)  # ATT-1 only
+		self.assertEqual(cards["tasks_due_in_period"]["value"], 2)
+		self.assertEqual(cards["tasks_overdue_now"]["value"], 1)
+		self.assertEqual(cards["on_time_task_completion_rate"]["value"]["pct"], 50.0)
+		self.assertEqual(cards["new_placements_in_period"]["value"], 2)  # PLC-3 + empty-owner PLC-2
+		self.assertEqual(cards["ever_gt7d_historical"]["value"], 2)  # WI-2 + WI-3
+
+		row_map = {r["staff"]: r for r in ov_admin["per_cskh_rows"]}
+		self.assertNotIn("", row_map)
+		self.assertEqual(row_map["staff.b@crm.vn"]["distinct_workers_contacted_in_period"], 1)
+		self.assertEqual(row_map["staff.a@crm.vn"]["distinct_workers_contacted_in_period"], 0)
+		self.assertEqual(row_map["staff.a@crm.vn"]["connected_logs_in_period"], 1)
+
+		for mk in (
+			"new_workers_in_period",
+			"cycles_opened_in_period",
+			"active_cycles_now",
+			"distinct_workers_contacted_in_period",
+			"distinct_connected_workers_in_period",
+			"contact_logs_in_period",
+			"connected_logs_in_period",
+			"tasks_due_in_period",
+			"tasks_overdue_now",
+			"new_placements_in_period",
+			"ever_gt7d_historical",
+		):
+			dd = mkt_rpc.get_marketing_drilldown(
+				metric_key=mk, date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20 10:00:00"
+			)
+			self.assertEqual(
+				cards[mk]["value"], dd["total"], f"Overview card vs Drilldown mismatch for `{mk}`"
+			)
+
+		# Verify Team, Staff, BOD (0-PII), Dimension filters & Excel export parity
+		for actor_u, filt in (
+			(
+				"admin@crm.vn",
+				{"source_group": "facebook_ads", "campaign": camp.name, "referrer": "REF-A", "receiving_company": "Alpha"},
+			),
+			("mgr.north@crm.vn", {}),
+			("staff.a@crm.vn", {}),
+			("bod@crm.vn", {"source_group": "facebook_ads"}),
+		):
+			frappe.session.user = actor_u
+			ov_f = mkt_rpc.get_cskh_overview(
+				date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20 10:00:00", **filt
+			)
+			if actor_u == "bod@crm.vn":
+				self.assertFalse(ov_f["allow_pii"])
+				self.assertEqual(ov_f["actor_scope"], "bod")
+			coh_f = marketing_reporting.get_placement_cohort_report(
+				date_from="2026-11-01", date_to="2026-11-20", as_of="2026-11-20 10:00:00", **filt
+			)
+			self.assertEqual(
+				sum(r["cohort_n"] for r in ov_f["per_cskh_rows"]),
+				coh_f["cohort_totals"]["N"],
+			)
+			exp_f = mkt_rpc.export_marketing_excel(
+				export_target="overview_per_cskh",
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20 10:00:00",
+				**filt,
+			)
+			self.assertEqual(exp_f["row_count"], len(ov_f["per_cskh_rows"]))
+
+		# Verify MariaDB SQL dialect helper avoids `!= ''` / `nullif(..., '')` on DATETIME columns
+		orig_db_type = getattr(frappe.db, "db_type", None)
+		frappe.db["db_type"] = "mariadb"
+		try:
+			plan_nw = marketing_reporting._build_metric_sql_plan(
+				"new_workers_in_period",
+				marketing_reporting.build_filter_spec(
+					date_from="2026-11-01", date_to="2026-11-20", actor="admin@crm.vn"
+				),
+			)
+			self.assertIn("`wi`.`assigned_at` is null", plan_nw.where_sql.lower())
+			self.assertNotIn("nullif(`wi`.`assigned_at`, '')", plan_nw.where_sql.lower())
+		finally:
+			frappe.db["db_type"] = orig_db_type
+
 
 def test_phone_cell_parser_unit_cases() -> None:
 	p = parse_marketing_phone_cell("912345678", accept_missing_zero=False)

@@ -348,6 +348,120 @@ class TestEnsureV6IndexesDdlAndEvolution(unittest.TestCase):
 				ensure_v6_indexes()
 		self.assertEqual(ctx2.exception.args[0], 1045)
 
+	def test_f_ci_23_reporting_performance_indexes_and_idempotency(self) -> None:
+		"""F-CI-23: Verify all reporting/covering indexes, NULL-leading order, and utf8mb4 width safety."""
+		created_indexes: dict[str, tuple[str, list[str]]] = {}
+		ddl_log: list[str] = []
+
+		mock_db = MagicMock(name="frappe.db")
+		mock_db.db_type = "mariadb"
+		mock_db.transaction_writes = 0
+		mock_db.table_exists.return_value = True
+		mock_db.has_column.return_value = True
+
+		def _fake_sql(q: str, params=None, as_dict: bool = False):
+			if "information_schema.statistics" in q.lower():
+				cols = ("campaign", "lead", "cycle_number")
+				return [{"column_name": c} for c in cols] if as_dict else [(c,) for c in cols]
+			return []
+
+		def _fake_ddl(sql: str) -> None:
+			ddl_log.append(sql)
+			low = sql.lower()
+			if "create index if not exists `" in low:
+				after_idx = sql.split("`", 1)[1]
+				idx_name = after_idx.split("`", 1)[0]
+				after_on = sql.split(" on `", 1)[1]
+				tbl_name = after_on.split("`", 1)[0]
+				cols_raw = after_on.split("(", 1)[1].rsplit(")", 1)[0]
+				cols = [c.strip().strip("`") for c in cols_raw.split(",")]
+				created_indexes[idx_name] = (tbl_name, cols)
+
+		mock_db.sql.side_effect = _fake_sql
+		mock_db.sql_ddl.side_effect = _fake_ddl
+
+		with _patch_frappe_db(mock_db):
+			ensure_v6_indexes()
+			ddl_first = len(ddl_log)
+			ensure_v6_indexes()
+			ddl_second = len(ddl_log)
+
+		self.assertGreater(ddl_first, 20)
+		self.assertEqual(ddl_second, ddl_first * 2)
+
+		expected = {
+			"cskh_wi_active_cov_idx": ("tabCSKH Work Item", ["status", "assigned_to", "attempt_count"]),
+			"cskh_wi_lead_opened_idx": ("tabCSKH Work Item", ["lead", "assigned_at", "creation"]),
+			"cskh_wi_opened_cov_idx": (
+				"tabCSKH Work Item",
+				["assigned_at", "assigned_to", "owner_at_close", "closed_by", "status", "cycle_source_group"],
+			),
+			"cskh_wi_create_null_idx": (
+				"tabCSKH Work Item",
+				["assigned_at", "creation", "assigned_to", "owner_at_close"],
+			),
+			"cskh_wi_gt7d_idx": ("tabCSKH Work Item", ["has_gt7d_milestone", "assigned_to"]),
+			"cskh_wi_cyc_src_idx": ("tabCSKH Work Item", ["cycle_source_group"]),
+			"cskh_wi_assg_idx": ("tabCSKH Work Item", ["assigned_to"]),
+			"cskh_wi_oac_idx": ("tabCSKH Work Item", ["owner_at_close"]),
+			"cskh_wi_camp_idx": ("tabCSKH Work Item", ["campaign"]),
+			"cskh_wi_ref_idx": ("tabCSKH Work Item", ["referrer"]),
+			"cskh_wi_factory_idx": ("tabCSKH Work Item", ["target_factory"]),
+			"cskh_att_occ_cov_idx": (
+				"tabCSKH Contact Attempt",
+				["occurred_at", "performed_by", "work_item", "lead", "connected_snapshot", "contact_attempt_snapshot"],
+			),
+			"cskh_att_perf_occ_cov_idx": (
+				"tabCSKH Contact Attempt",
+				["performed_by", "occurred_at", "work_item", "lead", "connected_snapshot", "contact_attempt_snapshot"],
+			),
+			"cskh_ac_att_act_idx": ("tabCSKH Attempt Correction", ["attempt", "action", "status"]),
+			"cskh_iv_cre_owner_idx": ("tabCSKH Interview Appointment", ["creation", "owner_user"]),
+			"cskh_plc_wi_cov_idx": ("tabCSKH Placement", ["work_item", "has_effective_milestone", "employment_status"]),
+			"cskh_plc_res_idx": ("tabCSKH Placement", ["closure_type", "resigned_date", "owner_at_placement"]),
+			"cskh_plc_comp_idx": ("tabCSKH Placement", ["receiving_company"]),
+			"cskh_plc_own_comp_idx": ("tabCSKH Placement", ["owner_at_placement", "receiving_company"]),
+			"cskh_mse_plc_st_idx": ("tabCSKH Milestone Event", ["placement", "status", "credited_owner"]),
+			"cskh_lead_creation_idx": ("tabCRM Lead", ["creation"]),
+			"cskh_task_due_cov_idx": (
+				"tabCRM Task",
+				["cskh_is_followup", "due_date", "status", "assigned_to", "cskh_work_item"],
+			),
+		}
+		for idx_name, (tbl_name, cols) in expected.items():
+			self.assertIn(idx_name, created_indexes)
+			self.assertEqual(created_indexes[idx_name], (tbl_name, cols))
+
+		# Guard utf8mb4 InnoDB 3072-byte key limit: at most 5 VARCHAR(140) Data/Link columns per index.
+		non_string_cols = {
+			"assigned_at",
+			"creation",
+			"attempt_count",
+			"has_gt7d_milestone",
+			"occurred_at",
+			"connected_snapshot",
+			"contact_attempt_snapshot",
+			"has_effective_milestone",
+			"actual_start_date",
+			"expected_milestone_check_date",
+			"resigned_date",
+			"scheduled_at",
+			"attended_at",
+			"expected_start_date",
+			"confirmed_at",
+			"check_date",
+			"is_active",
+			"cskh_is_followup",
+			"due_date",
+		}
+		for idx_name, (_tbl, cols) in created_indexes.items():
+			str_cols = [c for c in cols if c not in non_string_cols]
+			self.assertLessEqual(
+				len(str_cols),
+				5,
+				f"Index {idx_name} has {len(str_cols)} Data/Link columns exceeding 3072B utf8mb4 limit: {cols}",
+			)
+
 
 if __name__ == "__main__":
 	unittest.main(verbosity=2)
