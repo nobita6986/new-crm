@@ -381,6 +381,90 @@ def ensure_v6_custom_fields() -> None:
 			create_custom_field(dt, dict(spec), ignore_validate=True)
 
 
+_INDEX_EXISTS_ERRNOS = frozenset({1061})  # ER_DUP_KEYNAME
+_INDEX_MISSING_ERRNOS = frozenset({1082, 1091})  # ER_NO_SUCH_INDEX, ER_CANT_DROP_FIELD_OR_KEY
+
+
+def _mysql_errno(exc: BaseException) -> int | None:
+	"""Return numeric MariaDB/MySQL errno if ``exc`` is a PyMySQL error."""
+	try:
+		import pymysql.err as _pe
+	except ImportError:
+		return None
+	if isinstance(exc, _pe.MySQLError):
+		args = getattr(exc, "args", ())
+		if args and isinstance(args[0], int):
+			return args[0]
+	return None
+
+
+def _exec_ddl(query: str, *, ignored_errnos: frozenset[int] = frozenset()) -> None:
+	"""Execute DDL through Frappe's transaction-safe ``sql_ddl`` path.
+
+	Direct ``frappe.db.sql()`` calls for DDL (``CREATE``, ``ALTER``, ``DROP``)
+	raise ``frappe.ImplicitCommitError`` whenever ``transaction_writes > 0``.
+	``frappe.db.sql_ddl()`` commits pending writes first before running DDL.
+	"""
+	try:
+		sql_ddl = getattr(frappe.db, "sql_ddl", None)
+		if callable(sql_ddl):
+			sql_ddl(query)
+		else:
+			commit = getattr(frappe.db, "commit", None)
+			if callable(commit):
+				commit()
+			frappe.db.sql(query)
+	except Exception as exc:
+		if _mysql_errno(exc) in ignored_errnos:
+			return
+		raise
+
+
+def _get_sqlite_index_columns(idx_name: str) -> list[str]:
+	rows = frappe.db.sql(f"PRAGMA index_info(`{idx_name}`)", as_dict=True)
+	return [str(r.get("name") or "") for r in (rows or []) if r.get("name")]
+
+
+def _get_index_columns(dt: str, idx_name: str) -> tuple[list[str], bool]:
+	"""Return ``(ordered_columns, is_sqlite)`` for ``idx_name`` on ``tab{dt}``."""
+	if getattr(frappe.db, "db_type", None) == "sqlite":
+		return _get_sqlite_index_columns(idx_name), True
+	try:
+		idx_rows = frappe.db.sql(
+			"""
+			select Column_name
+			from information_schema.statistics
+			where table_schema = database()
+			  and table_name = %s
+			  and index_name = %s
+			order by seq_in_index asc
+			""",
+			(f"tab{dt}", idx_name),
+			as_dict=True,
+		)
+	except Exception as exc:
+		import sqlite3
+
+		if isinstance(exc, sqlite3.OperationalError):
+			return _get_sqlite_index_columns(idx_name), True
+		raise
+	cols = [
+		str(r.get("Column_name") or r.get("column_name") or r.get("COLUMN_NAME") or "")
+		for r in (idx_rows or [])
+	]
+	return cols, False
+
+
+def _safe_drop_index(dt: str, idx_name: str, *, is_sqlite: bool = False) -> None:
+	"""Drop an index through Frappe's ``sql_ddl`` path, ignoring only missing-index errnos."""
+	query = (
+		f"drop index if exists `{idx_name}`"
+		if is_sqlite
+		else f"alter table `tab{dt}` drop index `{idx_name}`"
+	)
+	_exec_ddl(query, ignored_errnos=_INDEX_MISSING_ERRNOS)
+
+
 def _safe_add_unique(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
 	"""Add a composite unique index idempotently, quoting every column name.
 
@@ -388,66 +472,39 @@ def _safe_add_unique(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
 	a MariaDB 10.3+ SQL syntax error when a column name is a reserved word
 	(e.g. ``row_number`` became a window-function keyword in MariaDB 10.3).
 
-	We always bypass ``frappe.db.add_unique`` and emit raw
-	``CREATE UNIQUE INDEX IF NOT EXISTS`` with explicit backtick-quoted column
-	names.  ``IF NOT EXISTS`` preserves idempotency across repeated
-	``bench migrate`` runs.  This form is accepted by both MariaDB 10.3+ and
-	SQLite (used by the offline test suite).
+	We bypass ``frappe.db.add_unique`` and execute
+	``CREATE UNIQUE INDEX IF NOT EXISTS`` via Frappe's ``sql_ddl`` path with
+	explicit backtick-quoted column names so uncommitted transaction writes are
+	committed safely and repeated ``bench migrate`` runs remain idempotent.
 	"""
 	cols_sql = ", ".join(f"`{c}`" for c in fields)
-	try:
-		frappe.db.sql(
-			f"create unique index if not exists `{idx_name}`"
-			f" on `tab{dt}` ({cols_sql})"
-		)
-	except Exception as exc:
-		# errno 1061 = Duplicate key name -- index already exists, safe to ignore.
-		import pymysql.err as _pe
-		if isinstance(exc, _pe.OperationalError) and getattr(exc, "args", (0,))[0] == 1061:
-			return
-		raise
+	_exec_ddl(
+		f"create unique index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})",
+		ignored_errnos=_INDEX_EXISTS_ERRNOS,
+	)
 
 
 def _safe_add_index(dt: str, fields: tuple[str, ...], idx_name: str) -> None:
 	"""Add a composite index idempotently, quoting every column name.
 
-	`frappe.db.add_index` does not quote column names with backticks.
-	Always use raw CREATE INDEX with explicit backtick quoting and an
-	IF NOT EXISTS guard for idempotency across repeated ``bench migrate`` runs.
+	``frappe.db.add_index`` does NOT quote column names with backticks.
+	Executes ``CREATE INDEX IF NOT EXISTS`` via Frappe's ``sql_ddl`` path with
+	explicit backtick-quoted column names so uncommitted transaction writes are
+	committed safely and repeated ``bench migrate`` runs remain idempotent.
 	"""
 	cols_sql = ", ".join(f"`{c}`" for c in fields)
-	try:
-		frappe.db.sql(
-			f"create index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})"
-		)
-	except Exception as exc:
-		# errno 1061 = Duplicate key name -- index already exists, safe to ignore.
-		import pymysql.err as _pe
-		if isinstance(exc, _pe.OperationalError) and getattr(exc, "args", (0,))[0] == 1061:
-			return
-		raise
+	_exec_ddl(
+		f"create index if not exists `{idx_name}` on `tab{dt}` ({cols_sql})",
+		ignored_errnos=_INDEX_EXISTS_ERRNOS,
+	)
 
 
 def ensure_v6_indexes() -> None:
 	"""Idempotently evolve `CSKH Work Item` composite uniqueness & add v6 composite indexes."""
 	if frappe.db.table_exists("CSKH Work Item") and frappe.db.has_column("CSKH Work Item", "cycle_number"):
-		try:
-			idx_rows = frappe.db.sql(
-				"""
-				select Column_name
-				from information_schema.statistics
-				where table_schema = database()
-				  and table_name = 'tabCSKH Work Item'
-				  and index_name = 'cskh_domain_unique'
-				order by seq_in_index asc
-				""",
-				as_dict=True,
-			)
-			cols = [str(r.get("Column_name") or r.get("column_name") or "") for r in (idx_rows or [])]
-			if cols == ["campaign", "lead"]:
-				frappe.db.sql("alter table `tabCSKH Work Item` drop index `cskh_domain_unique`")
-		except Exception:
-			pass
+		cols, is_sqlite = _get_index_columns("CSKH Work Item", "cskh_domain_unique")
+		if cols == ["campaign", "lead"]:
+			_safe_drop_index("CSKH Work Item", "cskh_domain_unique", is_sqlite=is_sqlite)
 		_safe_add_unique("CSKH Work Item", ("campaign", "lead", "cycle_number"), "cskh_domain_unique")
 
 	composite_uniques = {
