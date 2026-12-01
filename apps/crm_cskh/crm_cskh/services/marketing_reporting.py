@@ -2420,22 +2420,11 @@ def _build_xlsx_bytes_streaming(
 
 
 def _save_private_export_xlsx(file_name: str, content: bytes) -> tuple[str, str]:
-	"""Persist private `.xlsx` file with `owner='Administrator'` so Frappe File list does not leak across staff."""
-	file_url = f"/private/files/{file_name}"
-	if hasattr(frappe, "get_site_path"):
-		try:
-			abs_dir = frappe.get_site_path("private", "files")
-			os.makedirs(abs_dir, exist_ok=True)
-			with open(os.path.join(abs_dir, file_name), "wb") as fh:
-				fh.write(content)
-		except Exception:
-			pass
-
+	"""Persist private `.xlsx` via Frappe `File.insert()` with `owner='Administrator'` so File lists never leak across staff."""
 	file_doc = frappe.get_doc(
 		{
 			"doctype": "File",
 			"file_name": file_name,
-			"file_url": file_url,
 			"is_private": 1,
 			"content": content,
 			"owner": "Administrator",
@@ -2444,7 +2433,7 @@ def _save_private_export_xlsx(file_name: str, content: bytes) -> tuple[str, str]
 	file_doc.insert(ignore_permissions=True)
 	if frappe.db.has_column("File", "owner"):
 		frappe.db.set_value("File", file_doc.name, "owner", "Administrator", update_modified=False)
-	return str(file_doc.name), str(getattr(file_doc, "file_url", None) or file_url)
+	return str(file_doc.name), str(getattr(file_doc, "file_url", None) or f"/private/files/{file_name}")
 
 
 def export_marketing_excel(
@@ -2777,6 +2766,115 @@ def export_marketing_excel(
 	}
 
 
+def _coerce_non_empty_bytes(raw: object) -> bytes | None:
+	"""Normalize non-empty file payload (`bytes`/`str`) to `bytes`; treat `b""` and `""` as absent."""
+	if raw is None:
+		return None
+	if isinstance(raw, (bytes, bytearray, memoryview)):
+		data = bytes(raw)
+		return data if len(data) > 0 else None
+	if isinstance(raw, str):
+		return raw.encode("utf-8") if len(raw) > 0 else None
+	return None
+
+
+def _read_regular_file_under_private_root(candidate_path: str | None) -> bytes | None:
+	"""Read non-empty bytes only if `candidate_path` resolves strictly inside site `private/files`."""
+	if not candidate_path or not hasattr(frappe, "get_site_path"):
+		return None
+	try:
+		private_root = os.path.realpath(frappe.get_site_path("private", "files"))
+	except Exception:
+		return None
+	raw_candidate = str(candidate_path)
+	if os.path.islink(raw_candidate):
+		return None
+	real_target = os.path.realpath(raw_candidate)
+	try:
+		inside_private = os.path.commonpath([private_root, real_target]) == private_root
+	except ValueError:
+		return None
+	if not inside_private or real_target == private_root or not os.path.isfile(real_target):
+		return None
+	with open(real_target, "rb") as fh:
+		return _coerce_non_empty_bytes(fh.read())
+
+
+def _read_private_file_url(file_url: object) -> bytes | None:
+	"""Resolve a `/private/files/...` URL safely inside the active site's private storage."""
+	if not file_url or not hasattr(frappe, "get_site_path"):
+		return None
+	url_str = str(file_url).strip().split("?", 1)[0]
+	if not url_str or "\\" in url_str:
+		return None
+	parts = [p for p in url_str.lstrip("/").split("/") if p]
+	if len(parts) < 3 or parts[0] != "private" or parts[1] != "files" or ".." in parts:
+		return None
+	try:
+		candidate_path = frappe.get_site_path(*parts)
+	except Exception:
+		return None
+	return _read_regular_file_under_private_root(candidate_path)
+
+
+def _load_persisted_export_xlsx_bytes(
+	job: dict[str, object], *, default_file_name: str
+) -> tuple[str, bytes]:
+	"""Load non-empty `.xlsx` bytes via Frappe `File.get_content()` or site-private storage."""
+	file_name = default_file_name
+	content: bytes | None = None
+	url_candidates: list[str] = []
+
+	if job.get("file_doc") and frappe.db.exists("File", job["file_doc"]):
+		fdoc = frappe.get_doc("File", job["file_doc"])
+		if getattr(fdoc, "is_private", None) is not None and not cint(fdoc.get("is_private")):
+			raise Forbidden("Tệp xuất Excel bắt buộc phải ở chế độ riêng tư.")
+		file_name = str(getattr(fdoc, "file_name", None) or file_name)
+
+		if hasattr(fdoc, "get_content"):
+			try:
+				content = _coerce_non_empty_bytes(fdoc.get_content())
+			except (FileNotFoundError, OSError):
+				content = None
+			except Exception as exc:
+				# Persisted rows mocked or missing on default disk path should still try `file_url` private storage.
+				does_not_exist = getattr(frappe, "DoesNotExistError", ())
+				validation_err = getattr(frappe, "ValidationError", ())
+				if does_not_exist and isinstance(exc, does_not_exist):
+					content = None
+				elif validation_err and isinstance(exc, validation_err) and "not found" in str(exc).lower():
+					content = None
+				else:
+					raise
+
+		if content is None:
+			content = _coerce_non_empty_bytes(getattr(fdoc, "content", None))
+
+		if content is None and hasattr(fdoc, "get_full_path"):
+			try:
+				full_path = fdoc.get_full_path()
+			except Exception:
+				full_path = None
+			content = _read_regular_file_under_private_root(full_path)
+
+		fdoc_url = getattr(fdoc, "file_url", None)
+		if fdoc_url:
+			url_candidates.append(str(fdoc_url))
+
+	if job.get("file_url"):
+		url_candidates.append(str(job["file_url"]))
+
+	if content is None:
+		for candidate_url in url_candidates:
+			content = _read_private_file_url(candidate_url)
+			if content is not None:
+				break
+
+	if content is None:
+		raise NotFound("Không tìm thấy dữ liệu tệp xuất trên máy chủ.")
+	return file_name, content
+
+
 def download_marketing_export(*, job_id: str, actor: str | None = None) -> dict[str, object]:
 	"""3-stage RBAC verification before serving `.xlsx` bytes (`NT18`, `NT19`)."""
 	user, role_profile, allow_pii, allowed_users = _resolve_reporting_actor(actor)
@@ -2818,26 +2916,8 @@ def download_marketing_export(*, job_id: str, actor: str | None = None) -> dict[
 	if role_profile == "bod" and req_by != user:
 		raise Forbidden("Chỉ được tải tệp xuất báo cáo do chính tài khoản của bạn khởi tạo.")
 
-	# Stage 3: Load private File bytes
-	content: bytes | None = None
-	file_name = f"export-{jid}.xlsx"
-	if job.get("file_doc") and frappe.db.exists("File", job["file_doc"]):
-		fdoc = frappe.get_doc("File", job["file_doc"])
-		file_name = str(getattr(fdoc, "file_name", None) or file_name)
-		raw_c = getattr(fdoc, "content", None)
-		if isinstance(raw_c, bytes):
-			content = raw_c
-		elif hasattr(fdoc, "get_content"):
-			loaded = fdoc.get_content()
-			content = loaded.encode("utf-8") if isinstance(loaded, str) else loaded
-	if content is None and hasattr(frappe, "get_site_path") and job.get("file_url"):
-		rel = str(job["file_url"]).lstrip("/")
-		abs_p = frappe.get_site_path(*rel.split("/"))
-		if os.path.isfile(abs_p):
-			with open(abs_p, "rb") as fh:
-				content = fh.read()
-	if content is None:
-		raise NotFound("Không tìm thấy dữ liệu tệp xuất trên máy chủ.")
+	# Stage 3: Load private File bytes without treating empty DB `content=b""` as valid data
+	file_name, content = _load_persisted_export_xlsx_bytes(job, default_file_name=f"export-{jid}.xlsx")
 
 	return {
 		"job_id": jid,

@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 from unittest import mock
@@ -48,6 +49,7 @@ from crm_cskh.services.errors import (
 	DoNotContact,
 	Forbidden,
 	InvalidRequest,
+	NotFound,
 	NoteRequired,
 	OutcomeNotCompatible,
 )
@@ -3312,6 +3314,327 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.assertEqual(
 			self.h.get_value("CRM Lead", "LEAD-F09-LEGIT-ZALO", "cskh_initial_source_group"), "other"
 		)
+
+	def test_f_ci_21_xlsx_save_flow_and_empty_db_content_private_storage_recovery(self) -> None:
+		"""F-CI-21: `_save_private_export_xlsx` uses single Frappe write and download never accepts `content=b\"\"`."""
+		self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-FCI21-01",
+				"first_name": "Nguyễn Thị Thúy",
+				"lead_name": "Nguyễn Thị Thúy",
+				"mobile_no": "0969111222",
+				"cskh_worker_code": "WKR-FCI21-01",
+				"cskh_initial_source_group": "facebook_ads",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-FCI21-01",
+				"campaign": "CAMP-KCN-01",
+				"lead": "LEAD-FCI21-01",
+				"status": "in_progress",
+				"assigned_to": "staff.a@crm.vn",
+				"cycle_number": 1,
+				"cycle_source_group": "facebook_ads",
+			}
+		).insert()
+
+		with tempfile.TemporaryDirectory() as tmpdir:
+			priv_dir = os.path.join(tmpdir, "private", "files")
+			os.makedirs(priv_dir, exist_ok=True)
+			captured_file_payloads: list[dict] = []
+			disk_preexists_on_insert: list[bool] = []
+			orig_get_doc = self.h.get_doc
+
+			def _site_path(*parts: str) -> str:
+				return os.path.join(tmpdir, *parts)
+
+			def _spying_get_doc(arg1, arg2=None):
+				doc = orig_get_doc(arg1, arg2)
+				if isinstance(arg1, dict) and arg1.get("doctype") == "File":
+					captured_file_payloads.append(dict(arg1))
+					orig_insert = doc.insert
+
+					def _checked_insert(*args, **kwargs):
+						fname = str(arg1.get("file_name") or "")
+						disk_preexists_on_insert.append(os.path.exists(os.path.join(priv_dir, fname)))
+						res_doc = orig_insert(*args, **kwargs)
+						# Flush `.xlsx` to site private storage just like Frappe's real `File.save_file()`.
+						if fname and isinstance(arg1.get("content"), (bytes, bytearray)):
+							with open(os.path.join(priv_dir, fname), "wb") as fh:
+								fh.write(bytes(arg1["content"]))
+						return res_doc
+
+					object.__setattr__(doc, "insert", _checked_insert)
+				return doc
+
+			with (
+				mock.patch.object(frappe, "get_site_path", side_effect=_site_path, create=True),
+				mock.patch.object(frappe, "get_doc", side_effect=_spying_get_doc, create=True),
+			):
+				exp = marketing_reporting.export_marketing_excel(
+					export_target="drilldown",
+					metric_key="active_cycles_now",
+					date_from="2026-11-01",
+					date_to="2026-11-30",
+					actor="mgr.north@crm.vn",
+				)
+
+				self.assertEqual(len(captured_file_payloads), 1)
+				self.assertNotIn("file_url", captured_file_payloads[0])
+				self.assertEqual(captured_file_payloads[0]["is_private"], 1)
+				self.assertEqual(captured_file_payloads[0]["owner"], "Administrator")
+				self.assertEqual(disk_preexists_on_insert, [False])
+
+				job_row = self.h.get_value(
+					"CSKH Export Job",
+					exp["job_id"],
+					["file_doc", "file_url"],
+					as_dict=True,
+				)
+				file_id = str(job_row["file_doc"])
+				file_url = str(job_row["file_url"])
+				self.assertTrue(file_url.startswith("/private/files/"))
+				priv_disk_files = os.listdir(priv_dir)
+				self.assertEqual(priv_disk_files, [os.path.basename(file_url)])
+
+				# Case 1: Persisted DB row has `content=b""` AND `fdoc.get_content()` returns `b""`;
+				# real `.xlsx` bytes are stored only in private storage on disk.
+				self.h.file_blobs.pop(file_id, None)
+				self.h.set_value("File", file_id, "content", b"", update_modified=False)
+
+				frappe.session.user = "mgr.north@crm.vn"
+				dl_disk = mkt_rpc.download_marketing_export(job_id=exp["job_id"])
+				self.assertIsInstance(dl_disk["content"], bytes)
+				self.assertTrue(dl_disk["content"].startswith(b"PK\x03\x04"))
+				self.assertEqual(frappe.response.get("type"), "download")
+				self.assertEqual(frappe.response.get("filecontent"), dl_disk["content"])
+				wb = openpyxl.load_workbook(io.BytesIO(dl_disk["content"]))
+				ws_text = " ".join(
+					str(c or "") for r in wb["Danh_Sach_Chi_Tiet"].iter_rows(values_only=True) for c in r
+				)
+				self.assertIn("Nguyễn Thị Thúy", ws_text)
+
+				# Case 2: ORM `File.content` returns `b""`, while `File.get_content()` reads private storage.
+				disk_path = os.path.join(priv_dir, os.path.basename(file_url))
+				with open(disk_path, "rb") as fh:
+					disk_bytes = fh.read()
+				frappe_like_file = frappe._dict(
+					name=file_id,
+					file_name=os.path.basename(file_url),
+					file_url=file_url,
+					is_private=1,
+					content=b"",
+					get_content=lambda: disk_bytes,
+					get_full_path=lambda: disk_path,
+				)
+				with mock.patch.object(
+					frappe,
+					"get_doc",
+					side_effect=lambda dt, dn=None: (
+						frappe_like_file if (dt == "File" and dn == file_id) else orig_get_doc(dt, dn)
+					),
+					create=True,
+				):
+					dl_via_api = marketing_reporting.download_marketing_export(
+						job_id=exp["job_id"], actor="mgr.north@crm.vn"
+					)
+				self.assertEqual(dl_via_api["content"], disk_bytes)
+
+				# Case 3: Empty 0-byte or missing private file must raise NotFound instead of serving `b""`.
+				with open(disk_path, "wb") as fh:
+					fh.write(b"")
+				with self.assertRaises(NotFound):
+					marketing_reporting.download_marketing_export(
+						job_id=exp["job_id"], actor="mgr.north@crm.vn"
+					)
+				os.remove(disk_path)
+				with self.assertRaises(NotFound):
+					marketing_reporting.download_marketing_export(
+						job_id=exp["job_id"], actor="mgr.north@crm.vn"
+					)
+
+				# Case 4: Traversal / non-private URLs and `is_private=0` File records are rejected.
+				outside_secret = os.path.join(tmpdir, "site_config.json")
+				with open(outside_secret, "wb") as fh:
+					fh.write(b"PK\x03\x04secret")
+				self.h.set_value(
+					"File", file_id, {"file_url": "/private/files/../../site_config.json"}, update_modified=False
+				)
+				self.h.set_value(
+					"CSKH Export Job",
+					exp["job_id"],
+					{"file_url": "/private/files/../../site_config.json"},
+					update_modified=False,
+				)
+				with self.assertRaises(NotFound):
+					marketing_reporting.download_marketing_export(
+						job_id=exp["job_id"], actor="mgr.north@crm.vn"
+					)
+
+				self.h.set_value("File", file_id, "is_private", 0, update_modified=False)
+				with self.assertRaises(Forbidden):
+					marketing_reporting.download_marketing_export(
+						job_id=exp["job_id"], actor="mgr.north@crm.vn"
+					)
+
+	def test_f_ci_21_team_leader_and_bod_xlsx_download_zero_pii_and_acl(self) -> None:
+		"""F-CI-21: Team Leader & BOD download valid `.xlsx` from persisted private files with 0 PII & File ACL."""
+		from crm_cskh import permissions
+
+		for idx, (uid, wname, phone) in enumerate(
+			(
+				("staff.a@crm.vn", "Trần Thị Thu Hà", "0969222333"),
+				("staff.other@crm.vn", "Lê Văn Ngoài Nhóm", "0969444555"),
+			),
+			start=1,
+		):
+			lid = f"LEAD-FCI21-ACL-{idx}"
+			wid = f"WI-FCI21-ACL-{idx}"
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"name": lid,
+					"first_name": wname,
+					"lead_name": wname,
+					"mobile_no": phone,
+					"cskh_worker_code": f"WKR-ACL-{idx}",
+					"cskh_initial_source_group": "tiktok_ads",
+				}
+			).insert()
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"name": wid,
+					"campaign": "CAMP-KCN-01",
+					"lead": lid,
+					"status": "in_progress",
+					"assigned_to": uid,
+					"cycle_number": 1,
+					"cycle_source_group": "tiktok_ads",
+				}
+			).insert()
+
+		with tempfile.TemporaryDirectory() as tmpdir:
+			priv_dir = os.path.join(tmpdir, "private", "files")
+			os.makedirs(priv_dir, exist_ok=True)
+			orig_get_doc = self.h.get_doc
+
+			def _site_path(*parts: str) -> str:
+				return os.path.join(tmpdir, *parts)
+
+			def _persisting_get_doc(arg1, arg2=None):
+				doc = orig_get_doc(arg1, arg2)
+				if isinstance(arg1, dict) and arg1.get("doctype") == "File":
+					orig_insert = doc.insert
+
+					def _flush_insert(*args, **kwargs):
+						res_doc = orig_insert(*args, **kwargs)
+						fname = os.path.basename(str(res_doc.get("file_url") or res_doc.get("file_name") or ""))
+						raw_b = self.h.file_blobs.pop(res_doc["name"], b"")
+						if fname and raw_b:
+							with open(os.path.join(priv_dir, fname), "wb") as fh:
+								fh.write(raw_b)
+						self.h.set_value("File", res_doc["name"], "content", b"", update_modified=False)
+						return res_doc
+
+					object.__setattr__(doc, "insert", _flush_insert)
+				return doc
+
+			with (
+				mock.patch.object(frappe, "get_site_path", side_effect=_site_path, create=True),
+				mock.patch.object(frappe, "get_doc", side_effect=_persisting_get_doc, create=True),
+			):
+				# 1. Team Leader exports PII drilldown & downloads persisted private `.xlsx`
+				frappe.session.user = "mgr.north@crm.vn"
+				exp_leader = mkt_rpc.export_marketing_excel(
+					export_target="drilldown",
+					metric_key="active_cycles_now",
+					date_from="2026-11-01",
+					date_to="2026-11-30",
+				)
+				self.assertTrue(exp_leader["includes_pii"])
+				dl_leader = mkt_rpc.download_marketing_export(job_id=exp_leader["job_id"])
+				self.assertTrue(dl_leader["content"].startswith(b"PK\x03\x04"))
+				wb_leader = openpyxl.load_workbook(io.BytesIO(dl_leader["content"]))
+				leader_text = " ".join(
+					str(c or "")
+					for sheet in wb_leader.worksheets
+					for row in sheet.iter_rows(values_only=True)
+					for c in row
+				)
+				self.assertIn("Trần Thị Thu Hà", leader_text)
+				self.assertIn("0969222333", leader_text)
+				self.assertNotIn("Lê Văn Ngoài Nhóm", leader_text)
+				self.assertNotIn("0969444555", leader_text)
+
+				# 2. BOD exports `overview_per_cskh`, `placement_cohort` & `drilldown` -> 0 PII everywhere
+				frappe.session.user = "bod@crm.vn"
+				for bod_target, mkey in (
+					("overview_per_cskh", None),
+					("placement_cohort", None),
+					("drilldown", "active_cycles_now"),
+				):
+					exp_bod = mkt_rpc.export_marketing_excel(
+						export_target=bod_target,
+						metric_key=mkey,
+						date_from="2026-11-01",
+						date_to="2026-11-30",
+					)
+					self.assertFalse(exp_bod["includes_pii"])
+					dl_bod = mkt_rpc.download_marketing_export(job_id=exp_bod["job_id"])
+					self.assertTrue(dl_bod["content"].startswith(b"PK\x03\x04"))
+					self.assertEqual(frappe.response.get("type"), "download")
+					wb_bod = openpyxl.load_workbook(io.BytesIO(dl_bod["content"]))
+					bod_text = " ".join(
+						str(c or "")
+						for sheet in wb_bod.worksheets
+						for row in sheet.iter_rows(values_only=True)
+						for c in row
+					)
+					for pii_tok in (
+						"Trần Thị Thu Hà",
+						"Lê Văn Ngoài Nhóm",
+						"0969222333",
+						"0969444555",
+						"84969222333",
+						"84969444555",
+					):
+						self.assertNotIn(pii_tok, bod_text)
+
+				# 3. Cross-role ACL checks & direct private `File` permission denial
+				with self.assertRaises(Forbidden):
+					marketing_reporting.download_marketing_export(
+						job_id=exp_leader["job_id"], actor="bod@crm.vn"
+					)
+				with self.assertRaises(Forbidden):
+					marketing_reporting.download_marketing_export(
+						job_id=exp_leader["job_id"], actor="staff.a@crm.vn"
+					)
+				with self.assertRaises(Forbidden):
+					marketing_reporting.download_marketing_export(
+						job_id=exp_leader["job_id"], actor="staff.other@crm.vn"
+					)
+				with self.assertRaises(Forbidden):
+					marketing_reporting.download_marketing_export(
+						job_id=exp_bod["job_id"], actor="mgr.north@crm.vn"
+					)
+
+				# Inspect private `File` ACL directly via `crm_cskh.permissions.linked_lead_has_permission`
+				leader_file_id = self.h.get_value("CSKH Export Job", exp_leader["job_id"], "file_doc")
+				bod_file_id = self.h.get_value("CSKH Export Job", exp_bod["job_id"], "file_doc")
+				for fid in (leader_file_id, bod_file_id):
+					fdoc = self.h.get_doc("File", fid)
+					self.assertEqual(int(fdoc.get("is_private") or 0), 1)
+					self.assertEqual(fdoc.get("owner"), "Administrator")
+					self.assertTrue(str(fdoc.get("file_url") or "").startswith("/private/files/"))
+					for non_sys_user in ("bod@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn", "staff.other@crm.vn"):
+						self.assertFalse(
+							permissions.linked_lead_has_permission(fdoc, "read", user=non_sys_user)
+						)
+					self.assertIsNone(permissions.linked_lead_has_permission(fdoc, "read", user="Administrator"))
 
 
 def test_phone_cell_parser_unit_cases() -> None:
