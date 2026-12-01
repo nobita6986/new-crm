@@ -75,6 +75,8 @@ window.cskhP2Api = (function () {
 		rollbackImportBatch: 'crm_cskh.api.marketing_crm.rollback_import_batch',
 		listPhoneConflicts: 'crm_cskh.api.marketing_crm.list_phone_conflicts',
 		resolvePhoneConflict: 'crm_cskh.api.marketing_crm.resolve_phone_conflict',
+		transferCareCycle: 'crm_cskh.api.marketing_crm.transfer_care_cycle',
+		transferAssignees: 'crm_cskh.api.ownership_ui.transfer_assignees',
 		/* Legacy aliases preserved for backward compatibility:
 		   crm_cskh.api.worker_marketing_ui.lookup_phone
 		   crm_cskh.api.worker_marketing_ui.worker_profile
@@ -354,6 +356,19 @@ window.cskhP2Api = (function () {
 				rawCaps.can_review_correction !== undefined
 					? toBool(rawCaps.can_review_correction, false)
 					: !!(globalCaps.admin || globalCaps.leader),
+			can_transfer_owner:
+				rawCaps.can_transfer_owner !== undefined
+					? !!(toBool(rawCaps.can_transfer_owner, false) && activeStatuses[wiStatus])
+					: !!(
+							(globalCaps.admin ||
+								globalCaps.can_transfer_owner ||
+								(globalCaps.leader && globalCaps.leader_root_team)) &&
+							activeStatuses[wiStatus]
+						),
+			can_revoke_owner:
+				rawCaps.can_revoke_owner !== undefined
+					? !!(toBool(rawCaps.can_revoke_owner, false) && activeStatuses[wiStatus])
+					: !!(globalCaps.admin && activeStatuses[wiStatus]),
 			can_reassign_or_revoke:
 				rawCaps.can_reassign_or_revoke !== undefined
 					? toBool(rawCaps.can_reassign_or_revoke, false)
@@ -1271,6 +1286,18 @@ window.cskhP2Api = (function () {
 		return cskh.post(ENDPOINTS.resolvePhoneConflict, payload || {})
 	}
 
+	function listTransferAssignees(params) {
+		return cskh.get(ENDPOINTS.transferAssignees, params || {})
+	}
+
+	function transferCareCycle(payload) {
+		const body = Object.assign({}, payload || {})
+		if (!body.request_id) {
+			body.request_id = 'ui-xfer-' + cskh.uuid()
+		}
+		return cskh.post(ENDPOINTS.transferCareCycle, body)
+	}
+
 	return {
 		ENDPOINTS: ENDPOINTS,
 		buildWorkItemsQuery: buildWorkItemsQuery,
@@ -1323,5 +1350,7 @@ window.cskhP2Api = (function () {
 		listConstituentRecords: listConstituentRecords,
 		listPhoneConflicts: listPhoneConflicts,
 		resolvePhoneConflict: resolvePhoneConflict,
+		listTransferAssignees: listTransferAssignees,
+		transferCareCycle: transferCareCycle,
 	}
 })()

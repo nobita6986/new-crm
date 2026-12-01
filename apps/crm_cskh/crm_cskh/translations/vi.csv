@@ -1663,3 +1663,6 @@ Workday check date,Ngày kiểm tra số ngày làm
 Workday confirmation history,Lịch sử xác nhận số ngày đi làm
 Worker confirmed,Người lao động xác nhận
 Care overview,Tổng quan chăm sóc
+Over 7 days = from 8 confirmed workdays,Trên 7 ngày = từ 8 ngày công đã xác nhận
+Target workdays must be at least 8 (over 7 days = from 8 confirmed workdays).,Mốc ngày công nghiệm thu phải từ 8 ngày trở lên (trên 7 ngày = từ 8 ngày công đã xác nhận).
+The scope is resolved by the server. CRM Admin and scoped Sales Managers may transfer owner; only CRM Admin may revoke to pool.,Phạm vi do máy chủ xác định. Quản trị CRM và Trưởng nhóm có quyền nhóm hợp lệ được chuyển người phụ trách; chỉ Quản trị CRM được thu hồi về kho.

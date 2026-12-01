@@ -278,6 +278,9 @@ TRANSLATIONS = {
 	"Attendance sheet": "Bảng chấm công / Đối soát công",
 	"Other verification source": "Nguồn xác minh khác",
 	"Lifecycle actions do not artificially increment contact attempt counts.": "Các thao tác đặt lịch, ghi nhận nhận việc và xác nhận ngày đi làm là sự kiện tiến trình riêng — không tự động cộng tăng số lượt đã liên hệ.",
+	"Over 7 days = from 8 confirmed workdays": "Trên 7 ngày = từ 8 ngày công đã xác nhận",
+	"Target workdays must be at least 8 (over 7 days = from 8 confirmed workdays).": "Mốc ngày công nghiệm thu phải từ 8 ngày trở lên (trên 7 ngày = từ 8 ngày công đã xác nhận).",
+	"The scope is resolved by the server. CRM Admin and scoped Sales Managers may transfer owner; only CRM Admin may revoke to pool.": "Phạm vi do máy chủ xác định. Quản trị CRM và Trưởng nhóm có quyền nhóm hợp lệ được chuyển người phụ trách; chỉ Quản trị CRM được thu hồi về kho.",
 }
 
 STRINGS = tuple(TRANSLATIONS)

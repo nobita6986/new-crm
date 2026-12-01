@@ -23,11 +23,14 @@ import frappe
 from frappe.utils import now_datetime
 
 from crm_cskh.api._ui_params import parse_optional_str, parse_pagination
+from crm_cskh.p1_permissions import _campaign_in_leader_scope, _team_bounds
 from crm_cskh.services import reporting
 from crm_cskh.services.errors import Forbidden, NotFound
+from crm_cskh.services.marketing_import import _get_authorized_team_users
 
 ROLE_ADMIN = "CSKH CRM Admin"
 READ_ROLES = {"Sales User", "Sales Manager", ROLE_ADMIN, "CSKH BOD Viewer"}
+ACTIVE_TRANSFERABLE_STATES = ("queued", "assigned", "in_progress", "on_hold")
 
 
 def _roles(user=None):
@@ -50,11 +53,27 @@ def _require_read(user=None):
 
 
 def _can_mutate(user=None):
-	"""Only the CRM Admin business role may transfer or revoke an ownership."""
+	"""Only the CRM Admin business role may revoke an ownership (`ownership.revoke`)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return True
 	return ROLE_ADMIN in frappe.get_roles(user)
+
+
+def _has_scoped_leader_grant(user=None) -> bool:
+	"""True when `user` holds `Sales Manager` AND has a valid `CRM Sales Hierarchy` node."""
+	user = user or frappe.session.user
+	if not user or user == "Guest":
+		return False
+	if "Sales Manager" not in _roles(user):
+		return False
+	return _team_bounds(user) is not None
+
+
+def _can_transfer_cycle(user=None) -> bool:
+	"""Admin or scoped `Sales Manager` may transfer care cycles (`F-NT22-PREP-02`)."""
+	user = user or frappe.session.user
+	return bool(_can_mutate(user) or _has_scoped_leader_grant(user))
 
 
 def _require_admin(user=None):
@@ -171,6 +190,8 @@ def assigned_list(page=1, page_size=20, campaign=None, owner=None):
 				"page": page_num,
 				"page_size": limit,
 				"can_manage": _can_mutate(actor),
+				"can_transfer": _can_transfer_cycle(actor),
+				"can_revoke": _can_mutate(actor),
 				"as_of": now_datetime(),
 			}
 		placeholders = ",".join(["%s"] * len(users))
@@ -232,6 +253,8 @@ def assigned_list(page=1, page_size=20, campaign=None, owner=None):
 		"page": page_num,
 		"page_size": limit,
 		"can_manage": _can_mutate(actor),
+		"can_transfer": _can_transfer_cycle(actor),
+		"can_revoke": _can_mutate(actor),
 		"as_of": now_datetime(),
 	}
 
@@ -282,6 +305,95 @@ def assignees(campaign=None):
 			{
 				"user": row.name,
 				"full_name": row.full_name or row.name,
+			}
+		)
+
+	return {"items": items, "total": len(items), "as_of": now_datetime()}
+
+
+@frappe.whitelist(methods=["GET"])
+def transfer_assignees(work_item=None, campaign=None):
+	"""Return enabled users eligible to receive `transfer_care_cycle` (`F-NT22-PREP-02`).
+
+	* `CSKH CRM Admin` / `System Manager`: enabled CSKH staff/manager accounts.
+	* Scoped `Sales Manager` (with valid `CRM Sales Hierarchy` node): strictly
+	  the enabled users inside the caller's own `CRM Sales Hierarchy` subtree
+	  (and verifies `work_item` belongs to that subtree when supplied).
+	* Unscoped `Sales Manager`, `Sales User`, `CSKH BOD Viewer`, `Guest`: `403 Forbidden`.
+	"""
+	actor = frappe.session.user
+	is_admin = _can_mutate(actor)
+	is_scoped_leader = False if is_admin else _has_scoped_leader_grant(actor)
+	if not (is_admin or is_scoped_leader):
+		raise Forbidden("You do not have permission to list transfer assignees.")
+
+	wi_val = parse_optional_str(work_item, "The work item must be a string.")
+	campaign_val = parse_optional_str(campaign, "The campaign must be a string.")
+
+	allowed_team_users = None
+	if is_scoped_leader:
+		allowed_team_users = set(_get_authorized_team_users(actor, "team")) | {actor}
+
+	if wi_val:
+		wi_row = frappe.db.get_value(
+			"CSKH Work Item",
+			wi_val,
+			["name", "status", "assigned_to", "campaign"],
+			as_dict=True,
+		)
+		if not wi_row:
+			if is_admin:
+				raise NotFound("The work item does not exist.")
+			raise Forbidden("You do not have permission to access this work item.")
+		if is_scoped_leader:
+			st = str(wi_row.get("status") or "")
+			in_scope = False
+			if st in ("assigned", "in_progress", "on_hold"):
+				in_scope = bool(wi_row.get("assigned_to") in allowed_team_users)
+			elif st == "queued" and wi_row.get("campaign"):
+				camp_doc = frappe.db.get_value(
+					"CSKH Campaign",
+					wi_row.get("campaign"),
+					["name", "team_scope"],
+					as_dict=True,
+				)
+				in_scope = bool(
+					camp_doc and camp_doc.get("team_scope") and _campaign_in_leader_scope(actor, camp_doc)
+				)
+			if not in_scope:
+				raise Forbidden("The work item is outside your managed team scope.")
+
+	if campaign_val and not frappe.db.exists("CSKH Campaign", campaign_val):
+		if is_admin:
+			raise NotFound("The campaign does not exist.")
+		raise Forbidden("The campaign is outside your managed team scope.")
+
+	rows = frappe.get_all(
+		"User",
+		filters={"enabled": 1},
+		fields=["name", "full_name", "email"],
+		order_by="full_name asc, name asc",
+		limit_page_length=0,
+	)
+	items = []
+	for row in rows:
+		u_name = str(row.name or "")
+		if not u_name or u_name in ("Guest", "Administrator"):
+			continue
+		if allowed_team_users is not None:
+			if u_name not in allowed_team_users:
+				continue
+			u_roles = _roles(u_name)
+			if not (u_roles & {"Sales User", "Sales Manager"}):
+				continue
+		else:
+			u_roles = _roles(u_name)
+			if not (u_roles & {"Sales User", "Sales Manager"}):
+				continue
+		items.append(
+			{
+				"user": u_name,
+				"full_name": row.full_name or u_name,
 			}
 		)
 

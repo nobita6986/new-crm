@@ -696,6 +696,39 @@
 			cskh.clear(drawer)
 			const w = (prof && prof.worker) || {}
 			const cur = (prof && prof.current_cycle) || {}
+			const pCaps = (prof && prof.capabilities) || {}
+			const canInlineTransfer =
+				Boolean(pCaps.can_transfer_owner) &&
+				['queued', 'assigned', 'in_progress', 'on_hold'].indexOf(String(cur.status || '')) >= 0
+			let xferCandidates = []
+			if (canInlineTransfer && cur.work_item) {
+				try {
+					const xferRes = await cskh.get('crm_cskh.api.ownership_ui.transfer_assignees', {
+						work_item: cur.work_item,
+						campaign: cur.campaign || '',
+					})
+					xferCandidates = (xferRes && xferRes.items) || []
+				} catch (_xferErr) {
+					xferCandidates = []
+				}
+			}
+			const xferTargetSelect = el('select', { class: 'cskh-select' }, [
+				el('option', { value: '', text: t('Select...') }),
+			])
+			xferCandidates.forEach(function (cand) {
+				if (cand.user === cur.assigned_to) return
+				xferTargetSelect.appendChild(
+					el('option', {
+						value: cand.user,
+						text: (cand.full_name || cand.user) + ' (' + cand.user + ')',
+					})
+				)
+			})
+			const xferReasonInput = el('input', {
+				class: 'cskh-input',
+				type: 'text',
+				placeholder: t('Reason'),
+			})
 			const dates = (prof && prof.dates_summary) || {}
 			const exp = dates.expected || {}
 			const act = dates.actual || {}
@@ -887,6 +920,69 @@
 												}
 												await load()
 												await openInlineRecordDrawer(cur.work_item)
+											} catch (err) {
+												cskh.renderError(alertBox, err)
+											}
+										},
+									}),
+								]),
+							])
+						: null,
+					canInlineTransfer && cur.work_item
+						? el('div', { class: 'cskh-panel', style: 'margin-top: 10px;' }, [
+								el('strong', { text: t('Transfer the ownership') }),
+								el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+									el('label', { class: 'cskh-field' }, [
+										el('span', { text: t('New owner') }),
+										xferTargetSelect,
+									]),
+									el('label', { class: 'cskh-field' }, [
+										el('span', { text: t('Reason') }),
+										xferReasonInput,
+									]),
+								]),
+								el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+									el('button', {
+										type: 'button',
+										class: 'cskh-btn is-primary is-small',
+										text: t('Transfer owner'),
+										onclick: async function () {
+											const toUser = (xferTargetSelect.value || '').trim()
+											const rTxt = (xferReasonInput.value || '').trim()
+											if (!toUser) {
+												cskh.alert(
+													alertBox,
+													'warning',
+													t('Select the new owner of the work item.')
+												)
+												return
+											}
+											if (rTxt.length < 3) {
+												cskh.alert(
+													alertBox,
+													'warning',
+													t('A reason is required to transfer or revoke an ownership.')
+												)
+												return
+											}
+											try {
+												await cskh.post(
+													'crm_cskh.api.marketing_crm.transfer_care_cycle',
+													{
+														work_item: cur.work_item,
+														to_user: toUser,
+														reason: rTxt,
+														request_id: 'ui-ov-xfer-' + cskh.uuid(),
+													}
+												)
+												cskh.toast('success', t('Transferred') + ': ' + cur.work_item)
+												await load()
+												try {
+													await openInlineRecordDrawer(cur.work_item)
+												} catch (_closeErr) {
+													drawer.hidden = true
+													cskh.clear(drawer)
+												}
 											} catch (err) {
 												cskh.renderError(alertBox, err)
 											}
