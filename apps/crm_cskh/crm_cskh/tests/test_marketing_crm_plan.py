@@ -30,7 +30,10 @@ _ensure_frappe_stub_if_missing()
 
 import frappe
 
+from crm_cskh.api import campaigns as campaigns_api
 from crm_cskh.api import marketing_crm as mkt_rpc
+from crm_cskh.api import ownership as ownership_api
+from crm_cskh.p1_models import Campaign, WorkItem
 from crm_cskh.services import (
 	contact_attempt,
 	correction,
@@ -75,7 +78,7 @@ class _SqliteFrappeHarness:
 	);
 	CREATE TABLE `tabCRM Lead` (
 		`name` TEXT PRIMARY KEY, `first_name` TEXT, `last_name` TEXT, `lead_name` TEXT,
-		`mobile_no` TEXT, `source` TEXT, `status` TEXT DEFAULT 'New', `lead_owner` TEXT,
+		`mobile_no` TEXT, `email` TEXT, `source` TEXT, `status` TEXT DEFAULT 'New', `lead_owner` TEXT,
 		`cskh_is_placeholder_name` INTEGER DEFAULT 0,
 		`cskh_do_not_contact` INTEGER DEFAULT 0, `cskh_dnc_reason` TEXT, `cskh_dnc_at` TEXT,
 		`cskh_dnc_work_item` TEXT,
@@ -361,6 +364,7 @@ class _SqliteFrappeHarness:
 			"bod@crm.vn": {"CSKH BOD Viewer"},
 		}
 		self._cols_cache: dict[str, set[str]] = {}
+		self.validate_models = False
 		self._refresh_schema_cache()
 		self._seed_base_records()
 
@@ -655,12 +659,35 @@ class _SqliteFrappeHarness:
 			def __init__(self, init_d: dict):
 				super().__init__(init_d)
 				self.flags = frappe._dict()
+				if is_existing:
+					object.__setattr__(self, "_doc_before_save", frappe._dict(init_d))
+
+			def __getattr__(self, key):
+				try:
+					return super().__getattr__(key)
+				except AttributeError:
+					dt_name = self.get("doctype")
+					if dt_name and key in harness._cols_cache.get(dt_name, ()):
+						return None
+					raise
 
 			def set(self, k, v):
 				self[k] = v
 
 			def is_new(self) -> bool:
 				return bool(self.get("__islocal"))
+
+			def get_doc_before_save(self):
+				return getattr(self, "_doc_before_save", None)
+
+			def _run_model_validate(self):
+				if not harness.validate_models:
+					return
+				dt_name = self.get("doctype")
+				if dt_name == "CSKH Campaign":
+					Campaign.validate(self)
+				elif dt_name == "CSKH Work Item":
+					WorkItem.validate(self)
 
 			def set_new_name(self):
 				if not self.get("name"):
@@ -670,6 +697,8 @@ class _SqliteFrappeHarness:
 					elif dt == "CSKH Receiving Unit" and self.get("unit_code"):
 						self["name"] = str(self["unit_code"])
 					elif dt == "CSKH Outcome Code" and self.get("code"):
+						self["name"] = str(self["code"])
+					elif dt == "CSKH Campaign" and self.get("code"):
 						self["name"] = str(self["code"])
 					else:
 						prefix = "".join(w[:3].upper() for w in dt.split())
@@ -692,12 +721,16 @@ class _SqliteFrappeHarness:
 					harness.conn.execute(f"INSERT INTO `tab{dt}` ({col_sql}) VALUES ({ph_sql})", vals)
 				except sqlite3.IntegrityError as exc:
 					raise frappe.DuplicateEntryError(str(exc)) from exc
+				self.pop("__islocal", None)
 				return self
 
 			def insert(self, ignore_permissions: bool = False, ignore_links: bool = False):
 				return self.db_insert()
 
 			def save(self, ignore_permissions: bool = False):
+				self._run_model_validate()
+				if self.is_new():
+					return self.db_insert()
 				dt = self["doctype"]
 				valid_cols = [c for c in self.keys() if c != "name" and harness.has_column(dt, c)]
 				updates = {c: self[c] for c in valid_cols}
@@ -750,6 +783,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			[
 				mock.patch.object(frappe, "db", fake_db, create=True),
 				mock.patch.object(frappe, "flags", frappe._dict(), create=True),
+				mock.patch.object(frappe, "message_log", [], create=True),
 				mock.patch.object(
 					frappe, "session", frappe._dict(user="admin@crm.vn", sid="sid-1"), create=True
 				),
@@ -785,6 +819,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			marketing_import,
 			marketing_placement,
 			marketing_reporting,
+			ownership,
 			read_model,
 			followup,
 			contact_attempt,
@@ -796,6 +831,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				self.patchers.append(mock.patch.object(mod, "now_datetime", lambda: self.h.now))
 		for p in self.patchers:
 			p.start()
+		self.h.validate_models = True
 
 	def tearDown(self) -> None:
 		for p in reversed(self.patchers):
@@ -4002,6 +4038,536 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			self.assertNotIn("nullif(`wi`.`assigned_at`, '')", plan_nw.where_sql.lower())
 		finally:
 			frappe.db["db_type"] = orig_db_type
+
+	def test_f_nt22_prep_01_target_workdays_minimum_8_and_legacy_preservation(self) -> None:
+		"""F-NT22-PREP-01: Default/server validation enforces `target_workdays >= 8` while preserving legacy `< 8` rows."""
+		from crm_cskh.patches.v5_0.kcn_worker_care_7days import ensure_self_sourced_default_campaign
+		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import backfill_v6_worker_and_cycle_metadata
+
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 12, 1, 9, 0, 0)
+
+		# 1. DocType metadata defaults for Campaign & Work Item must both be "8"
+		for dt_path in (
+			os.path.join(
+				_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "cskh_campaign", "cskh_campaign.json"
+			),
+			os.path.join(
+				_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "cskh_work_item", "cskh_work_item.json"
+			),
+		):
+			with open(dt_path, encoding="utf-8") as fh:
+				meta = json.load(fh)
+			tw_field = next(f for f in meta["fields"] if f.get("fieldname") == "target_workdays")
+			self.assertEqual(str(tw_field.get("default")), "8")
+
+		# 2. Campaign API `save` defaults missing `target_workdays` to 8 and rejects `< 8`
+		frappe.session.user = "crm.admin@dev.local"
+		created = campaigns_api.save(
+			code="CAMP-NT22-DEFAULT8",
+			title="Chiến dịch mặc định >= 8 công",
+			status="Active",
+			allow_self_sourced=1,
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Campaign", created["campaign"], "target_workdays"),
+			8,
+		)
+		listed = campaigns_api.list(campaign=created["campaign"])["items"][0]
+		self.assertEqual(listed["target_workdays"], 8)
+
+		for bad_days in (7, 5, 0, -1):
+			with self.assertRaises(InvalidRequest):
+				campaigns_api.save(
+					code=f"CAMP-BAD-{bad_days}",
+					title="Invalid target_workdays",
+					status="Draft",
+					target_workdays=bad_days,
+				)
+			with self.assertRaises(frappe.ValidationError):
+				doc_bad = self.h.make_doc(
+					{
+						"doctype": "CSKH Campaign",
+						"code": f"CAMP-MODEL-BAD-{bad_days}",
+						"title": "Model Invalid",
+						"status": "Draft",
+						"target_workdays": bad_days,
+					}
+				)
+				Campaign.validate(doc_bad)
+
+		# 3. Direct Work Item controller rejects `< 8` on new or non-legacy items
+		bad_lead = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"first_name": "NLĐ Kiểm Thử Mốc",
+				"lead_name": "NLĐ Kiểm Thử Mốc",
+				"mobile_no": "+84917777001",
+			}
+		).insert()
+		with self.assertRaises(frappe.ValidationError):
+			wi_bad = self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"campaign": created["campaign"],
+					"lead": bad_lead.name,
+					"status": "queued",
+					"target_workdays": 7,
+					"legacy_7d_rule": 0,
+				}
+			)
+			WorkItem.validate(wi_bad)
+
+		# Blank/None defaults to 8 on non-legacy Work Item
+		ok_wi = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"campaign": created["campaign"],
+				"lead": bad_lead.name,
+				"status": "queued",
+				"target_workdays": None,
+				"legacy_7d_rule": 0,
+			}
+		)
+		WorkItem.validate(ok_wi)
+		ok_wi.insert()
+		self.assertEqual(ok_wi.target_workdays, 8)
+
+		# 4. Self-sourced default campaign seeder + runtime intake enforce >= 8
+		def_camp_name = ensure_self_sourced_default_campaign()
+		self.assertGreaterEqual(
+			int(self.h.get_value("CSKH Campaign", def_camp_name, "target_workdays") or 0),
+			8,
+		)
+		intake = worker_intake.add_self_sourced_worker(
+			phone="0917777002",
+			full_name="Nguyễn Tự Khai Thác Tám Ngày",
+			actor="staff.a@dev.local",
+		)
+		self.assertGreaterEqual(
+			int(self.h.get_value("CSKH Work Item", intake["work_item"], "target_workdays") or 0),
+			8,
+		)
+		detail = read_model.get_work_item_detail(intake["work_item"], actor="staff.a@dev.local")
+		self.assertGreaterEqual(detail["work_item"]["target_workdays"], 8)
+
+		# 5. Historical legacy `< 8` records remain intact across edits, read models, and v6 backfill!
+		# Legacy campaign (`target_workdays=7`) can still be updated/closed when `target_workdays` is not changed,
+		# while explicitly setting `target_workdays=7` is still rejected!
+		self.h.conn.execute(
+			"""
+			INSERT INTO `tabCSKH Campaign` (`name`, `code`, `title`, `status`, `target_workdays`, `allow_self_sourced`, `creation`, `modified`)
+			VALUES ('CAMP-LEGACY-7D', 'CAMP-LEGACY-7D', 'Legacy 7d Campaign', 'Active', 7, 1, '2026-09-01 08:00:00', '2026-09-01 08:00:00')
+			"""
+		)
+		closed_legacy = campaigns_api.save(
+			campaign="CAMP-LEGACY-7D",
+			title="Legacy 7d Campaign Closed",
+			status="Closed",
+		)
+		self.assertEqual(closed_legacy["status"], "Closed")
+		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-LEGACY-7D", "target_workdays"), 7)
+		with self.assertRaises(InvalidRequest):
+			campaigns_api.save(
+				campaign="CAMP-LEGACY-7D",
+				title="Re-submit 7",
+				status="Paused",
+				target_workdays=7,
+			)
+
+		# Legacy Work Item with `legacy_7d_rule=1` and `target_workdays=7` stays 7 across backfill & read_model
+		leg_lead = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"first_name": "NLĐ Legacy 7 Công",
+				"lead_name": "NLĐ Legacy 7 Công",
+				"mobile_no": "+84917777003",
+			}
+		).insert()
+		leg_wi = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"campaign": "CAMP-LEGACY-7D",
+				"lead": leg_lead.name,
+				"status": "closed",
+				"owner_at_close": "staff.a@dev.local",
+				"closed_by": "staff.a@dev.local",
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"target_workdays": 7,
+				"legacy_7d_rule": 1,
+			}
+		).insert()
+		# Pre-v6 default self-sourced campaign with target_workdays=7 upgrades cleanly on backfill
+		self.h.set_value("CSKH Campaign", def_camp_name, "target_workdays", 7, update_modified=False)
+		backfill_v6_worker_and_cycle_metadata()
+		self.assertEqual(self.h.get_value("CSKH Campaign", def_camp_name, "target_workdays"), 8)
+		self.assertEqual(self.h.get_value("CSKH Work Item", leg_wi.name, "target_workdays"), 7)
+		leg_detail = read_model.get_work_item_detail(leg_wi.name, actor="staff.a@dev.local")
+		self.assertEqual(leg_detail["work_item"]["target_workdays"], 7)
+
+	def test_f_nt22_prep_02_transfer_rbac_tasks_appointments_immutability_and_revoke_admin_only(
+		self,
+	) -> None:
+		"""F-NT22-PREP-02: Hierarchy RBAC on transfer, full open task + pending appointment move, immutability, owner_changed audit & Admin-only revoke."""
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 12, 1, 10, 0, 0)
+
+		# Create active CareCycle in Team 1 (`staff.a@dev.local`), opened 2026-11-15
+		self.h.now = datetime(2026, 11, 15, 9, 0, 0)
+		intake = worker_intake.add_self_sourced_worker(
+			phone="0918888101",
+			full_name="Phạm Thị Chuyển Giao",
+			target_factory="Canon Quế Võ",
+			actor="staff.a@dev.local",
+		)
+		wi_id = intake["work_item"]
+		lead_id = intake["lead"]
+		orig_worker_code = self.h.get_value("CRM Lead", lead_id, "cskh_worker_code")
+		orig_init_source = self.h.get_value("CRM Lead", lead_id, "cskh_initial_source_group")
+		orig_cycle_source = self.h.get_value("CSKH Work Item", wi_id, "cycle_source_group")
+		orig_assigned_at = self.h.get_value("CSKH Work Item", wi_id, "assigned_at")
+
+		frappe.session.user = "staff.a@dev.local"
+		self.h.now = datetime(2026, 11, 16, 10, 0, 0)
+		att = mkt_rpc.record_contact_log(
+			work_item=wi_id,
+			channel="phone_call",
+			outcome_code="interested_callback",
+			next_followup_at="2026-12-03 09:00:00",
+			note="Đã trao đổi lịch phỏng vấn Canon",
+		)
+		# Add an unlinked lead open CRM Task (`status='Open'`) + a reminder task (`status='In Progress'`) + a completed historical task (`status='Done'`)
+		orphan_open_task = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Việc mở gắn trực tiếp Lead",
+				"status": "Open",
+				"due_date": "2026-12-04 10:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_id,
+				"cskh_work_item": "",
+				"cskh_is_followup": 0,
+			}
+		).insert()
+		prog_task = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Nhắc chuẩn bị hồ sơ",
+				"status": "In Progress",
+				"due_date": "2026-12-02 14:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_id,
+				"cskh_work_item": wi_id,
+				"cskh_is_followup": 1,
+			}
+		).insert()
+		done_task = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Tác vụ lịch sử đã xong",
+				"status": "Done",
+				"due_date": "2026-11-16 09:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_id,
+				"cskh_work_item": wi_id,
+				"cskh_is_followup": 1,
+			}
+		).insert()
+
+		# Appointments:
+		# - 1 concluded (`passed`) interview by `staff.a@dev.local` (historical owner & result_owner MUST stay immutable!)
+		# - 1 pending interview (`pending`) + 1 scheduled interview (`scheduled`) -> MUST transfer `owner_user`!
+		# - 1 pending joining (`pending`) -> MUST transfer `owner_user`!
+		iv_passed = mkt_rpc.schedule_interview(
+			work_item=wi_id,
+			scheduled_at="2026-11-17 08:30:00",
+			receiving_company="Canon Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 17, 11, 0, 0)
+		mkt_rpc.record_interview_outcome(
+			appointment_id=iv_passed["appointment_id"],
+			status="passed",
+			attended_at="2026-11-17 10:00:00",
+		)
+		iv_pending = mkt_rpc.schedule_interview(
+			work_item=wi_id,
+			scheduled_at="2026-12-05 08:30:00",
+			receiving_company="Foxconn Bắc Giang",
+		)
+		iv_sched = self.h.make_doc(
+			{
+				"doctype": "CSKH Interview Appointment",
+				"work_item": wi_id,
+				"lead": lead_id,
+				"campaign": intake["campaign"],
+				"receiving_company": "Luxshare Vân Trung",
+				"scheduled_at": "2026-12-06 08:30:00",
+				"status": "scheduled",
+				"owner_user": "staff.a@dev.local",
+			}
+		).insert()
+		ja_pending = mkt_rpc.schedule_joining_appointment(
+			work_item=wi_id,
+			expected_start_date="2026-12-05",
+			receiving_company="Canon Quế Võ",
+			interview_appointment=iv_passed["appointment_id"],
+		)
+
+		self.h.now = datetime(2026, 12, 1, 10, 30, 0)
+
+		# 1. Negative RBAC checks:
+		#    - `staff.a` (Sales User), `bod@crm.vn` (BOD), `unscoped.mgr@dev.local` (Sales Manager without CRM Sales Hierarchy) -> Forbidden!
+		#    - `team1.leader@dev.local` transferring to out-of-subtree `staff.c@dev.local` -> Forbidden!
+		#    - `team2.leader@dev.local` transferring Team 1's item -> Forbidden!
+		for denied_actor, target_u in (
+			("staff.a@dev.local", "staff.b@dev.local"),
+			("bod@crm.vn", "staff.b@dev.local"),
+			("unscoped.mgr@dev.local", "staff.b@dev.local"),
+			("team1.leader@dev.local", "staff.c@dev.local"),
+			("team2.leader@dev.local", "staff.c@dev.local"),
+			("team2.leader@dev.local", "staff.b@dev.local"),
+		):
+			frappe.session.user = denied_actor
+			with self.assertRaises(Forbidden):
+				mkt_rpc.transfer_care_cycle(
+					work_item=wi_id,
+					to_user=target_u,
+					reason="Thử chuyển ngoài quyền hoặc ngoài nhánh",
+				)
+			with self.assertRaises(Forbidden):
+				ownership_api.reassign(
+					work_item=wi_id,
+					expected_owner="staff.a@dev.local",
+					target_user=target_u,
+					reason="Thử reassign ngoài quyền hoặc ngoài nhánh",
+					request_id=f"deny-{denied_actor}-{target_u}",
+				)
+
+		# Revoke is STRICTLY Admin-only: Team1 Leader, Team2 Leader, Unscoped Manager, Staff, BOD ALL get Forbidden!
+		for non_admin in (
+			"team1.leader@dev.local",
+			"team2.leader@dev.local",
+			"unscoped.mgr@dev.local",
+			"staff.a@dev.local",
+			"bod@crm.vn",
+		):
+			frappe.session.user = non_admin
+			with self.assertRaises(Forbidden):
+				ownership_api.revoke(
+					work_item=wi_id,
+					expected_owner="staff.a@dev.local",
+					reason="Không phải Admin thử revoke",
+					request_id=f"deny-revoke-{non_admin}",
+				)
+			with self.assertRaises(Forbidden):
+				ownership.revoke(
+					wi_id,
+					expected_owner="staff.a@dev.local",
+					actor=non_admin,
+					reason="Không phải Admin gọi service revoke",
+					request_id=f"deny-svc-revoke-{non_admin}",
+				)
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"), "staff.a@dev.local")
+
+		# 2. Scoped `Sales Manager` (`team1.leader@dev.local`) transfers intra-team `staff.a -> staff.b` via `transfer_care_cycle`
+		frappe.session.user = "team1.leader@dev.local"
+		xfer1 = mkt_rpc.transfer_care_cycle(
+			work_item=wi_id,
+			to_user="staff.b@dev.local",
+			reason="Điều phối trong Nhóm 1 sang Nhân viên B",
+		)
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"), "staff.b@dev.local")
+		self.assertEqual(self.h.get_value("CRM Lead", lead_id, "lead_owner"), "staff.b@dev.local")
+		# Open callback + In Progress + orphan Lead Open CRM Task ALL moved; historical Done task untouched
+		open_task_ids = {att["callback_task"], prog_task.name, orphan_open_task.name}
+		self.assertTrue(open_task_ids.issubset(set(xfer1["transferred_open_tasks"])))
+		for tid in open_task_ids:
+			self.assertEqual(self.h.get_value("CRM Task", tid, "assigned_to"), "staff.b@dev.local")
+			self.assertEqual(self.h.get_value("CRM Task", tid, "cskh_work_item"), wi_id)
+		self.assertEqual(self.h.get_value("CRM Task", done_task.name, "assigned_to"), "staff.a@dev.local")
+
+		# Pending/scheduled interviews & pending joining moved to `staff.b`; concluded `iv_passed` stays `staff.a`!
+		self.assertEqual(
+			set(xfer1["transferred_pending_interviews"]),
+			{iv_pending["appointment_id"], iv_sched.name},
+		)
+		self.assertEqual(xfer1["transferred_pending_joinings"], [ja_pending["joining_appointment_id"]])
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_pending["appointment_id"], "owner_user"),
+			"staff.b@dev.local",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_sched.name, "owner_user"),
+			"staff.b@dev.local",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_passed["appointment_id"], "owner_user"),
+			"staff.a@dev.local",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_passed["appointment_id"], "result_owner"),
+			"staff.a@dev.local",
+		)
+		self.assertEqual(
+			self.h.get_value(
+				"CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"
+			),
+			"staff.b@dev.local",
+		)
+
+		# Immutable fields check
+		self.assertEqual(self.h.get_value("CRM Lead", lead_id, "cskh_worker_code"), orig_worker_code)
+		self.assertEqual(self.h.get_value("CRM Lead", lead_id, "cskh_initial_source_group"), orig_init_source)
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "lead"), lead_id)
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "cycle_source_group"), orig_cycle_source)
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_at"), orig_assigned_at)
+		self.assertEqual(
+			self.h.get_value("CSKH Contact Attempt", att["attempt_id"], "performed_by"),
+			"staff.a@dev.local",
+		)
+
+		# Audit `owner_changed` recorded
+		aud1 = self.h.get_value(
+			"CSKH Audit Event",
+			{"work_item": wi_id, "event_type": "owner_changed", "name": xfer1["audit_event"]},
+			["actor", "before_json", "after_json"],
+			as_dict=True,
+		)
+		self.assertIsNotNone(aud1)
+		self.assertEqual(aud1["actor"], "team1.leader@dev.local")
+		self.assertEqual(json.loads(aud1["before_json"])["assigned_to"], "staff.a@dev.local")
+		after1 = json.loads(aud1["after_json"])
+		self.assertEqual(after1["assigned_to"], "staff.b@dev.local")
+		self.assertEqual(set(after1["transferred_pending_joinings"]), {ja_pending["joining_appointment_id"]})
+
+		# 3. Scoped `Sales Manager` transfers back `staff.b -> staff.a` via `ownership_api.reassign`
+		self.h.now = datetime(2026, 12, 1, 11, 0, 0)
+		reasg = ownership_api.reassign(
+			work_item=wi_id,
+			expected_owner="staff.b@dev.local",
+			target_user="staff.a@dev.local",
+			reason="Chuyển trả lại Nhân viên A qua ownership.reassign",
+			request_id="nt22-mgr-reasg-1",
+		)
+		self.assertEqual(reasg["status"], "reassigned")
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"), "staff.a@dev.local")
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_at"), orig_assigned_at)
+		self.assertEqual(self.h.get_value("CRM Lead", lead_id, "lead_owner"), "staff.a@dev.local")
+		for tid in open_task_ids:
+			self.assertEqual(self.h.get_value("CRM Task", tid, "assigned_to"), "staff.a@dev.local")
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_pending["appointment_id"], "owner_user"),
+			"staff.a@dev.local",
+		)
+		self.assertEqual(
+			self.h.get_value(
+				"CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"
+			),
+			"staff.a@dev.local",
+		)
+		self.assertIsNotNone(reasg["audit_event"])
+		aud2 = self.h.get_value(
+			"CSKH Audit Event",
+			{"name": reasg["audit_event"], "event_type": "owner_changed"},
+			["actor", "before_json", "after_json"],
+			as_dict=True,
+		)
+		self.assertIsNotNone(aud2)
+		self.assertEqual(json.loads(aud2["before_json"])["assigned_to"], "staff.b@dev.local")
+		self.assertEqual(json.loads(aud2["after_json"])["assigned_to"], "staff.a@dev.local")
+
+		# 4. System-wide Admin cross-team transfer (`staff.a` Team 1 -> `staff.c` Team 2) + placement/milestone immutability
+		frappe.session.user = "staff.a@dev.local"
+		self.h.now = datetime(2026, 12, 5, 10, 0, 0)
+		plc = mkt_rpc.confirm_actual_placement(
+			work_item=wi_id,
+			actual_start_date="2026-12-05",
+			receiving_company="Canon Quế Võ",
+			joining_appointment=ja_pending["joining_appointment_id"],
+		)
+		self.h.now = datetime(2026, 12, 13, 10, 0, 0)
+		ms_conf = mkt_rpc.record_workday_confirmation(
+			placement=plc["placement_id"],
+			check_date="2026-12-13",
+			confirmed_days=8,
+			source_type="factory_attendance_list",
+			basis_note="Bảng chấm công 8 ngày",
+		)
+		frappe.session.user = "crm.admin@dev.local"
+		cross_xfer = mkt_rpc.transfer_care_cycle(
+			work_item=wi_id,
+			to_user="staff.c@dev.local",
+			reason="Admin chuyển chéo đội sang Nhóm 2",
+		)
+		self.assertEqual(cross_xfer["to_user"], "staff.c@dev.local")
+		self.assertEqual(self.h.get_value("CSKH Placement", plc["placement_id"], "owner_at_placement"), "staff.a@dev.local")
+		self.assertEqual(
+			self.h.get_value("CSKH Milestone Event", ms_conf["milestone_event"], "credited_owner"),
+			"staff.a@dev.local",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"),
+			"staff.a@dev.local",
+		)
+
+		# 5. Admin `revoke` succeeds system-wide!
+		rev = ownership_api.revoke(
+			work_item=wi_id,
+			expected_owner="staff.c@dev.local",
+			reason="Admin thu hồi phân công về hàng đợi",
+			request_id="nt22-admin-revoke-1",
+		)
+		self.assertEqual(rev["status"], "queued")
+		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"))
+		self.assertIsNone(self.h.get_value("CRM Lead", lead_id, "lead_owner"))
+
+		# 6. Multi-node `Sales Manager` in `CRM Sales Hierarchy` covers BOTH assigned hierarchy subtrees (Team 1 + Team 2)
+		self.h.roles_by_user["multi.mgr@dev.local"] = {"Sales Manager", "Sales User"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "multi.mgr@dev.local", "full_name": "Multi Team Mgr", "enabled": 1}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "Multi-Node-T1",
+				"user": "multi.mgr@dev.local",
+				"lft": 20,
+				"rgt": 25,
+				"enabled": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "Multi-Node-T2",
+				"user": "multi.mgr@dev.local",
+				"lft": 26,
+				"rgt": 29,
+				"enabled": 1,
+			}
+		).insert()
+		frappe.session.user = "crm.admin@dev.local"
+		re_asg = ownership_api.assign(
+			work_item=wi_id,
+			target_user="staff.a@dev.local",
+			reason="Giao lại Team 1",
+			request_id="nt22-admin-reassg-multi",
+		)
+		self.assertEqual(re_asg["status"], "assigned")
+		frappe.session.user = "multi.mgr@dev.local"
+		multi_res = ownership_api.reassign(
+			work_item=wi_id,
+			expected_owner="staff.a@dev.local",
+			target_user="staff.c@dev.local",
+			reason="Quản lý đa nhánh chuyển từ Team 1 sang Team 2",
+			request_id="nt22-multi-mgr-1",
+		)
+		self.assertEqual(multi_res["status"], "reassigned")
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"), "staff.c@dev.local")
 
 
 def test_phone_cell_parser_unit_cases() -> None:

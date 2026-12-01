@@ -555,18 +555,43 @@ def reassign_all_open_followups_in_tx(
 	reason: str,
 	now=None,
 ) -> list[str]:
-	"""Transfer ALL open `CRM Task`s of `work_item` from `from_user` to `to_user` (`NT08`, `§3.5`)."""
-	if not work_item or not frappe.db.has_column("CRM Task", "cskh_work_item"):
+	"""Transfer ALL open `CRM Task`s of `work_item` (or lead-linked orphans) from `from_user` to `to_user`."""
+	if not work_item or not frappe.db.table_exists("CRM Task"):
 		return []
+	has_wi_col = frappe.db.has_column("CRM Task", "cskh_work_item")
+	has_ref_cols = frappe.db.has_column("CRM Task", "reference_doctype") and frappe.db.has_column(
+		"CRM Task", "reference_docname"
+	)
+	has_followup_col = frappe.db.has_column("CRM Task", "cskh_is_followup")
+	has_hist_col = frappe.db.has_column("CRM Task", "cskh_task_history_json")
+
+	scope_parts: list[str] = []
+	params: list[object] = []
+	if has_wi_col and has_ref_cols and lead:
+		scope_parts.append(
+			"(`cskh_work_item` = %s or (coalesce(`cskh_work_item`, '') = '' and `reference_doctype` = 'CRM Lead' and `reference_docname` = %s))"
+		)
+		params.extend([work_item, lead])
+	elif has_wi_col:
+		scope_parts.append("`cskh_work_item` = %s")
+		params.append(work_item)
+	elif has_ref_cols and lead:
+		scope_parts.append("(`reference_doctype` = 'CRM Lead' and `reference_docname` = %s)")
+		params.append(lead)
+	else:
+		return []
+
+	hist_sel = ", `cskh_task_history_json`" if has_hist_col else ""
+	order_prefix = "coalesce(`cskh_is_followup`, 0) desc, " if has_followup_col else ""
 	open_tasks = frappe.db.sql(
-		"""
-		select name, title, due_date, cskh_task_history_json
+		f"""
+		select `name`, `title`, `due_date`{hist_sel}
 		from `tabCRM Task`
-		where cskh_work_item = %s
-		  and status in ('Backlog', 'Todo', 'In Progress')
-		order by creation desc, name desc
+		where {scope_parts[0]}
+		  and `status` in ('Backlog', 'Todo', 'In Progress', 'Open')
+		order by {order_prefix}`creation` desc, `name` desc
 		""",
-		(work_item,),
+		tuple(params),
 		as_dict=True,
 	)
 	if not open_tasks:
@@ -576,30 +601,29 @@ def reassign_all_open_followups_in_tx(
 	reassigned_ids: list[str] = []
 	for open_task in open_tasks:
 		task_id = str(open_task["name"])
-		history = _parse_history(open_task.get("cskh_task_history_json"))
-		history.append(
-			{
-				"action": "reassign",
-				"actor": actor,
-				"at": str(now_dt),
-				"from_user": from_user,
-				"to_user": to_user,
-				"due_date": str(open_task.get("due_date")) if open_task.get("due_date") else None,
-				"reason": clean_reason,
-			}
-		)
-		frappe.db.set_value(
-			"CRM Task",
-			task_id,
-			{
-				"assigned_to": to_user,
-				"reference_doctype": "CRM Lead",
-				"reference_docname": lead,
-				"cskh_task_history_json": json.dumps(history, ensure_ascii=False),
-			},
-			update_modified=False,
-		)
-		_cancel_task_todos(task_id, allocated_to=from_user)
+		updates: dict[str, object] = {"assigned_to": to_user}
+		if has_ref_cols and lead:
+			updates["reference_doctype"] = "CRM Lead"
+			updates["reference_docname"] = lead
+		if has_wi_col:
+			updates["cskh_work_item"] = work_item
+		if has_hist_col:
+			history = _parse_history(open_task.get("cskh_task_history_json"))
+			history.append(
+				{
+					"action": "reassign",
+					"actor": actor,
+					"at": str(now_dt),
+					"from_user": from_user,
+					"to_user": to_user,
+					"due_date": str(open_task.get("due_date")) if open_task.get("due_date") else None,
+					"reason": clean_reason,
+				}
+			)
+			updates["cskh_task_history_json"] = json.dumps(history, ensure_ascii=False)
+		frappe.db.set_value("CRM Task", task_id, updates, update_modified=False)
+		if from_user:
+			_cancel_task_todos(task_id, allocated_to=from_user)
 		other_todos = frappe.db.get_all(
 			"ToDo",
 			filters={

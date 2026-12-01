@@ -255,7 +255,7 @@
 						: null,
 				]),
 				cskh.el('td', { text: kcnText }),
-				cskh.el('td', { class: 'num', text: (campaign.target_workdays || 7) + ' ' + cskh.t('workdays') }),
+				cskh.el('td', { class: 'num', text: (campaign.target_workdays || 8) + ' ' + cskh.t('workdays') }),
 				cskh.el('td', {}, [
 					cskh.el('span', {
 						class: cskh.stateBadge(
@@ -317,7 +317,7 @@
 		const selfEl = document.getElementById('campaign-allow-self-sourced')
 		if (facEl) facEl.value = campaign.factory_name || ''
 		if (izEl) izEl.value = campaign.industrial_zone || ''
-		if (twEl) twEl.value = String(campaign.target_workdays || 7)
+		if (twEl) twEl.value = String(Math.max(8, Number(campaign.target_workdays || 8)))
 		if (critEl) critEl.value = campaign.recruitment_criteria || ''
 		if (selfEl) selfEl.checked = campaign.allow_self_sourced !== false
 		document.getElementById('campaign-create').textContent = cskh.t('Save')
@@ -339,7 +339,7 @@
 		const selfEl = document.getElementById('campaign-allow-self-sourced')
 		if (facEl) facEl.value = ''
 		if (izEl) izEl.value = ''
-		if (twEl) twEl.value = '7'
+		if (twEl) twEl.value = '8'
 		if (critEl) critEl.value = ''
 		if (selfEl) selfEl.checked = true
 		document.getElementById('campaign-create').textContent = cskh.t('Create campaign')
@@ -1289,7 +1289,7 @@
 				team_scope: document.getElementById('campaign-team').value.trim() || null,
 				factory_name: facEl ? facEl.value.trim() || null : null,
 				industrial_zone: izEl ? izEl.value.trim() || null : null,
-				target_workdays: twEl && twEl.value ? Number(twEl.value) : 7,
+				target_workdays: twEl && twEl.value ? Number(twEl.value) : 8,
 				recruitment_criteria: critEl ? critEl.value.trim() || null : null,
 				allow_self_sourced: selfEl ? (selfEl.checked ? 1 : 0) : 1,
 			}

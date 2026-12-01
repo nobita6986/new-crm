@@ -24,6 +24,7 @@ from crm_cskh.services.phone_identity import InvalidPhone, normalize_vn_phone
 OWNED_ACTIVE_WORK_ITEM_STATES = ("assigned", "in_progress", "on_hold")
 ACTIVE_WORK_ITEM_STATES = ("queued", "assigned", "in_progress", "on_hold")
 TERMINAL_WORK_ITEM_STATES = ("revoked", "closed")
+MIN_TARGET_WORKDAYS = 8
 
 IMPORT_STATUS_TRANSITIONS = {
 	"DRY_RUN": ("CONFIRMED", "FAILED"),
@@ -114,13 +115,51 @@ def _reject_status_change(doc, transitions, label):
 		)
 
 
+def _validate_target_workdays(doc, *, prev=None, is_legacy: bool = False) -> None:
+	"""Enforce `target_workdays >= 8` on new/modified records while preserving untouched legacy `< 8` rows."""
+	if not hasattr(doc, "target_workdays"):
+		return
+	raw_tw = getattr(doc, "target_workdays", None)
+	if raw_tw is None or str(raw_tw).strip() == "":
+		doc.target_workdays = 7 if is_legacy else MIN_TARGET_WORKDAYS
+		return
+	try:
+		tw = int(raw_tw)
+	except (TypeError, ValueError):
+		frappe.throw(
+			_("Số ngày công mục tiêu (target_workdays) phải là số nguyên >= {0}.").format(
+				MIN_TARGET_WORKDAYS
+			),
+			frappe.ValidationError,
+		)
+	doc.target_workdays = tw
+	in_mig = bool(getattr(frappe.flags, "in_migrate", False) or getattr(frappe.flags, "in_install", False))
+	if tw < MIN_TARGET_WORKDAYS and not is_legacy and not in_mig:
+		prev_doc = prev if prev is not None else (doc.get_doc_before_save() if not doc.is_new() else None)
+		unchanged_legacy = (
+			not doc.is_new()
+			and not getattr(doc.flags, "_explicit_target_workdays_set", False)
+			and prev_doc is not None
+			and getattr(prev_doc, "target_workdays", None) is not None
+			and int(getattr(prev_doc, "target_workdays", 0) or 0) == tw
+		)
+		if not unchanged_legacy:
+			frappe.throw(
+				_("Số ngày công mục tiêu (target_workdays) phải >= {0}.").format(MIN_TARGET_WORKDAYS),
+				frappe.ValidationError,
+			)
+
+
 class Campaign(Document):
 	def validate(self):
+		prev = None
 		if not self.is_new():
 			prev = self.get_doc_before_save()
 			self.flags._prev_campaign_status = prev.status if prev else None
 		else:
 			self.flags._prev_campaign_status = None
+
+		_validate_target_workdays(self, prev=prev, is_legacy=False)
 
 		if self.started_at and self.ended_at and get_datetime(self.ended_at) < get_datetime(self.started_at):
 			frappe.throw(_("The end date must not precede the start date."))
@@ -186,6 +225,10 @@ class WorkItem(Document):
 			not getattr(self, "cycle_number", None) or int(self.cycle_number or 0) < 1
 		):
 			self.cycle_number = 1
+		_validate_target_workdays(
+			self,
+			is_legacy=bool(int(getattr(self, "legacy_7d_rule", 0) or 0)),
+		)
 		if hasattr(self, "active_lead_lock"):
 			self.active_lead_lock = self.lead if self.status in ACTIVE_WORK_ITEM_STATES else None
 		if self.status in OWNED_ACTIVE_WORK_ITEM_STATES and not self.assigned_to:

@@ -169,24 +169,22 @@ def _log_audit_event(
 	work_item: str | None = None,
 	placement: str | None = None,
 ) -> str:
-	with authorized_v6_write():
-		doc = frappe.get_doc(
-			{
-				"doctype": "CSKH Audit Event",
-				"entity_type": entity_type,
-				"entity_name": entity_name,
-				"lead": lead,
-				"work_item": work_item,
-				"placement": placement,
-				"event_type": event_type,
-				"actor": actor,
-				"occurred_at": now_datetime(),
-				"reason": sanitize_note_text(reason, max_length=1000) or "Cập nhật có kiểm soát",
-				"before_json": json.dumps(before_obj, ensure_ascii=False, default=str),
-				"after_json": json.dumps(after_obj, ensure_ascii=False, default=str),
-			}
-		).insert(ignore_permissions=True)
-		return str(doc.name)
+	return str(
+		ownership.record_audit_event_in_tx(
+			entity_type=entity_type,
+			entity_name=entity_name,
+			event_type=event_type,
+			actor=actor,
+			reason=reason,
+			before_obj=before_obj,
+			after_obj=after_obj,
+			lead=lead,
+			work_item=work_item,
+			placement=placement,
+			occurred_at=now_datetime(),
+		)
+		or ""
+	)
 
 
 def _sync_work_item_next_due_in_tx(work_item_id: str) -> None:
@@ -196,7 +194,7 @@ def _sync_work_item_next_due_in_tx(work_item_id: str) -> None:
 		from `tabCRM Task`
 		where `cskh_work_item` = %s
 		  and coalesce(`cskh_is_followup`, 0) = 1
-		  and `status` in ('Backlog', 'Todo', 'In Progress')
+		  and `status` in ('Backlog', 'Todo', 'In Progress', 'Open')
 		order by (`due_date` is null) asc, `due_date` asc, `creation` asc
 		""",
 		(work_item_id,),
@@ -792,24 +790,63 @@ def transfer_care_cycle(
 	request_id: str | None = None,
 	actor: str | None = None,
 ) -> dict[str, object]:
-	"""Transfer CareCycle owner (`Manager`/`Admin`), moving all open tasks while keeping historical authors immutable (`NT08`)."""
-	user, role_profile = _actor_and_role(actor)
-	if role_profile not in ("system", "team"):
-		raise Forbidden("Nhân viên CSKH không được tự chuyển người phụ trách hồ sơ.")
+	"""Transfer CareCycle owner (`Sales Manager` per CRM Sales Hierarchy / `Admin` system-wide)."""
+	user = actor or frappe.session.user
+	if not user or user == "Guest":
+		raise Forbidden("Yêu cầu đăng nhập.")
+	is_admin = ownership.is_admin_actor(user)
+	mgr_bounds: list[tuple[int, int]] = []
+	allowed_all: set[str] = set()
+	allowed_enabled: set[str] = set()
+	if not is_admin:
+		if not _is_leader(user):
+			raise Forbidden("Chỉ Quản lý hoặc Quản trị viên mới được chuyển người phụ trách hồ sơ.")
+		mgr_bounds, allowed_all = ownership.get_manager_hierarchy_users(user, enabled_only=False)
+		_, allowed_enabled = ownership.get_manager_hierarchy_users(user, enabled_only=True)
+		if not mgr_bounds:
+			raise Forbidden(
+				"Tài khoản Quản lý chưa được gán vào cây CRM Sales Hierarchy nên không thể chuyển phụ trách."
+			)
+
 	target = str(to_user or "").strip()
 	clean_reason = sanitize_note_text(reason or "", max_length=1000)
 	if len(clean_reason) < 3:
 		raise NoteRequired("Chuyển người phụ trách bắt buộc có lý do.")
 	if not target or not frappe.db.get_value("User", target, "enabled"):
 		raise InvalidRequest("Người nhận bàn giao phải là tài khoản nhân viên đang hoạt động.")
+	if "Sales User" not in _roles(target):
+		raise InvalidRequest("Người nhận bàn giao phải có vai trò Nhân viên CSKH (Sales User).")
 
-	wi = _assert_work_item_write_access(work_item, user, role_profile, lock=True)
+	rows = frappe.db.sql(
+		"select * from `tabCSKH Work Item` where `name` = %s for update",
+		(work_item,),
+		as_dict=True,
+	)
+	if not rows:
+		if is_admin:
+			raise NotFound("Không tìm thấy đợt chăm sóc.")
+		raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+	wi = rows[0]
+
+	if not is_admin:
+		st = str(wi.get("status") or "")
+		if st == "queued":
+			t_scope = (
+				frappe.db.get_value("CSKH Campaign", wi["campaign"], "team_scope")
+				if wi.get("campaign")
+				else None
+			)
+			if not t_scope or not ownership.hierarchy_node_in_bounds(t_scope, mgr_bounds):
+				raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+		else:
+			scope_owner = wi.get("assigned_to") or wi.get("owner_at_close") or wi.get("closed_by")
+			if not scope_owner or scope_owner not in allowed_all:
+				raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+		if target not in allowed_enabled:
+			raise Forbidden("Người nhận bàn giao nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+
 	if wi["status"] not in ACTIVE_WORK_ITEM_STATES:
 		raise Conflict("Chỉ được chuyển người phụ trách đối với đợt chăm sóc đang mở.")
-	if role_profile == "team":
-		allowed_targets = _get_authorized_team_users(user, role_profile) | {user}
-		if target not in allowed_targets:
-			raise Forbidden("Người nhận bàn giao nằm ngoài phạm vi nhóm quản lý của bạn.")
 
 	old_owner = wi.get("assigned_to")
 	if old_owner == target:
@@ -818,6 +855,8 @@ def transfer_care_cycle(
 			"from_user": old_owner,
 			"to_user": target,
 			"transferred_open_tasks_count": 0,
+			"transferred_pending_interviews": [],
+			"transferred_pending_joinings": [],
 			"idempotent_replay": True,
 		}
 
@@ -829,11 +868,13 @@ def transfer_care_cycle(
 			"from_user": old_owner,
 			"to_user": target,
 			"transferred_open_tasks_count": 0,
+			"transferred_pending_interviews": [],
+			"transferred_pending_joinings": [],
 			"idempotent_replay": True,
 		}
 
-	ownership._close_open_interval(work_item, now_dt)
-	ownership._insert_history(
+	closed_ev = ownership._close_open_interval(work_item, now_dt)
+	new_hist = ownership._insert_history(
 		{
 			"doctype": "CSKH Assignment History",
 			"work_item": work_item,
@@ -864,7 +905,7 @@ def transfer_care_cycle(
 		update_modified=True,
 	)
 
-	# Transfer ALL open/incomplete CRM Tasks to `target` while leaving Done/Canceled tasks & historical outcomes untouched!
+	# Transfer ALL open CRM Tasks & pending appointments while keeping historical authors & outcomes immutable (`F-NT22-PREP-02`).
 	transferred_tasks = followup.reassign_all_open_followups_in_tx(
 		work_item=work_item,
 		lead=wi["lead"],
@@ -874,26 +915,46 @@ def transfer_care_cycle(
 		reason=clean_reason,
 		now=now_dt,
 	)
-	# Also update current `owner_user` on pending appointments (while NEVER touching `result_owner`, `owner_at_placement`, or `credited_owner`!)
-	with authorized_v6_write():
-		if frappe.db.table_exists("CSKH Interview Appointment"):
-			frappe.db.sql(
-				"update `tabCSKH Interview Appointment` set `owner_user` = %s where `work_item` = %s and `status` = 'pending'",
-				(target, work_item),
+	_sync_work_item_next_due_in_tx(work_item)
+	appt_res = ownership.transfer_pending_appointments_in_tx(work_item, target)
+
+	if frappe.db.table_exists("CSKH SLA Obligation"):
+		from crm_cskh.services import sla_engine
+
+		if old_owner:
+			sla_engine.on_interval_transferred_in_tx(
+				work_item=work_item,
+				lead=wi["lead"],
+				campaign=wi.get("campaign"),
+				old_interval_event=closed_ev.name if closed_ev else None,
+				new_interval_event=new_hist.name,
+				from_user=old_owner,
+				to_user=target,
+				transferred_at=now_dt,
+				actor=user,
+				transferred_task=transferred_tasks[0] if transferred_tasks else None,
 			)
-		if frappe.db.table_exists("CSKH Joining Appointment"):
-			frappe.db.sql(
-				"update `tabCSKH Joining Appointment` set `owner_user` = %s where `work_item` = %s and `status` = 'pending'",
-				(target, work_item),
+		else:
+			sla_engine.on_interval_opened_in_tx(
+				work_item=work_item,
+				lead=wi["lead"],
+				campaign=wi.get("campaign"),
+				interval_event=new_hist.name,
+				owner_user=target,
+				started_at=now_dt,
+				actor=user,
 			)
 
 	ownership._sync_lead_owner(wi["lead"], target)
 	ownership._cancel_stale_lead_todos(wi["lead"], keep_user=target)
+	ownership._sync_docshares(wi["lead"], [target])
 	if not ownership._todo_for(wi["lead"], target):
 		ownership._create_todo(wi["lead"], target, f"CSKH assignment ({work_item})")
-	ownership._sync_docshares(wi["lead"], [target])
+	# Cancelling the old ToDo clears `lead_owner` upstream; re-assert it.
+	ownership._sync_lead_owner(wi["lead"], target)
+	ownership._assert_final_owner(wi["lead"], target)
 
-	_log_audit_event(
+	audit_event_id = _log_audit_event(
 		entity_type="CSKH Work Item",
 		entity_name=work_item,
 		lead=wi["lead"],
@@ -902,7 +963,12 @@ def transfer_care_cycle(
 		actor=user,
 		reason=clean_reason,
 		before_obj={"assigned_to": old_owner},
-		after_obj={"assigned_to": target, "transferred_open_tasks": transferred_tasks},
+		after_obj={
+			"assigned_to": target,
+			"transferred_open_tasks": transferred_tasks,
+			"transferred_pending_interviews": appt_res["interviews"],
+			"transferred_pending_joinings": appt_res["joinings"],
+		},
 	)
 	return {
 		"work_item": work_item,
@@ -912,6 +978,9 @@ def transfer_care_cycle(
 		"transferred_open_tasks_count": len(transferred_tasks),
 		"reassigned_open_tasks_count": len(transferred_tasks),
 		"transferred_open_tasks": transferred_tasks,
+		"transferred_pending_interviews": appt_res["interviews"],
+		"transferred_pending_joinings": appt_res["joinings"],
+		"audit_event": audit_event_id,
 		"idempotent_replay": False,
 	}
 

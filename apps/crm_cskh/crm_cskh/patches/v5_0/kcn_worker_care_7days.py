@@ -31,7 +31,7 @@ def ensure_self_sourced_default_campaign() -> str | None:
 		"conversion_outcome_codes": "completed_7_days,converted",
 	}
 	if frappe.db.has_column("CSKH Campaign", "target_workdays"):
-		payload["target_workdays"] = 7
+		payload["target_workdays"] = 8
 	if frappe.db.has_column("CSKH Campaign", "allow_self_sourced"):
 		payload["allow_self_sourced"] = 1
 

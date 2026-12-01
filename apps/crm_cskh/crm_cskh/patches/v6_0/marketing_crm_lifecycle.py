@@ -141,6 +141,16 @@ def backfill_v6_worker_and_cycle_metadata() -> None:
 							}
 						).insert(ignore_permissions=True)
 
+	if frappe.db.table_exists("CSKH Campaign") and frappe.db.has_column("CSKH Campaign", "target_workdays"):
+		frappe.db.sql(
+			"""
+			update `tabCSKH Campaign`
+			set `target_workdays` = 8
+			where `code` = 'NGUON-TU-KHAI-THAC'
+			  and coalesce(`target_workdays`, 0) < 8
+			"""
+		)
+
 	if frappe.db.table_exists("CSKH Work Item"):
 		if frappe.db.has_column("CSKH Work Item", "cycle_number"):
 			frappe.db.sql(

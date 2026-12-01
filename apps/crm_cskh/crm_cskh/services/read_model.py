@@ -593,6 +593,12 @@ def _capabilities_for_work_item(wi_row: dict, policy: dict, actor: str) -> dict:
 		"can_reopen": can_reopen,
 		"can_request_correction": bool(in_active_scope or (status == "closed" and (is_admin or is_leader))),
 		"can_review_correction": can_review_corr,
+		"can_transfer_owner": bool(
+			status in OWNED_ACTIVE_WORK_ITEM_STATES
+			and assigned_to
+			and (is_admin or (is_leader and _team_bounds(actor) is not None and in_active_scope))
+		),
+		"can_revoke": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
 		"can_reassign_or_revoke": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
 	}
 
@@ -620,6 +626,7 @@ def get_work_item_detail(work_item: str, actor: str | None = None) -> dict:
 		"last_workday_logged_on",
 		"completed_7d_at",
 		"dropout_reason",
+		"legacy_7d_rule",
 	):
 		if runtime_cache.has_column("CSKH Work Item", opt_wi):
 			wi_opt_sels.append(f"wi.`{opt_wi}` as `{opt_wi}`")
@@ -775,7 +782,11 @@ def get_work_item_detail(work_item: str, actor: str | None = None) -> dict:
 			"interview_date": str(wi.get("interview_date")) if wi.get("interview_date") else None,
 			"onboard_date": str(wi.get("onboard_date")) if wi.get("onboard_date") else None,
 			"workdays_completed": cint(wi.get("workdays_completed") or 0),
-			"target_workdays": max(cint(wi.get("target_workdays") or camp.get("target_workdays") or 7), 1),
+			"target_workdays": (
+				max(cint(wi.get("target_workdays") or 7), 1)
+				if cint(wi.get("legacy_7d_rule") or 0)
+				else max(cint(wi.get("target_workdays") or camp.get("target_workdays") or 8), 8)
+			),
 			"last_workday_logged_on": str(wi.get("last_workday_logged_on"))
 			if wi.get("last_workday_logged_on")
 			else None,
@@ -1195,19 +1206,21 @@ def list_work_items(
 		"wi.owner_at_close as owner_at_close" if has_owner_close else "null as owner_at_close"
 	)
 	has_wi_stage = frappe.db.has_column("CSKH Work Item", "worker_stage")
+	has_wi_legacy_7d = frappe.db.has_column("CSKH Work Item", "legacy_7d_rule")
+	legacy_7d_sel = ", coalesce(wi.legacy_7d_rule, 0) as legacy_7d_rule" if has_wi_legacy_7d else ", 0 as legacy_7d_rule"
 	wi_extra_sel = (
 		"wi.worker_stage as worker_stage, wi.source_type as source_type, "
 		"wi.target_factory as target_factory, wi.target_industrial_zone as target_industrial_zone, "
 		"wi.interview_date as interview_date, wi.onboard_date as onboard_date, "
 		"coalesce(wi.workdays_completed, 0) as workdays_completed, "
-		"coalesce(wi.target_workdays, 7) as target_workdays, "
-		"wi.last_workday_logged_on as last_workday_logged_on, wi.completed_7d_at as completed_7d_at"
+		"coalesce(wi.target_workdays, 8) as target_workdays, "
+		f"wi.last_workday_logged_on as last_workday_logged_on, wi.completed_7d_at as completed_7d_at{legacy_7d_sel}"
 		if has_wi_stage
 		else "null as worker_stage, 'company_assigned' as source_type, "
 		"null as target_factory, null as target_industrial_zone, "
 		"null as interview_date, null as onboard_date, "
-		"0 as workdays_completed, 7 as target_workdays, "
-		"null as last_workday_logged_on, null as completed_7d_at"
+		"0 as workdays_completed, 8 as target_workdays, "
+		"null as last_workday_logged_on, null as completed_7d_at, 0 as legacy_7d_rule"
 	)
 	has_lead_byear = frappe.db.has_column("CRM Lead", "cskh_birth_year")
 	lead_extra_sel = (
@@ -1293,7 +1306,11 @@ def list_work_items(
 				"interview_date": str(row.interview_date) if row.get("interview_date") else None,
 				"onboard_date": str(row.onboard_date) if row.get("onboard_date") else None,
 				"workdays_completed": int(row.get("workdays_completed") or 0),
-				"target_workdays": max(int(row.get("target_workdays") or 7), 1),
+				"target_workdays": (
+					max(int(row.get("target_workdays") or 7), 1)
+					if int(row.get("legacy_7d_rule") or 0)
+					else max(int(row.get("target_workdays") or 8), 8)
+				),
 				"last_workday_logged_on": str(row.last_workday_logged_on)
 				if row.get("last_workday_logged_on")
 				else None,
@@ -1329,6 +1346,23 @@ def list_work_items(
 						row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 						and row.assigned_to
 						and (_is_system(actor) or ROLE_ADMIN in _roles(actor) or row.assigned_to == actor)
+					),
+					"can_transfer_owner": bool(
+						row.status in OWNED_ACTIVE_WORK_ITEM_STATES
+						and row.assigned_to
+						and (
+							_is_system(actor)
+							or ROLE_ADMIN in _roles(actor)
+							or (
+								_is_leader(actor)
+								and _team_bounds(actor) is not None
+								and (row.assigned_to == actor or _in_team(actor, row.assigned_to))
+							)
+						)
+					),
+					"can_revoke": bool(
+						(_is_system(actor) or ROLE_ADMIN in _roles(actor))
+						and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 					),
 					"can_reassign_or_revoke": bool(
 						(_is_system(actor) or ROLE_ADMIN in _roles(actor))

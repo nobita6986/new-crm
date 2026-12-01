@@ -88,7 +88,11 @@ def list(status=None, campaign=None):
 				"factory_name": row.get("factory_name") or "",
 				"industrial_zone": row.get("industrial_zone") or "",
 				"recruitment_criteria": row.get("recruitment_criteria") or "",
-				"target_workdays": int(row.get("target_workdays") or 7),
+				"target_workdays": (
+					int(row["target_workdays"])
+					if row.get("target_workdays") is not None and int(row.get("target_workdays") or 0) > 0
+					else 8
+				),
 				"allow_self_sourced": bool(int(row.get("allow_self_sourced", 1))),
 				"status": row.status,
 				"team_scope": row.team_scope,
@@ -142,8 +146,14 @@ def save(
 		doc.industrial_zone = parse_optional_str(industrial_zone, "Invalid industrial_zone.")
 	if recruitment_criteria is not None and hasattr(doc, "recruitment_criteria"):
 		doc.recruitment_criteria = parse_optional_str(recruitment_criteria, "Invalid recruitment_criteria.")
-	if target_workdays is not None and str(target_workdays).strip() != "" and hasattr(doc, "target_workdays"):
-		doc.target_workdays = parse_int(target_workdays, default=7, minimum=1, field="target_workdays")
+	if hasattr(doc, "target_workdays"):
+		if target_workdays is not None and str(target_workdays).strip() != "":
+			doc.flags._explicit_target_workdays_set = True
+			doc.target_workdays = parse_int(target_workdays, default=8, minimum=8, field="target_workdays")
+		elif not campaign and (
+			getattr(doc, "target_workdays", None) is None or int(getattr(doc, "target_workdays", 0) or 0) <= 0
+		):
+			doc.target_workdays = 8
 	if allow_self_sourced is not None and hasattr(doc, "allow_self_sourced"):
 		doc.allow_self_sourced = (
 			1 if parse_bool(allow_self_sourced, default=True, field="allow_self_sourced") else 0

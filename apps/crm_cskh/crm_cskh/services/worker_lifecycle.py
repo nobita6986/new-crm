@@ -54,7 +54,7 @@ WORKER_STAGES = (
 	"stopped",
 )
 
-DEFAULT_TARGET_WORKDAYS = 7
+DEFAULT_TARGET_WORKDAYS = 8
 
 
 def _assert_owner_or_admin_mutation(work_item: str, actor: str | None = None) -> tuple[str, dict]:
@@ -623,7 +623,7 @@ def get_daily_acceptance_board(
 			select wi.name as work_item, wi.lead, wi.campaign, wi.assigned_to,
 			       wi.target_factory, wi.target_industrial_zone, wi.onboard_date,
 			       coalesce(wi.workdays_completed, 0) as workdays_completed,
-			       coalesce(wi.target_workdays, 7) as target_workdays,
+			       coalesce(wi.target_workdays, 8) as target_workdays,
 			       wi.last_workday_logged_on,
 			       c.title as campaign_title, c.factory_name, c.industrial_zone,
 			       l.lead_name, l.first_name, l.mobile_no
@@ -652,7 +652,7 @@ def get_daily_acceptance_board(
 					"industrial_zone": r.target_industrial_zone or r.industrial_zone or "",
 					"onboard_date": str(r.onboard_date) if r.onboard_date else "",
 					"workdays_completed": int(r.workdays_completed or 0),
-					"target_workdays": max(int(r.target_workdays or 7), 1),
+					"target_workdays": max(int(r.target_workdays or 8), 1),
 					"logged_today": logged_today,
 				}
 			)

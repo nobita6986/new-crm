@@ -107,7 +107,7 @@ def list_intake_campaigns(actor: str | None = None) -> dict:
 				"factory_name": row.get("factory_name") or "",
 				"industrial_zone": row.get("industrial_zone") or "",
 				"recruitment_criteria": row.get("recruitment_criteria") or row.get("description") or "",
-				"target_workdays": max(cint(row.get("target_workdays") or 7), 1),
+				"target_workdays": max(cint(row.get("target_workdays") or 8), 8),
 				"is_default_self_sourced": bool(
 					row.name == default_camp or row.code == SELF_SOURCED_CAMPAIGN_CODE
 				),
@@ -421,7 +421,7 @@ def add_self_sourced_worker(
 	)
 	camp_doc = _resolve_target_campaign(campaign)
 	camp_name = str(camp_doc.name)
-	target_days = max(cint(camp_doc.get("target_workdays") or 7), 1)
+	target_days = max(cint(camp_doc.get("target_workdays") or 8), 8)
 	eff_factory = cleaned["target_factory"] or (camp_doc.get("factory_name") or "")
 	eff_iz = cleaned["target_industrial_zone"] or (camp_doc.get("industrial_zone") or "")
 
