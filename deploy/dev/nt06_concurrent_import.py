@@ -50,7 +50,9 @@ def _add_frappe_to_path(bench_dir: str) -> None:
 def _frappe_init(bench_dir: str, site: str) -> None:
     import frappe  # noqa: PLC0415
 
-    frappe.init(site=site, sites_path=str(Path(bench_dir) / "sites"))
+    sites_dir = Path(bench_dir).resolve() / "sites"
+    os.chdir(sites_dir)
+    frappe.init(site=site, sites_path=str(sites_dir))
     frappe.connect()
 
 
@@ -781,7 +783,33 @@ def _self_test() -> None:
     assert should_upload_artifact("success") is True
     print("  ✓ PASS: Normal flow - Both succeeded -> Artifact uploaded")
 
-    print("[nt06 self-test] ALL 5 CHECKS PASSED.")
+    # Test 5 (F-CI-20): _frappe_init sets CWD to <bench_dir>/sites before init & connect
+    import tempfile
+    import types
+    from unittest import mock
+
+    orig_cwd = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        bench_tmp = Path(tmp).resolve()
+        (bench_tmp / "sites").mkdir()
+        (bench_tmp / "logs").mkdir()
+        observed: list[tuple[str, Path, str, str]] = []
+        fake_frappe = types.ModuleType("frappe")
+        fake_frappe.init = lambda *, site, sites_path: observed.append(("init", Path.cwd().resolve(), site, sites_path))
+        fake_frappe.connect = lambda: observed.append(("connect", Path.cwd().resolve(), "", ""))
+        try:
+            os.chdir(bench_tmp)
+            with mock.patch.dict(sys.modules, {"frappe": fake_frappe}):
+                _frappe_init(str(bench_tmp), "nt06-ci.localhost")
+        finally:
+            os.chdir(orig_cwd)
+        expected_sites = (bench_tmp / "sites").resolve()
+        assert [e[0] for e in observed] == ["init", "connect"], observed
+        assert all(e[1] == expected_sites for e in observed), observed
+        assert observed[0][2] == "nt06-ci.localhost" and Path(observed[0][3]).resolve() == expected_sites, observed
+    print("  ✓ PASS: _frappe_init switches CWD to <bench_dir>/sites before frappe.init/connect")
+
+    print("[nt06 self-test] ALL 6 CHECKS PASSED.")
 
 
 def main() -> None:
@@ -814,9 +842,10 @@ def main() -> None:
     if not args.site or not args.bench_dir or not args.out:
         parser.error("--site, --bench-dir, and --out are required when not running --self-test")
 
-    out_path = Path(args.out)
+    bench_dir = str(Path(args.bench_dir).resolve())
+    out_path = Path(args.out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    _add_frappe_to_path(args.bench_dir)
+    _add_frappe_to_path(bench_dir)
 
     report: dict[str, Any] = {
         "job": "NT06",
@@ -831,7 +860,7 @@ def main() -> None:
 
     try:
         print("[NT06] Scenario A: concurrent confirm + replay on same batch…")
-        res_a = _run_scenario_a(args.bench_dir, args.site, args.actor)
+        res_a = _run_scenario_a(bench_dir, args.site, args.actor)
         report["scenario_a"] = res_a
         print(f"[NT06] Scenario A -> {res_a['status']}")
         for item in res_a.get("gate_failures", []):
@@ -841,7 +870,7 @@ def main() -> None:
             f"[NT06] Scenario B: concurrent confirm on two batches with overlapping phones "
             f"(actors: {args.actor_b1} vs {args.actor_b2})…"
         )
-        res_b = _run_scenario_b(args.bench_dir, args.site, args.actor_b1, args.actor_b2)
+        res_b = _run_scenario_b(bench_dir, args.site, args.actor_b1, args.actor_b2)
         report["scenario_b"] = res_b
         print(f"[NT06] Scenario B -> {res_b['status']}")
         for item in res_b.get("gate_failures", []):

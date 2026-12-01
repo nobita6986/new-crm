@@ -246,8 +246,33 @@ def _run_self_test() -> int:
     leaked_res = evaluate_bod_worker_phone_access(_LeakingFrappe, _DummyForbidden)
     assert leaked_res["denied_correctly"] is False and leaked_res["rows_returned"] == 1, leaked_res
 
+    # F-CI-20: Verify _frappe_init chdirs to <bench_dir>/sites before frappe.init/connect
+    import tempfile
+    import types
+    from unittest import mock
+
+    orig_cwd = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        bench_tmp = Path(tmp).resolve()
+        (bench_tmp / "sites").mkdir()
+        (bench_tmp / "logs").mkdir()
+        observed: list[tuple[str, Path, str, str]] = []
+        fake_frappe = types.ModuleType("frappe")
+        fake_frappe.init = lambda *, site, sites_path: observed.append(("init", Path.cwd().resolve(), site, sites_path))
+        fake_frappe.connect = lambda: observed.append(("connect", Path.cwd().resolve(), "", ""))
+        try:
+            os.chdir(bench_tmp)
+            with mock.patch.dict(sys.modules, {"frappe": fake_frappe}):
+                _frappe_init(str(bench_tmp), "nt21-src.localhost")
+        finally:
+            os.chdir(orig_cwd)
+        expected_sites = (bench_tmp / "sites").resolve()
+        assert [e[0] for e in observed] == ["init", "connect"], observed
+        assert all(e[1] == expected_sites for e in observed), observed
+        assert observed[0][2] == "nt21-src.localhost" and Path(observed[0][3]).resolve() == expected_sites, observed
+
     print(
-        "[NT21][self-test] PASS — SKIP/MISSING/FAIL rejected; BOD Worker Phone PermissionError->PASS & data->FAIL verified."
+        "[NT21][self-test] PASS — SKIP/MISSING/FAIL rejected; BOD Worker Phone PermissionError->PASS & data->FAIL verified; _frappe_init CWD verified."
     )
     return 0
 
@@ -270,7 +295,9 @@ def _add_frappe_to_path(bench_dir: str) -> None:
 def _frappe_init(bench_dir: str, site: str) -> None:
     import frappe  # noqa: PLC0415
 
-    frappe.init(site=site, sites_path=str(Path(bench_dir) / "sites"))
+    sites_dir = Path(bench_dir).resolve() / "sites"
+    os.chdir(sites_dir)
+    frappe.init(site=site, sites_path=str(sites_dir))
     frappe.connect()
 
 
@@ -995,20 +1022,24 @@ def main() -> None:
     if args.self_test:
         sys.exit(_run_self_test())
 
+    bench_dir = str(Path(args.bench_dir).resolve())
+    manifest_path = Path(args.manifest).resolve()
+    out_path = Path(args.out).resolve()
+
     if args.mode == "prepare-source":
         if not args.src_site:
             raise SystemExit("--src-site is required for --mode prepare-source")
-        sys.exit(run_prepare_source(args.bench_dir, args.src_site, Path(args.manifest)))
+        sys.exit(run_prepare_source(bench_dir, args.src_site, manifest_path))
 
     if not args.src_site or not args.dst_site:
         raise SystemExit("--src-site and --dst-site are required for --mode verify")
     sys.exit(
         run_verify(
-            args.bench_dir,
+            bench_dir,
             args.src_site,
             args.dst_site,
-            Path(args.manifest),
-            Path(args.out),
+            manifest_path,
+            out_path,
         )
     )
 

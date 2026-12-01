@@ -221,7 +221,7 @@ jobs:
         run: |
           export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
           compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT")
-          if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
             mkdir -p /tmp/nt06-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt06_concurrent_import.py \
               --site nt06-ci.localhost \
@@ -444,7 +444,7 @@ jobs:
         run: |
           export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
           compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
-          if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
             mkdir -p /tmp/nt20-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
               --site nt20-ci.localhost \
@@ -474,7 +474,7 @@ jobs:
             free -m || true
           } > "$RUNNER_TEMP/nt20-evidence/runner-resources-before-seed.txt"
 
-          if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
             set -uo pipefail
             mkdir -p /tmp/nt20-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
@@ -514,7 +514,7 @@ jobs:
         run: |
           export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
           compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
-          if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" -e GUNICORN_WORKERS=4 -e GUNICORN_THREADS=4 bench bash -lc '
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" -e GUNICORN_WORKERS=4 -e GUNICORN_THREADS=4 bench bash -lc '
             mkdir -p /tmp/nt20-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
               --site nt20-ci.localhost \
@@ -537,7 +537,7 @@ jobs:
         run: |
           export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
           compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
-          if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
             mkdir -p /tmp/nt20-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
               --site nt20-ci.localhost \
@@ -692,7 +692,7 @@ jobs:
           "${compose[@]}" exec -T -u root bench chown -R frappe:frappe /workspace
           "${compose[@]}" exec -T bench bash /src/deploy/dev/bootstrap.sh
           "${compose[@]}" exec -T bench bash /src/deploy/dev/seed/run-seed.sh
-          "${compose[@]}" exec -T bench bash -lc '
+          "${compose[@]}" exec -T -w /workspace/frappe-bench/sites bench bash -lc '
             mkdir -p /tmp/nt21-evidence
             /workspace/frappe-bench/env/bin/python /ci-probes/nt21_backup_restore_verify.py \
               --mode prepare-source \
@@ -757,7 +757,7 @@ jobs:
         run: |
           export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
           compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT")
-          if "${compose[@]}" exec -T -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
             /workspace/frappe-bench/env/bin/python /ci-probes/nt21_backup_restore_verify.py \
               --mode verify \
               --src-site nt21-src.localhost \

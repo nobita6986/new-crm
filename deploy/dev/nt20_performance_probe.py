@@ -63,7 +63,9 @@ def _add_frappe_to_path(bench_dir: str) -> None:
 def _frappe_init(bench_dir: str, site: str) -> None:
     import frappe  # noqa: PLC0415
 
-    frappe.init(site=site, sites_path=str(Path(bench_dir) / "sites"))
+    sites_dir = Path(bench_dir).resolve() / "sites"
+    os.chdir(sites_dir)
+    frappe.init(site=site, sites_path=str(sites_dir))
     frappe.connect()
 
 
@@ -1267,7 +1269,8 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
-    out_path = Path(args.out)
+    args.bench_dir = str(Path(args.bench_dir).resolve())
+    out_path = Path(args.out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
