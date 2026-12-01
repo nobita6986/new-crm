@@ -1331,7 +1331,14 @@ def get_worker_care_profile(
 				or (is_active_cycle and can_mutate and (not dnc_flag or is_admin))
 			),
 			"can_override_dnc": bool(is_admin or is_leader_in_scope),
-			"can_transfer_owner": bool(is_admin or is_leader_in_scope),
+			"can_transfer_owner": bool(
+				is_admin
+				or (
+					is_leader_in_scope
+					and selected_cycle.get("status") in OWNED_ACTIVE_WORK_ITEM_STATES
+					and bool(selected_cycle.get("assigned_to"))
+				)
+			),
 		},
 		"as_of": now_datetime(),
 	}
@@ -2522,7 +2529,11 @@ def _open_new_care_cycle_from_existing(
 		ownership._close_open_interval(active_c["name"], now_dt)
 
 	# Determine target campaign for the new cycle
+	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
 	target_camp = parse_optional_str(campaign, "Mã chiến dịch không hợp lệ.")
+	if target_camp:
+		assert_campaign_allows_new_cycle(target_camp)
 	existing_campaigns = {w.get("campaign") for w in all_cycles if w.get("campaign")}
 	if not target_camp or target_camp in existing_campaigns:
 		# Create or select a re-care campaign if `(campaign, lead)` already exists on an older Work Item
@@ -2544,6 +2555,7 @@ def _open_new_care_cycle_from_existing(
 		target_camp = (
 			target_camp if (target_camp and target_camp not in existing_campaigns) else str(recare_camp)
 		)
+	eff_camp_tw = assert_campaign_allows_new_cycle(target_camp)
 
 	clean_src = sanitize_cell(
 		parse_optional_str(cycle_source, "Nguồn đợt mới không hợp lệ.") or "Chăm sóc lại"
@@ -2572,7 +2584,7 @@ def _open_new_care_cycle_from_existing(
 		("interview_date", None),
 		("onboard_date", None),
 		("workdays_completed", 0),
-		("target_workdays", MIN_WORKDAYS_FOR_OVER_7_DAYS),
+		("target_workdays", eff_camp_tw),
 		("last_workday_logged_on", None),
 		("completed_7d_at", None),
 		("dropout_reason", None),

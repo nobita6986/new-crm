@@ -1167,6 +1167,22 @@ def reopen_work_item(
 				details={"status": locked.status},
 			)
 
+		if frappe.db.has_column("CSKH Work Item", "legacy_7d_rule") and cint(
+			frappe.db.get_value("CSKH Work Item", wi_val, "legacy_7d_rule")
+		):
+			raise InvalidRequest(
+				"Chu kỳ chăm sóc này thuộc quy tắc legacy 7 ngày công; không được mở lại trực tiếp."
+			)
+		if frappe.db.has_column("CSKH Work Item", "target_workdays"):
+			wi_tw = frappe.db.get_value("CSKH Work Item", wi_val, "target_workdays")
+			if wi_tw is not None and 0 < cint(wi_tw) < 8:
+				raise InvalidRequest(
+					"Chu kỳ chăm sóc có mốc dưới 8 ngày công; không được mở lại dưới ngưỡng 8 ngày công."
+				)
+		from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+		assert_campaign_allows_new_cycle(locked.campaign)
+
 		current_rev = cint(locked.revision or 1)
 		if exp_rev is not None and current_rev != exp_rev:
 			raise StaleWorkItem(

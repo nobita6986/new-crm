@@ -95,11 +95,19 @@ class _SqliteFrappeHarness:
 		`status` TEXT DEFAULT 'Active', `creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Campaign` (
-		`name` TEXT PRIMARY KEY, `code` TEXT UNIQUE, `title` TEXT, `status` TEXT DEFAULT 'Active',
-		`team_scope` TEXT, `rule_version` INTEGER DEFAULT 1,
+		`name` TEXT PRIMARY KEY, `code` TEXT UNIQUE, `title` TEXT, `description` TEXT,
+		`status` TEXT DEFAULT 'Active', `team_scope` TEXT, `rule_version` INTEGER DEFAULT 1,
+		`selection_json` TEXT, `started_at` TEXT, `ended_at` TEXT,
 		`factory_name` TEXT, `industrial_zone` TEXT, `recruitment_criteria` TEXT,
 		`target_workdays` INTEGER DEFAULT 8, `allow_self_sourced` INTEGER DEFAULT 1,
 		`conversion_outcome_codes` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Assignment Rule` (
+		`name` TEXT PRIMARY KEY, `campaign` TEXT, `user` TEXT, `team` TEXT,
+		`weight` INTEGER DEFAULT 1, `capacity_limit` INTEGER DEFAULT 0,
+		`enabled` INTEGER DEFAULT 1, `version` INTEGER DEFAULT 1,
+		`effective_from` TEXT, `effective_to` TEXT,
+		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Policy` (
 		`name` TEXT PRIMARY KEY, `policy_code` TEXT, `title` TEXT,
@@ -208,7 +216,7 @@ class _SqliteFrappeHarness:
 		`name` TEXT PRIMARY KEY, `title` TEXT, `description` TEXT, `status` TEXT DEFAULT 'Todo',
 		`priority` TEXT DEFAULT 'Medium', `due_date` TEXT, `assigned_to` TEXT,
 		`reference_doctype` TEXT, `reference_docname` TEXT,
-		`cskh_work_item` TEXT, `cskh_is_followup` INTEGER DEFAULT 1,
+		`cskh_work_item` TEXT, `cskh_is_followup` INTEGER DEFAULT 0,
 		`cskh_source_attempt` TEXT, `cskh_completed_attempt` TEXT, `cskh_completion_reason` TEXT,
 		`cskh_reschedule_count` INTEGER DEFAULT 0, `cskh_task_history_json` TEXT,
 		`cskh_task_type` TEXT DEFAULT 'callback', `cskh_dedup_key` TEXT UNIQUE,
@@ -4039,15 +4047,13 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		finally:
 			frappe.db["db_type"] = orig_db_type
 
-	def test_f_nt22_prep_01_target_workdays_minimum_8_and_legacy_preservation(self) -> None:
-		"""F-NT22-PREP-01: Default/server validation enforces `target_workdays >= 8` while preserving legacy `< 8` rows."""
+	def test_f_nt22_campaign_new_requires_min_8_and_defaults_to_8(self) -> None:
+		"""F-NT22-PREP-01 (New campaign): DocType metadata, server API, and models enforce `target_workdays >= 8` (default `8`) on new campaigns and cycles."""
 		from crm_cskh.patches.v5_0.kcn_worker_care_7days import ensure_self_sourced_default_campaign
-		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import backfill_v6_worker_and_cycle_metadata
 
 		self._seed_dev_demo_accounts()
 		self.h.now = datetime(2026, 12, 1, 9, 0, 0)
 
-		# 1. DocType metadata defaults for Campaign & Work Item must both be "8"
 		for dt_path in (
 			os.path.join(
 				_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "cskh_campaign", "cskh_campaign.json"
@@ -4061,7 +4067,6 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			tw_field = next(f for f in meta["fields"] if f.get("fieldname") == "target_workdays")
 			self.assertEqual(str(tw_field.get("default")), "8")
 
-		# 2. Campaign API `save` defaults missing `target_workdays` to 8 and rejects `< 8`
 		frappe.session.user = "crm.admin@dev.local"
 		created = campaigns_api.save(
 			code="CAMP-NT22-DEFAULT8",
@@ -4096,7 +4101,6 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				)
 				Campaign.validate(doc_bad)
 
-		# 3. Direct Work Item controller rejects `< 8` on new or non-legacy items
 		bad_lead = self.h.make_doc(
 			{
 				"doctype": "CRM Lead",
@@ -4118,7 +4122,6 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			)
 			WorkItem.validate(wi_bad)
 
-		# Blank/None defaults to 8 on non-legacy Work Item
 		ok_wi = self.h.make_doc(
 			{
 				"doctype": "CSKH Work Item",
@@ -4133,7 +4136,6 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		ok_wi.insert()
 		self.assertEqual(ok_wi.target_workdays, 8)
 
-		# 4. Self-sourced default campaign seeder + runtime intake enforce >= 8
 		def_camp_name = ensure_self_sourced_default_campaign()
 		self.assertGreaterEqual(
 			int(self.h.get_value("CSKH Campaign", def_camp_name, "target_workdays") or 0),
@@ -4151,31 +4153,36 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		detail = read_model.get_work_item_detail(intake["work_item"], actor="staff.a@dev.local")
 		self.assertGreaterEqual(detail["work_item"]["target_workdays"], 8)
 
-		# 5. Historical legacy `< 8` records remain intact across edits, read models, and v6 backfill!
-		# Legacy campaign (`target_workdays=7`) can still be updated/closed when `target_workdays` is not changed,
-		# while explicitly setting `target_workdays=7` is still rejected!
+	def test_f_nt22_campaign_legacy_7d_field_edit_preserves_7_no_silent_migration_and_blocks_new_cycles(
+		self,
+	) -> None:
+		"""F-NT22-PREP-01 (Legacy unchanged): Historical 7-day campaigns are NOT silently upgraded by migrations or non-threshold field edits, and cannot open new cycles while `< 8`."""
+		from crm_cskh.api import workflow as workflow_api
+		from crm_cskh.patches.v5_0.kcn_worker_care_7days import ensure_self_sourced_default_campaign
+		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import backfill_v6_worker_and_cycle_metadata
+
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 12, 1, 9, 15, 0)
+		frappe.session.user = "crm.admin@dev.local"
+
+		# Seed historical 7-day Active campaign + historical closed 7-day Work Item
 		self.h.conn.execute(
 			"""
-			INSERT INTO `tabCSKH Campaign` (`name`, `code`, `title`, `status`, `target_workdays`, `allow_self_sourced`, `creation`, `modified`)
-			VALUES ('CAMP-LEGACY-7D', 'CAMP-LEGACY-7D', 'Legacy 7d Campaign', 'Active', 7, 1, '2026-09-01 08:00:00', '2026-09-01 08:00:00')
+			INSERT INTO `tabCSKH Campaign` (`name`, `code`, `title`, `description`, `status`, `target_workdays`, `allow_self_sourced`, `creation`, `modified`)
+			VALUES ('CAMP-LEGACY-7D', 'CAMP-LEGACY-7D', 'Legacy 7d Campaign', 'Mô tả cũ', 'Active', 7, 1, '2026-09-01 08:00:00', '2026-09-01 08:00:00')
 			"""
 		)
-		closed_legacy = campaigns_api.save(
-			campaign="CAMP-LEGACY-7D",
-			title="Legacy 7d Campaign Closed",
-			status="Closed",
+		# Also simulate a pre-existing default self-sourced campaign with `target_workdays=7` AND a valid `>= 8` active campaign
+		def_camp = ensure_self_sourced_default_campaign()
+		self.h.set_value("CSKH Campaign", def_camp, "target_workdays", 7, update_modified=False)
+		active_8d = campaigns_api.save(
+			code="CAMP-ACTIVE-8D",
+			title="Chiến dịch mới 8 ngày",
+			status="Active",
+			target_workdays=8,
+			allow_self_sourced=1,
 		)
-		self.assertEqual(closed_legacy["status"], "Closed")
-		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-LEGACY-7D", "target_workdays"), 7)
-		with self.assertRaises(InvalidRequest):
-			campaigns_api.save(
-				campaign="CAMP-LEGACY-7D",
-				title="Re-submit 7",
-				status="Paused",
-				target_workdays=7,
-			)
 
-		# Legacy Work Item with `legacy_7d_rule=1` and `target_workdays=7` stays 7 across backfill & read_model
 		leg_lead = self.h.make_doc(
 			{
 				"doctype": "CRM Lead",
@@ -4198,13 +4205,148 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				"legacy_7d_rule": 1,
 			}
 		).insert()
-		# Pre-v6 default self-sourced campaign with target_workdays=7 upgrades cleanly on backfill
-		self.h.set_value("CSKH Campaign", def_camp_name, "target_workdays", 7, update_modified=False)
+
+		# 1. Migration backfill MUST NOT silently upgrade legacy `< 8` campaigns!
 		backfill_v6_worker_and_cycle_metadata()
-		self.assertEqual(self.h.get_value("CSKH Campaign", def_camp_name, "target_workdays"), 8)
+		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-LEGACY-7D", "target_workdays"), 7)
+		self.assertEqual(self.h.get_value("CSKH Campaign", def_camp, "target_workdays"), 7)
 		self.assertEqual(self.h.get_value("CSKH Work Item", leg_wi.name, "target_workdays"), 7)
-		leg_detail = read_model.get_work_item_detail(leg_wi.name, actor="staff.a@dev.local")
-		self.assertEqual(leg_detail["work_item"]["target_workdays"], 7)
+
+		# 2. Editing non-threshold fields (`title`, `description`, `factory_name`, `status`) keeps `target_workdays == 7`!
+		edited = campaigns_api.save(
+			campaign="CAMP-LEGACY-7D",
+			code="CAMP-LEGACY-7D",
+			title="Legacy 7d Campaign (Sửa mô tả)",
+			description="Đã cập nhật ghi chú chiến dịch cũ",
+			factory_name="Canon Quế Võ",
+			status="Active",
+		)
+		self.assertEqual(edited["target_workdays"], 7)
+		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-LEGACY-7D", "target_workdays"), 7)
+		self.assertEqual(
+			campaigns_api.list(campaign="CAMP-LEGACY-7D")["items"][0]["target_workdays"],
+			7,
+		)
+
+		# Explicitly submitting `< 8` via API is still rejected
+		with self.assertRaises(InvalidRequest):
+			campaigns_api.save(
+				campaign="CAMP-LEGACY-7D",
+				title="Legacy 7d Explicit 7",
+				status="Active",
+				target_workdays=7,
+			)
+
+		# 3. Selectable intake campaigns exclude `< 8` legacy campaigns and switch default to valid `>= 8` campaign
+		intake_list = worker_intake.list_intake_campaigns(actor="staff.a@dev.local")
+		listed_ids = {c["campaign"] for c in intake_list["items"]}
+		self.assertNotIn("CAMP-LEGACY-7D", listed_ids)
+		self.assertNotIn(def_camp, listed_ids)
+		self.assertIn(active_8d["campaign"], listed_ids)
+		self.assertEqual(intake_list["default_campaign"], active_8d["campaign"])
+
+		# 4. Creating or opening ANY new CareCycle on `CAMP-LEGACY-7D` while `< 8` is strictly blocked!
+		with self.assertRaises(InvalidRequest):
+			worker_intake.add_self_sourced_worker(
+				phone="0917777004",
+				full_name="NLĐ Bị Chặn Do Legacy 7d",
+				campaign="CAMP-LEGACY-7D",
+				actor="staff.a@dev.local",
+			)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.open_new_care_cycle(
+				lead=leg_lead.name,
+				reason_type="resigned_recare",
+				reason="Thử mở chu kỳ mới trên campaign legacy 7d",
+				campaign="CAMP-LEGACY-7D",
+				assigned_to="staff.a@dev.local",
+			)
+		with self.assertRaises(InvalidRequest):
+			workflow_api.reopen_work_item(
+				work_item=leg_wi.name,
+				target_user="staff.a@dev.local",
+				reason="Thử reopen trực tiếp Work Item legacy 7d",
+				idempotency_key="reopen-leg-7d-blocked",
+			)
+
+	def test_f_nt22_campaign_legacy_7d_intentional_upgrade_to_8_unlocks_new_cycles(self) -> None:
+		"""F-NT22-PREP-01 (Legacy intentionally upgraded): Upgrading a legacy 7-day campaign to `>= 8` preserves closed 7-day cycles and unlocks new `>= 8` cycles."""
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 12, 1, 9, 30, 0)
+		frappe.session.user = "crm.admin@dev.local"
+
+		self.h.conn.execute(
+			"""
+			INSERT INTO `tabCSKH Campaign` (`name`, `code`, `title`, `status`, `target_workdays`, `allow_self_sourced`, `creation`, `modified`)
+			VALUES ('CAMP-LEGACY-UPG', 'CAMP-LEGACY-UPG', 'Legacy 7d To Upgrade', 'Active', 7, 1, '2026-08-15 08:00:00', '2026-08-15 08:00:00')
+			"""
+		)
+		hist_lead = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"first_name": "NLĐ Lịch Sử Giữ Nguyên",
+				"lead_name": "NLĐ Lịch Sử Giữ Nguyên",
+				"mobile_no": "+84917777009",
+			}
+		).insert()
+		hist_wi = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"campaign": "CAMP-LEGACY-UPG",
+				"lead": hist_lead.name,
+				"status": "closed",
+				"owner_at_close": "staff.a@dev.local",
+				"closed_by": "staff.a@dev.local",
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"target_workdays": 7,
+				"legacy_7d_rule": 1,
+				"cycle_number": 1,
+			}
+		).insert()
+
+		# Intentional upgrade from 7 -> 8
+		upgraded = campaigns_api.save(
+			campaign="CAMP-LEGACY-UPG",
+			code="CAMP-LEGACY-UPG",
+			title="Chiến dịch đã nâng lên 8 ngày công",
+			status="Active",
+			target_workdays=8,
+			allow_self_sourced=1,
+		)
+		self.assertEqual(upgraded["target_workdays"], 8)
+		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-LEGACY-UPG", "target_workdays"), 8)
+
+		# Closed historical cycle stays intact (`legacy_7d_rule=1`, `target_workdays=7`)
+		self.assertEqual(self.h.get_value("CSKH Work Item", hist_wi.name, "legacy_7d_rule"), 1)
+		self.assertEqual(self.h.get_value("CSKH Work Item", hist_wi.name, "target_workdays"), 7)
+
+		# New intake & new recare cycles on `CAMP-LEGACY-UPG` now succeed with `target_workdays == 8`!
+		new_intake = worker_intake.add_self_sourced_worker(
+			phone="0917777010",
+			full_name="NLĐ Mới Sau Nâng Cấp 8 Ngày",
+			campaign="CAMP-LEGACY-UPG",
+			actor="staff.a@dev.local",
+		)
+		self.assertEqual(
+			int(self.h.get_value("CSKH Work Item", new_intake["work_item"], "target_workdays") or 0),
+			8,
+		)
+		recare = mkt_rpc.open_new_care_cycle(
+			lead=hist_lead.name,
+			reason_type="resigned_recare",
+			reason="Chăm sóc lại sau khi nâng cấp chiến dịch lên 8 ngày công",
+			campaign="CAMP-LEGACY-UPG",
+			assigned_to="staff.b@dev.local",
+		)
+		self.assertEqual(
+			int(self.h.get_value("CSKH Work Item", recare["work_item"], "target_workdays") or 0),
+			8,
+		)
+		self.assertEqual(
+			int(self.h.get_value("CSKH Work Item", recare["work_item"], "legacy_7d_rule") or 0),
+			0,
+		)
 
 	def test_f_nt22_prep_02_transfer_rbac_tasks_appointments_immutability_and_revoke_admin_only(
 		self,
@@ -4568,6 +4710,603 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		)
 		self.assertEqual(multi_res["status"], "reassigned")
 		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"), "staff.c@dev.local")
+
+	def test_f_nt22_prep_03_revoke_cleans_all_tasks_todos_pending_appointments_audits_and_clean_reassign_to_new_staff(
+		self,
+	) -> None:
+		"""F-NT22-PREP-03: `revoke` cancels ALL open tasks (follow-up + normal + orphan lead tasks) & Open ToDos, cancels pending/scheduled appointments clearing `owner_user`, logs `owner_revoked` audit, and leaves 0 stale state on old owner after assigning to a new employee."""
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 11, 20, 9, 0, 0)
+
+		intake = worker_intake.add_self_sourced_worker(
+			phone="0918888303",
+			full_name="Lê Văn Thu Hồi Sạch",
+			target_factory="Canon Quế Võ",
+			actor="staff.a@dev.local",
+		)
+		wi_id = intake["work_item"]
+		lead_id = intake["lead"]
+
+		# 1. Create open follow-up CRM Task + normal CRM Task on Work Item + orphan normal CRM Task on Lead + Open ToDos + DocShares
+		frappe.session.user = "staff.a@dev.local"
+		self.h.now = datetime(2026, 11, 20, 10, 0, 0)
+		att = mkt_rpc.record_contact_log(
+			work_item=wi_id,
+			channel="phone_call",
+			outcome_code="interested_callback",
+			next_followup_at="2026-12-03 09:00:00",
+			note="Hẹn gọi lại kiểm tra giấy tờ",
+		)
+		fu_task_id = att["callback_task"]
+
+		normal_wi_task = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Task thường chuẩn bị hồ sơ (cskh_is_followup=0)",
+				"status": "In Progress",
+				"due_date": "2026-12-03 14:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_id,
+				"cskh_work_item": wi_id,
+				"cskh_is_followup": 0,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "ToDo",
+				"reference_type": "CRM Task",
+				"reference_name": normal_wi_task.name,
+				"allocated_to": "staff.a@dev.local",
+				"status": "Open",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "DocShare",
+				"share_doctype": "CRM Task",
+				"share_name": normal_wi_task.name,
+				"user": "staff.a@dev.local",
+				"read": 1,
+				"write": 1,
+			}
+		).insert()
+
+		orphan_lead_task = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Task thường gắn trực tiếp Lead",
+				"status": "Open",
+				"due_date": "2026-12-04 10:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_id,
+				"cskh_work_item": "",
+				"cskh_is_followup": 0,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "ToDo",
+				"reference_type": "CRM Task",
+				"reference_name": orphan_lead_task.name,
+				"allocated_to": "staff.a@dev.local",
+				"status": "Open",
+			}
+		).insert()
+		wi_todo = self.h.make_doc(
+			{
+				"doctype": "ToDo",
+				"reference_type": "CSKH Work Item",
+				"reference_name": wi_id,
+				"allocated_to": "staff.a@dev.local",
+				"status": "Open",
+			}
+		).insert()
+
+		# 2. Appointments: 1 concluded (`passed`), 1 `pending` + 1 `scheduled` interview, 1 `pending` + 1 `scheduled` joining
+		iv_passed = mkt_rpc.schedule_interview(
+			work_item=wi_id,
+			scheduled_at="2026-11-21 08:30:00",
+			receiving_company="Canon Quế Võ",
+		)
+		self.h.now = datetime(2026, 11, 21, 11, 0, 0)
+		mkt_rpc.record_interview_outcome(
+			appointment_id=iv_passed["appointment_id"],
+			status="passed",
+			attended_at="2026-11-21 10:00:00",
+		)
+		iv_pending = mkt_rpc.schedule_interview(
+			work_item=wi_id,
+			scheduled_at="2026-12-05 08:30:00",
+			receiving_company="Foxconn Bắc Giang",
+		)
+		rem_task_id = self.h.get_value(
+			"CRM Task", {"cskh_dedup_key": f"iv-rem:{iv_pending['appointment_id']}"}, "name"
+		)
+		iv_scheduled = self.h.make_doc(
+			{
+				"doctype": "CSKH Interview Appointment",
+				"work_item": wi_id,
+				"lead": lead_id,
+				"campaign": intake["campaign"],
+				"receiving_company": "Luxshare Vân Trung",
+				"scheduled_at": "2026-12-06 08:30:00",
+				"status": "scheduled",
+				"owner_user": "staff.a@dev.local",
+			}
+		).insert()
+		ja_pending = mkt_rpc.schedule_joining_appointment(
+			work_item=wi_id,
+			expected_start_date="2026-12-07",
+			receiving_company="Canon Quế Võ",
+			interview_appointment=iv_passed["appointment_id"],
+		)
+		ja_scheduled = self.h.make_doc(
+			{
+				"doctype": "CSKH Joining Appointment",
+				"work_item": wi_id,
+				"lead": lead_id,
+				"campaign": intake["campaign"],
+				"receiving_company": "Goertek Quế Võ",
+				"expected_start_date": "2026-12-08",
+				"status": "scheduled",
+				"owner_user": "staff.a@dev.local",
+			}
+		).insert()
+
+		# 3. Admin revokes `wi_id` back to pool (`return_to_pool=True`)
+		self.h.now = datetime(2026, 12, 1, 14, 0, 0)
+		frappe.session.user = "crm.admin@dev.local"
+		rev = ownership_api.revoke(
+			work_item=wi_id,
+			expected_owner="staff.a@dev.local",
+			reason="Thu hồi toàn bộ về kho chờ để giao nhân viên mới",
+			request_id="f-nt22-prep-03-revoke",
+			return_to_pool=True,
+		)
+		self.assertEqual(rev["status"], "queued")
+		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"))
+		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_id, "open_callback_task"))
+
+		# Verify ALL open tasks (follow-up, interview reminder, normal WI task, orphan Lead task) are Canceled & unowned
+		all_expected_tasks = {fu_task_id, normal_wi_task.name, orphan_lead_task.name}
+		if rem_task_id:
+			all_expected_tasks.add(rem_task_id)
+		self.assertTrue(all_expected_tasks.issubset(set(rev["canceled_open_tasks"])))
+		for tid in all_expected_tasks:
+			self.assertEqual(self.h.get_value("CRM Task", tid, "status"), "Canceled")
+			self.assertIsNone(self.h.get_value("CRM Task", tid, "assigned_to"))
+
+		# Verify ALL Open ToDos (Lead, Task, Work Item) are Cancelled and 0 DocShares remain
+		open_todos_left = self.h.sql(
+			"SELECT `name`, `reference_type`, `allocated_to` FROM `tabToDo` WHERE `status` = 'Open'",
+			as_dict=True,
+		)
+		self.assertEqual(open_todos_left, [])
+		self.assertEqual(self.h.get_value("ToDo", wi_todo.name, "status"), "Cancelled")
+		shares_left = self.h.sql("SELECT `name`, `user` FROM `tabDocShare`", as_dict=True)
+		self.assertEqual(shares_left, [])
+
+		# Verify pending/scheduled Interview & Joining appointments are canceled with `owner_user = None`
+		for iv_id in (iv_pending["appointment_id"], iv_scheduled.name):
+			self.assertEqual(self.h.get_value("CSKH Interview Appointment", iv_id, "status"), "canceled")
+			self.assertIsNone(self.h.get_value("CSKH Interview Appointment", iv_id, "owner_user"))
+		for ja_id in (ja_pending["joining_appointment_id"], ja_scheduled.name):
+			self.assertEqual(self.h.get_value("CSKH Joining Appointment", ja_id, "status"), "canceled")
+			self.assertIsNone(self.h.get_value("CSKH Joining Appointment", ja_id, "owner_user"))
+		# Historical `passed` interview remains untouched
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_passed["appointment_id"], "status"),
+			"passed",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Interview Appointment", iv_passed["appointment_id"], "result_owner"),
+			"staff.a@dev.local",
+		)
+
+		# Verify `CSKH Audit Event` (`owner_revoked`) recorded
+		self.assertIsNotNone(rev["audit_event"])
+		aud = self.h.get_value(
+			"CSKH Audit Event",
+			{"name": rev["audit_event"], "event_type": "owner_revoked"},
+			["actor", "before_json", "after_json"],
+			as_dict=True,
+		)
+		self.assertIsNotNone(aud)
+		self.assertEqual(aud["actor"], "crm.admin@dev.local")
+		self.assertEqual(json.loads(aud["before_json"])["assigned_to"], "staff.a@dev.local")
+		aud_after = json.loads(aud["after_json"])
+		self.assertIsNone(aud_after["assigned_to"])
+		self.assertEqual(set(aud_after["canceled_pending_interviews"]), {iv_pending["appointment_id"], iv_scheduled.name})
+		self.assertEqual(set(aud_after["canceled_pending_joinings"]), {ja_pending["joining_appointment_id"], ja_scheduled.name})
+
+		# 4. Re-assign from pool (`ownership_api.assign`) to another employee (`staff.c@dev.local`) -> verify ZERO tasks/appointments hang on `staff.a@dev.local`!
+		self.h.now = datetime(2026, 12, 1, 15, 0, 0)
+		asg_new = ownership_api.assign(
+			work_item=wi_id,
+			target_user="staff.c@dev.local",
+			reason="Giao mới từ kho chờ cho nhân viên C",
+			request_id="f-nt22-prep-03-assign-c",
+		)
+		self.assertEqual(asg_new["status"], "assigned")
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_id, "assigned_to"), "staff.c@dev.local")
+		self.assertEqual(self.h.get_value("CRM Lead", lead_id, "lead_owner"), "staff.c@dev.local")
+
+		stale_tasks_on_old = self.h.sql(
+			"SELECT `name` FROM `tabCRM Task` WHERE `assigned_to` = 'staff.a@dev.local' AND `status` IN ('Backlog', 'Todo', 'In Progress', 'Open')",
+			as_dict=True,
+		)
+		self.assertEqual(stale_tasks_on_old, [])
+		stale_todos_on_old = self.h.sql(
+			"SELECT `name` FROM `tabToDo` WHERE `allocated_to` = 'staff.a@dev.local' AND `status` = 'Open'",
+			as_dict=True,
+		)
+		self.assertEqual(stale_todos_on_old, [])
+		stale_iv_on_old = self.h.sql(
+			"SELECT `name` FROM `tabCSKH Interview Appointment` WHERE `work_item` = %s AND `status` IN ('pending', 'scheduled')",
+			(wi_id,),
+			as_dict=True,
+		)
+		self.assertEqual(stale_iv_on_old, [])
+		stale_ja_on_old = self.h.sql(
+			"SELECT `name` FROM `tabCSKH Joining Appointment` WHERE `work_item` = %s AND `status` IN ('pending', 'scheduled')",
+			(wi_id,),
+			as_dict=True,
+		)
+		self.assertEqual(stale_ja_on_old, [])
+
+	def test_f_nt22_prep_04_transfer_care_cycle_direct_api_assign_admin_only_team_scope_dnc_closed_and_capacity(
+		self,
+	) -> None:
+		"""F-NT22-PREP-04: Direct API tests proving `assign` is Admin-only, `Sales Manager` requires BOTH `CRM Sales Hierarchy` AND `team_scope`, and DNC / Closed campaign / capacity_limit / out-of-scope are rejected."""
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 12, 1, 10, 0, 0)
+
+		# Create a broader parent region hierarchy (`Region-North`: lft=30..39) containing two subteams:
+		# - `Subteam-N1` (lft=31..34): `n1.staff1@dev.local`, `n1.staff2@dev.local`
+		# - `Subteam-N2` (lft=35..38): `n2.staff1@dev.local`
+		for uid, fname, roles in (
+			("region.mgr@dev.local", "Region North Mgr", {"Sales Manager", "Sales User"}),
+			("n1.staff1@dev.local", "Subteam N1 Staff 1", {"Sales User"}),
+			("n1.staff2@dev.local", "Subteam N1 Staff 2", {"Sales User"}),
+			("n2.staff1@dev.local", "Subteam N2 Staff 1", {"Sales User"}),
+		):
+			self.h.roles_by_user[uid] = roles
+			self.h.make_doc({"doctype": "User", "name": uid, "full_name": fname, "enabled": 1}).insert()
+
+		for h_name, h_user, lft, rgt, is_grp, parent in (
+			("Region-North", "region.mgr@dev.local", 30, 39, 1, None),
+			("Subteam-N1", None, 31, 34, 1, "Region-North"),
+			("Node-N1-S1", "n1.staff1@dev.local", 32, 32, 0, "Subteam-N1"),
+			("Node-N1-S2", "n1.staff2@dev.local", 33, 33, 0, "Subteam-N1"),
+			("Subteam-N2", None, 35, 38, 1, "Region-North"),
+			("Node-N2-S1", "n2.staff1@dev.local", 36, 36, 0, "Subteam-N2"),
+		):
+			self.h.make_doc(
+				{
+					"doctype": "CRM Sales Hierarchy",
+					"name": h_name,
+					"user": h_user,
+					"lft": lft,
+					"rgt": rgt,
+					"is_group": is_grp,
+					"parent_crm_sales_hierarchy": parent,
+					"enabled": 1,
+				}
+			).insert()
+
+		frappe.session.user = "crm.admin@dev.local"
+		camp_n1 = campaigns_api.save(
+			code="CAMP-SUBTEAM-N1",
+			title="Chiến dịch Tổ Bắc 1",
+			status="Active",
+			team_scope="Subteam-N1",
+			target_workdays=8,
+			allow_self_sourced=1,
+		)["campaign"]
+
+		# 1. `queued` Work Item (`assign` action): `Sales Manager` MUST be rejected (`Forbidden`); `Admin` is allowed!
+		lead_q = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"first_name": "NLĐ Hàng Đợi",
+				"lead_name": "NLĐ Hàng Đợi",
+				"mobile_no": "+84918888401",
+			}
+		).insert()
+		wi_q = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"campaign": camp_n1,
+				"lead": lead_q.name,
+				"status": "queued",
+				"assigned_to": None,
+				"target_workdays": 8,
+			}
+		).insert()
+
+		frappe.session.user = "region.mgr@dev.local"
+		with self.assertRaises(Forbidden):
+			mkt_rpc.transfer_care_cycle(
+				work_item=wi_q.name,
+				to_user="n1.staff1@dev.local",
+				reason="Trưởng vùng thử assign từ queued (phải bị từ chối)",
+			)
+
+		frappe.session.user = "crm.admin@dev.local"
+		adm_asg = mkt_rpc.transfer_care_cycle(
+			work_item=wi_q.name,
+			to_user="n1.staff1@dev.local",
+			reason="Admin phân công từ hàng đợi cho nhân viên N1-1",
+		)
+		self.assertEqual(adm_asg["to_user"], "n1.staff1@dev.local")
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_q.name, "status"), "assigned")
+		self.assertEqual(self.h.get_value("CSKH Active Claim", {"lead": lead_q.name}, "work_item"), wi_q.name)
+
+		# 2. `Sales Manager` transfer within `CRM Sales Hierarchy` AND within `team_scope` (`Subteam-N1`) -> ALLOWED;
+		#    transfer to `n2.staff1@dev.local` (inside `Region-North` hierarchy, OUTSIDE `Subteam-N1` `team_scope`) -> Forbidden;
+		#    transfer by `team2.leader@dev.local` (outside hierarchy) -> Forbidden!
+		frappe.session.user = "region.mgr@dev.local"
+		mgr_ok = mkt_rpc.transfer_care_cycle(
+			work_item=wi_q.name,
+			to_user="n1.staff2@dev.local",
+			reason="Trưởng vùng điều phối trong cùng Subteam-N1",
+		)
+		self.assertEqual(mgr_ok["to_user"], "n1.staff2@dev.local")
+
+		with self.assertRaises(Forbidden):
+			mkt_rpc.transfer_care_cycle(
+				work_item=wi_q.name,
+				to_user="n2.staff1@dev.local",
+				reason="Trong cây Region-North nhưng ngoài team_scope Subteam-N1",
+			)
+		with self.assertRaises(Forbidden):
+			ownership_api.reassign(
+				work_item=wi_q.name,
+				expected_owner="n1.staff2@dev.local",
+				target_user="n2.staff1@dev.local",
+				reason="Trong cây Region-North nhưng ngoài team_scope Subteam-N1",
+				request_id="deny-out-of-team-scope",
+			)
+
+		frappe.session.user = "team2.leader@dev.local"
+		with self.assertRaises(Forbidden):
+			mkt_rpc.transfer_care_cycle(
+				work_item=wi_q.name,
+				to_user="staff.c@dev.local",
+				reason="Trưởng nhóm khác thử chuyển hồ sơ ngoài nhánh",
+			)
+
+		# 3. DNC Lead -> rejected (`DoNotContact`) for BOTH `Sales Manager` and `Admin`!
+		self.h.set_value("CRM Lead", lead_q.name, "cskh_do_not_contact", 1, update_modified=False)
+		for actor_u in ("region.mgr@dev.local", "crm.admin@dev.local"):
+			frappe.session.user = actor_u
+			with self.assertRaises(DoNotContact):
+				mkt_rpc.transfer_care_cycle(
+					work_item=wi_q.name,
+					to_user="n1.staff1@dev.local",
+					reason="Thử chuyển hồ sơ đang gắn cờ DNC",
+				)
+			with self.assertRaises(DoNotContact):
+				ownership_api.reassign(
+					work_item=wi_q.name,
+					expected_owner="n1.staff2@dev.local",
+					target_user="n1.staff1@dev.local",
+					reason="Thử reassign hồ sơ DNC",
+					request_id=f"deny-dnc-{actor_u}",
+				)
+		self.h.set_value("CRM Lead", lead_q.name, "cskh_do_not_contact", 0, update_modified=False)
+
+		# 4. Campaign `Closed` -> rejected (`Conflict`) for BOTH `Sales Manager` and `Admin`!
+		self.h.set_value("CSKH Campaign", camp_n1, "status", "Closed", update_modified=False)
+		for actor_u in ("region.mgr@dev.local", "crm.admin@dev.local"):
+			frappe.session.user = actor_u
+			with self.assertRaises(Conflict):
+				mkt_rpc.transfer_care_cycle(
+					work_item=wi_q.name,
+					to_user="n1.staff1@dev.local",
+					reason="Thử chuyển khi chiến dịch đã Closed",
+				)
+			with self.assertRaises(Conflict):
+				ownership_api.reassign(
+					work_item=wi_q.name,
+					expected_owner="n1.staff2@dev.local",
+					target_user="n1.staff1@dev.local",
+					reason="Thử reassign khi chiến dịch đã Closed",
+					request_id=f"deny-closed-{actor_u}",
+				)
+		self.h.set_value("CSKH Campaign", camp_n1, "status", "Active", update_modified=False)
+
+		# 5. Exceeding `capacity_limit` -> rejected (`Conflict(code="CAPACITY_EXCEEDED")`)!
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Assignment Rule",
+				"campaign": camp_n1,
+				"user": "n1.staff2@dev.local",
+				"team": "Subteam-N1",
+				"weight": 1,
+				"capacity_limit": 1,  # Already holding `wi_q` -> 1/1 full!
+				"enabled": 1,
+				"version": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Assignment Rule",
+				"campaign": camp_n1,
+				"user": "n1.staff1@dev.local",
+				"team": "Subteam-N1",
+				"weight": 1,
+				"capacity_limit": 2,
+				"enabled": 1,
+				"version": 1,
+			}
+		).insert()
+		w2 = worker_intake.add_self_sourced_worker(
+			phone="0918888402",
+			full_name="NLĐ Kiểm Thử Vượt Capacity",
+			campaign=camp_n1,
+			actor="n1.staff1@dev.local",
+		)
+		frappe.session.user = "region.mgr@dev.local"
+		with self.assertRaises(Conflict) as cap_ctx:
+			mkt_rpc.transfer_care_cycle(
+				work_item=w2["work_item"],
+				to_user="n1.staff2@dev.local",
+				reason="Thử chuyển cho nhân viên đã đầy capacity (1/1)",
+			)
+		self.assertEqual(cap_ctx.exception.code, "CAPACITY_EXCEEDED")
+
+		# Raising `capacity_limit` to 2 immediately allows the transfer
+		rule_s2 = self.h.get_value(
+			"CSKH Assignment Rule", {"campaign": camp_n1, "user": "n1.staff2@dev.local"}, "name"
+		)
+		self.h.set_value("CSKH Assignment Rule", rule_s2, "capacity_limit", 2, update_modified=False)
+		cap_ok = mkt_rpc.transfer_care_cycle(
+			work_item=w2["work_item"],
+			to_user="n1.staff2@dev.local",
+			reason="Chuyển hợp lệ sau khi mở rộng capacity lên 2",
+		)
+		self.assertEqual(cap_ok["to_user"], "n1.staff2@dev.local")
+
+	def test_f_nt22_prep_05_normal_task_never_pollutes_open_callback_task_and_followup_filter_parity(
+		self,
+	) -> None:
+		"""F-NT22-PREP-05: Normal tasks (`cskh_is_followup=0`) NEVER populate `open_callback_task`, preserving `list_work_items(followup_filter='none'|'has_open')` before and after `reassign` / `transfer_care_cycle`."""
+		from crm_cskh.api import workflow as workflow_api
+
+		self._seed_dev_demo_accounts()
+		self.h.now = datetime(2026, 12, 1, 9, 0, 0)
+
+		# Work Item A: ONLY normal tasks (`cskh_is_followup=0`), NO follow-up callback task
+		wi_a_res = worker_intake.add_self_sourced_worker(
+			phone="0918888501",
+			full_name="NLĐ Chỉ Có Task Thường",
+			actor="staff.a@dev.local",
+		)
+		wi_normal = wi_a_res["work_item"]
+		lead_normal = wi_a_res["lead"]
+		norm_task_1 = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Việc nội bộ kiểm tra hồ sơ gốc",
+				"status": "Todo",
+				"due_date": "2026-12-03 10:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_normal,
+				"cskh_work_item": wi_normal,
+				"cskh_is_followup": 0,
+			}
+		).insert()
+		norm_task_2 = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Việc thường gắn trực tiếp Lead",
+				"status": "Open",
+				"due_date": "2026-12-04 15:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_normal,
+				"cskh_work_item": "",
+				"cskh_is_followup": 0,
+			}
+		).insert()
+
+		# Work Item B: Has an open follow-up task (`cskh_is_followup=1`, `status='on_hold'`) PLUS a newer normal task (`cskh_is_followup=0`)
+		wi_b_res = worker_intake.add_self_sourced_worker(
+			phone="0918888502",
+			full_name="NLĐ Có Lịch Gọi Lại",
+			actor="staff.a@dev.local",
+		)
+		wi_fu = wi_b_res["work_item"]
+		lead_fu = wi_b_res["lead"]
+		frappe.session.user = "staff.a@dev.local"
+		att_b = mkt_rpc.record_contact_log(
+			work_item=wi_fu,
+			channel="phone_call",
+			outcome_code="interested_callback",
+			next_followup_at="2026-12-03 09:30:00",
+			note="Hẹn gọi lại chốt ca ngày",
+		)
+		fu_task_id = att_b["callback_task"]
+		self.h.now = datetime(2026, 12, 1, 9, 30, 0)
+		norm_on_b = self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Ghi chú việc thường mới hơn follow-up",
+				"status": "Todo",
+				"due_date": "2026-12-02 08:00:00",
+				"assigned_to": "staff.a@dev.local",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_fu,
+				"cskh_work_item": wi_fu,
+				"cskh_is_followup": 0,
+			}
+		).insert()
+
+		def _assert_filter_membership(stage_label: str) -> None:
+			frappe.session.user = "team1.leader@dev.local"
+			none_items = {
+				r["work_item"]
+				for r in workflow_api.list_work_items(followup_filter="none", page=1, page_size=50)["items"]
+			}
+			open_items = {
+				r["work_item"]
+				for r in workflow_api.list_work_items(followup_filter="has_open", page=1, page_size=50)["items"]
+			}
+			self.assertIn(wi_normal, none_items, stage_label)
+			self.assertNotIn(wi_normal, open_items, stage_label)
+			self.assertIn(wi_fu, open_items, stage_label)
+			self.assertNotIn(wi_fu, none_items, stage_label)
+
+		# 1. Verify BEFORE reassign
+		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_normal, "open_callback_task"))
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_fu, "open_callback_task"), fu_task_id)
+		_assert_filter_membership("before_reassign")
+
+		# 2. Reassign via `ownership_api.reassign` (`staff.a -> staff.b`)
+		frappe.session.user = "team1.leader@dev.local"
+		r_norm = ownership_api.reassign(
+			work_item=wi_normal,
+			expected_owner="staff.a@dev.local",
+			target_user="staff.b@dev.local",
+			reason="Chuyển hồ sơ chỉ có task thường sang nhân viên B",
+			request_id="prep05-reasg-norm",
+		)
+		self.assertIsNone(r_norm["transferred_callback_task"])
+		self.assertEqual(set(r_norm["transferred_open_tasks"]), {norm_task_1.name, norm_task_2.name})
+		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_normal, "open_callback_task"))
+		self.assertEqual(self.h.get_value("CRM Task", norm_task_1.name, "assigned_to"), "staff.b@dev.local")
+		self.assertEqual(self.h.get_value("CRM Task", norm_task_2.name, "assigned_to"), "staff.b@dev.local")
+
+		r_fu = ownership_api.reassign(
+			work_item=wi_fu,
+			expected_owner="staff.a@dev.local",
+			target_user="staff.b@dev.local",
+			reason="Chuyển hồ sơ có cả follow-up và task thường sang nhân viên B",
+			request_id="prep05-reasg-fu",
+		)
+		self.assertEqual(r_fu["transferred_callback_task"], fu_task_id)
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_fu, "open_callback_task"), fu_task_id)
+		self.assertEqual(self.h.get_value("CRM Task", norm_on_b.name, "assigned_to"), "staff.b@dev.local")
+		_assert_filter_membership("after_ownership_reassign")
+
+		# 3. Transfer back via `mkt_rpc.transfer_care_cycle` (`staff.b -> staff.a`)
+		mkt_rpc.transfer_care_cycle(
+			work_item=wi_normal,
+			to_user="staff.a@dev.local",
+			reason="Chuyển ngược qua transfer_care_cycle",
+		)
+		mkt_rpc.transfer_care_cycle(
+			work_item=wi_fu,
+			to_user="staff.a@dev.local",
+			reason="Chuyển ngược qua transfer_care_cycle",
+		)
+		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_normal, "open_callback_task"))
+		self.assertEqual(self.h.get_value("CSKH Work Item", wi_fu, "open_callback_task"), fu_task_id)
+		_assert_filter_membership("after_transfer_care_cycle")
 
 
 def test_phone_cell_parser_unit_cases() -> None:

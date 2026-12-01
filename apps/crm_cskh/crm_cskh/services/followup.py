@@ -546,6 +546,145 @@ def cancel_open_followup_in_tx(
 		frappe.flags.cskh_in_followup_service = prev_flag
 
 
+def get_open_followup_projection_in_tx(work_item: str) -> tuple[str | None, object]:
+	"""Return `(task_name, due_date)` strictly for open follow-up tasks (`cskh_is_followup = 1`).
+
+	Normal `CRM Task`s (`cskh_is_followup = 0`) are NEVER returned here (`F-NT22-PREP-05`).
+	"""
+	if (
+		not work_item
+		or not frappe.db.table_exists("CRM Task")
+		or not frappe.db.has_column("CRM Task", "cskh_work_item")
+		or not frappe.db.has_column("CRM Task", "cskh_is_followup")
+	):
+		return None, None
+	rows = frappe.db.sql(
+		"""
+		select `name`, `due_date`
+		from `tabCRM Task`
+		where `cskh_work_item` = %s
+		  and coalesce(`cskh_is_followup`, 0) = 1
+		  and `status` in ('Backlog', 'Todo', 'In Progress', 'Open')
+		order by (`due_date` is null) asc, `due_date` asc, `creation` asc, `name` asc
+		limit 1
+		""",
+		(work_item,),
+		as_dict=True,
+	)
+	if not rows:
+		return None, None
+	return str(rows[0]["name"]), rows[0].get("due_date")
+
+
+def cancel_all_work_item_open_tasks_in_tx(
+	work_item: str,
+	lead: str | None,
+	actor: str,
+	reason: str,
+	now=None,
+) -> dict[str, list[str]]:
+	"""Cancel ALL open `CRM Task`s of `work_item` (both `cskh_is_followup=1` and `cskh_is_followup=0`, plus lead-linked orphans) and their `Open` `ToDo`s (`F-NT22-PREP-03`)."""
+	if not work_item or not frappe.db.table_exists("CRM Task"):
+		return {"all_tasks": [], "followup_tasks": []}
+
+	clean_reason = sanitize_note_text(reason, max_length=1000) or "Thu hồi phân công về kho"
+	has_wi_col = frappe.db.has_column("CRM Task", "cskh_work_item")
+	has_ref_cols = frappe.db.has_column("CRM Task", "reference_doctype") and frappe.db.has_column(
+		"CRM Task", "reference_docname"
+	)
+	has_fu_col = frappe.db.has_column("CRM Task", "cskh_is_followup")
+	has_hist_col = frappe.db.has_column("CRM Task", "cskh_task_history_json")
+	has_comp_reason_col = frappe.db.has_column("CRM Task", "cskh_completion_reason")
+
+	params: list[object] = []
+	if has_wi_col and has_ref_cols and lead:
+		scope_sql = (
+			"(`cskh_work_item` = %s or (coalesce(`cskh_work_item`, '') = '' "
+			"and `reference_doctype` = 'CRM Lead' and `reference_docname` = %s))"
+		)
+		params.extend([work_item, lead])
+	elif has_wi_col:
+		scope_sql = "`cskh_work_item` = %s"
+		params.append(work_item)
+	elif has_ref_cols and lead:
+		scope_sql = "(`reference_doctype` = 'CRM Lead' and `reference_docname` = %s)"
+		params.append(lead)
+	else:
+		return {"all_tasks": [], "followup_tasks": []}
+
+	extra_cols = []
+	if has_fu_col:
+		extra_cols.append("coalesce(`cskh_is_followup`, 0) as `is_fu`")
+	if has_hist_col:
+		extra_cols.append("`cskh_task_history_json`")
+	extra_sel = (", " + ", ".join(extra_cols)) if extra_cols else ""
+
+	open_rows = frappe.db.sql(
+		f"""
+		select `name`, `assigned_to`{extra_sel}
+		from `tabCRM Task`
+		where {scope_sql}
+		  and `status` in ('Backlog', 'Todo', 'In Progress', 'Open')
+		order by `creation` desc, `name` desc
+		""",
+		tuple(params),
+		as_dict=True,
+	)
+	if not open_rows:
+		return {"all_tasks": [], "followup_tasks": []}
+
+	now_dt = get_datetime(now or now_datetime())
+	is_sys_cancel = bool(getattr(frappe.flags, "cskh_system_cancel_followup", False))
+	prev_flag = getattr(frappe.flags, "cskh_in_followup_service", False)
+	frappe.flags.cskh_in_followup_service = True
+	all_canceled: list[str] = []
+	fu_canceled: list[str] = []
+	try:
+		from crm_cskh.services import sla_engine
+
+		for row in open_rows:
+			tid = str(row["name"])
+			is_fu = bool(cint(row.get("is_fu") or 0)) if has_fu_col else False
+			updates: dict[str, object] = {
+				"status": "Canceled",
+				"assigned_to": None,
+			}
+			if has_wi_col:
+				updates["cskh_work_item"] = work_item
+			if has_comp_reason_col:
+				updates["cskh_completion_reason"] = clean_reason
+			if has_hist_col:
+				history = _parse_history(row.get("cskh_task_history_json"))
+				history.append(
+					{
+						"action": "cancel",
+						"actor": actor,
+						"at": str(now_dt),
+						"from_user": row.get("assigned_to"),
+						"reason": clean_reason,
+					}
+				)
+				updates["cskh_task_history_json"] = json.dumps(history, ensure_ascii=False)
+			frappe.db.set_value("CRM Task", tid, updates, update_modified=False)
+			_cancel_task_todos(tid, allocated_to=None)
+			if frappe.db.table_exists("DocShare"):
+				frappe.db.delete("DocShare", {"share_doctype": "CRM Task", "share_name": tid})
+			if is_fu:
+				sla_engine.on_followup_canceled_in_tx(
+					work_item=work_item,
+					task_id=tid,
+					canceled_at=now_dt,
+					actor=actor,
+					reason=clean_reason,
+					is_valid_system_cancel=is_sys_cancel,
+				)
+				fu_canceled.append(tid)
+			all_canceled.append(tid)
+		return {"all_tasks": all_canceled, "followup_tasks": fu_canceled}
+	finally:
+		frappe.flags.cskh_in_followup_service = prev_flag
+
+
 def reassign_all_open_followups_in_tx(
 	work_item: str,
 	lead: str,
@@ -650,8 +789,8 @@ def reassign_open_followup_in_tx(
 	reason: str,
 	now=None,
 ) -> str | None:
-	"""Transfer open `CRM Task`s from `from_user` to `to_user`, preserving `due_date` (`T2-07`, `T2-14`, `NT08`)."""
-	moved = reassign_all_open_followups_in_tx(
+	"""Transfer open `CRM Task`s from `from_user` to `to_user`, returning ONLY an open follow-up task (`cskh_is_followup=1`) (`F-NT22-PREP-05`)."""
+	reassign_all_open_followups_in_tx(
 		work_item=work_item,
 		lead=lead,
 		from_user=from_user,
@@ -660,7 +799,7 @@ def reassign_open_followup_in_tx(
 		reason=reason,
 		now=now,
 	)
-	return moved[0] if moved else None
+	return get_open_followup_projection_in_tx(work_item)[0]
 
 
 def _lock_work_item_for_followup(work_item: str) -> dict:

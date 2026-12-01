@@ -1665,4 +1665,6 @@ Worker confirmed,Người lao động xác nhận
 Care overview,Tổng quan chăm sóc
 Over 7 days = from 8 confirmed workdays,Trên 7 ngày = từ 8 ngày công đã xác nhận
 Target workdays must be at least 8 (over 7 days = from 8 confirmed workdays).,Mốc ngày công nghiệm thu phải từ 8 ngày trở lên (trên 7 ngày = từ 8 ngày công đã xác nhận).
+"Legacy campaign (< 8 workdays): keep unchanged to edit other fields, or upgrade to >= 8 to open new cycles.","Chiến dịch legacy (< 8 ngày công): giữ nguyên để sửa thông tin khác, hoặc nâng lên >= 8 ngày công để mở chu kỳ mới."
+Upgrade to 8 workdays,Nâng lên 8 ngày công
 The scope is resolved by the server. CRM Admin and scoped Sales Managers may transfer owner; only CRM Admin may revoke to pool.,Phạm vi do máy chủ xác định. Quản trị CRM và Trưởng nhóm có quyền nhóm hợp lệ được chuyển người phụ trách; chỉ Quản trị CRM được thu hồi về kho.

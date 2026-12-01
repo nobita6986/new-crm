@@ -150,6 +150,46 @@ def _validate_target_workdays(doc, *, prev=None, is_legacy: bool = False) -> Non
 			)
 
 
+def assert_campaign_allows_new_cycle(campaign_id: str | None) -> int:
+	"""Verify `campaign_id` exists, is not `Closed`, and meets `target_workdays >= 8` before opening a new cycle."""
+	from crm_cskh.services.errors import Conflict, InvalidRequest, NotFound
+
+	camp_key = str(campaign_id or "").strip()
+	if not camp_key:
+		raise InvalidRequest("Mã chiến dịch chăm sóc là bắt buộc.")
+	cols = ["name", "status"]
+	has_tw = frappe.db.has_column("CSKH Campaign", "target_workdays")
+	if has_tw:
+		cols.append("target_workdays")
+	camp_doc = frappe.db.get_value("CSKH Campaign", camp_key, cols, as_dict=True)
+	if not camp_doc:
+		camp_doc = frappe.db.get_value("CSKH Campaign", {"code": camp_key}, cols, as_dict=True)
+	if not camp_doc:
+		raise NotFound("Không tìm thấy chiến dịch chăm sóc.")
+	if camp_doc.status == "Closed":
+		raise Conflict(
+			"Chiến dịch đã đóng (Closed); không thể tạo hoặc mở chu kỳ chăm sóc mới.",
+			code="CONFLICT",
+		)
+	if has_tw:
+		raw_tw = camp_doc.get("target_workdays")
+		if raw_tw is not None and str(raw_tw).strip() != "":
+			try:
+				tw = int(raw_tw)
+			except (TypeError, ValueError) as exc:
+				raise InvalidRequest(
+					f"Số ngày công mục tiêu của chiến dịch phải >= {MIN_TARGET_WORKDAYS}."
+				) from exc
+			if tw > 0 and tw < MIN_TARGET_WORKDAYS:
+				raise InvalidRequest(
+					f"Chiến dịch '{camp_doc.name}' đang giữ cấu hình legacy ({tw} ngày công < {MIN_TARGET_WORKDAYS}); "
+					f"vui lòng nâng mốc ngày công lên >= {MIN_TARGET_WORKDAYS} trước khi tạo hoặc mở chu kỳ mới."
+				)
+			if tw >= MIN_TARGET_WORKDAYS:
+				return tw
+	return MIN_TARGET_WORKDAYS
+
+
 class Campaign(Document):
 	def validate(self):
 		prev = None
@@ -225,10 +265,35 @@ class WorkItem(Document):
 			not getattr(self, "cycle_number", None) or int(self.cycle_number or 0) < 1
 		):
 			self.cycle_number = 1
+		is_legacy_item = bool(int(getattr(self, "legacy_7d_rule", 0) or 0))
 		_validate_target_workdays(
 			self,
-			is_legacy=bool(int(getattr(self, "legacy_7d_rule", 0) or 0)),
+			is_legacy=is_legacy_item,
 		)
+		in_mig = bool(
+			getattr(frappe.flags, "in_migrate", False) or getattr(frappe.flags, "in_install", False)
+		)
+		if (
+			self.is_new()
+			and not is_legacy_item
+			and not in_mig
+			and getattr(self, "campaign", None)
+			and frappe.db.has_column("CSKH Campaign", "target_workdays")
+		):
+			camp_tw = frappe.db.get_value("CSKH Campaign", self.campaign, "target_workdays")
+			if camp_tw is not None and str(camp_tw).strip() != "":
+				try:
+					parsed_camp_tw = int(camp_tw)
+				except (TypeError, ValueError):
+					parsed_camp_tw = 0
+				if 0 < parsed_camp_tw < MIN_TARGET_WORKDAYS:
+					frappe.throw(
+						_(
+							"Chiến dịch đang giữ cấu hình legacy dưới {0} ngày công; "
+							"vui lòng nâng mốc ngày công lên >= {0} trước khi tạo chu kỳ mới."
+						).format(MIN_TARGET_WORKDAYS),
+						frappe.ValidationError,
+					)
 		if hasattr(self, "active_lead_lock"):
 			self.active_lead_lock = self.lead if self.status in ACTIVE_WORK_ITEM_STATES else None
 		if self.status in OWNED_ACTIVE_WORK_ITEM_STATES and not self.assigned_to:

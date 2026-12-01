@@ -583,6 +583,17 @@ def _capabilities_for_work_item(wi_row: dict, policy: dict, actor: str) -> dict:
 	is_direct_owner = bool(
 		status in OWNED_ACTIVE_WORK_ITEM_STATES and assigned_to and (is_admin or assigned_to == actor)
 	)
+	can_xfer_owner = False
+	if status == "queued" and is_admin:
+		can_xfer_owner = True
+	elif status in OWNED_ACTIVE_WORK_ITEM_STATES and assigned_to:
+		if is_admin:
+			can_xfer_owner = True
+		elif is_leader and in_active_scope:
+			from crm_cskh.services.ownership import get_manager_hierarchy_bounds
+
+			if get_manager_hierarchy_bounds(actor):
+				can_xfer_owner = True
 	return {
 		"can_record_attempt": in_active_scope,
 		"can_update_profile": is_direct_owner,
@@ -593,11 +604,7 @@ def _capabilities_for_work_item(wi_row: dict, policy: dict, actor: str) -> dict:
 		"can_reopen": can_reopen,
 		"can_request_correction": bool(in_active_scope or (status == "closed" and (is_admin or is_leader))),
 		"can_review_correction": can_review_corr,
-		"can_transfer_owner": bool(
-			status in OWNED_ACTIVE_WORK_ITEM_STATES
-			and assigned_to
-			and (is_admin or (is_leader and _team_bounds(actor) is not None and in_active_scope))
-		),
+		"can_transfer_owner": can_xfer_owner,
 		"can_revoke": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
 		"can_reassign_or_revoke": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
 	}
@@ -1264,6 +1271,17 @@ def list_work_items(
 		as_dict=True,
 	)
 
+	actor_roles = _roles(actor)
+	actor_is_admin = _is_system(actor) or ROLE_ADMIN in actor_roles
+	actor_is_leader = _is_leader(actor)
+	actor_mgr_subtree: set[str] = set()
+	actor_has_mgr_bounds = False
+	if not actor_is_admin and actor_is_leader:
+		from crm_cskh.services.ownership import get_manager_hierarchy_users
+
+		m_bounds, actor_mgr_subtree = get_manager_hierarchy_users(actor, enabled_only=False)
+		actor_has_mgr_bounds = bool(m_bounds)
+
 	items = []
 	for row in rows:
 		is_overdue = False
@@ -1340,33 +1358,29 @@ def list_work_items(
 					"can_record_attempt": bool(
 						row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 						and row.assigned_to
-						and (_is_system(actor) or ROLE_ADMIN in _roles(actor) or row.assigned_to == actor)
+						and (actor_is_admin or row.assigned_to == actor)
 					),
 					"can_update_profile": bool(
 						row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 						and row.assigned_to
-						and (_is_system(actor) or ROLE_ADMIN in _roles(actor) or row.assigned_to == actor)
+						and (actor_is_admin or row.assigned_to == actor)
 					),
 					"can_transfer_owner": bool(
-						row.status in OWNED_ACTIVE_WORK_ITEM_STATES
-						and row.assigned_to
-						and (
-							_is_system(actor)
-							or ROLE_ADMIN in _roles(actor)
-							or (
-								_is_leader(actor)
-								and _team_bounds(actor) is not None
-								and (row.assigned_to == actor or _in_team(actor, row.assigned_to))
+						(row.status == "queued" and actor_is_admin)
+						or (
+							row.status in OWNED_ACTIVE_WORK_ITEM_STATES
+							and row.assigned_to
+							and (
+								actor_is_admin
+								or (actor_has_mgr_bounds and row.assigned_to in actor_mgr_subtree)
 							)
 						)
 					),
 					"can_revoke": bool(
-						(_is_system(actor) or ROLE_ADMIN in _roles(actor))
-						and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
+						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 					),
 					"can_reassign_or_revoke": bool(
-						(_is_system(actor) or ROLE_ADMIN in _roles(actor))
-						and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
+						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 					),
 				},
 			}

@@ -40,6 +40,7 @@
 	let preview = null
 	let campaigns = []
 	let editingCampaign = null
+	let editingOriginalTargetDays = null
 	let rulesByUser = {}
 	let currentEligibleRules = []
 	let availableAssignees = []
@@ -316,15 +317,22 @@
 		const facEl = document.getElementById('campaign-factory')
 		const izEl = document.getElementById('campaign-iz')
 		const twEl = document.getElementById('campaign-target-workdays')
+		const legNotice = document.getElementById('campaign-legacy-target-notice')
 		const critEl = document.getElementById('campaign-criteria')
 		const selfEl = document.getElementById('campaign-allow-self-sourced')
 		if (facEl) facEl.value = campaign.factory_name || ''
 		if (izEl) izEl.value = campaign.industrial_zone || ''
 		const editTargetDays = Number(campaign.target_workdays)
+		editingOriginalTargetDays =
+			Number.isFinite(editTargetDays) && editTargetDays > 0 ? Math.trunc(editTargetDays) : 8
 		if (twEl) {
-			twEl.value = String(
-				Number.isFinite(editTargetDays) && editTargetDays > 0 ? editTargetDays : 8
-			)
+			twEl.min = editingOriginalTargetDays < 8 ? String(editingOriginalTargetDays) : '8'
+			twEl.value = String(editingOriginalTargetDays)
+		}
+		if (legNotice) {
+			const isLegacyTw = editingOriginalTargetDays < 8
+			legNotice.hidden = !isLegacyTw
+			legNotice.style.display = isLegacyTw ? 'block' : 'none'
 		}
 		if (critEl) critEl.value = campaign.recruitment_criteria || ''
 		if (selfEl) selfEl.checked = campaign.allow_self_sourced !== false
@@ -334,6 +342,7 @@
 
 	function cancelEditCampaign() {
 		editingCampaign = null
+		editingOriginalTargetDays = null
 		document.getElementById('campaign-form-heading').textContent = cskh.t('New campaign')
 		document.getElementById('campaign-code').value = ''
 		document.getElementById('campaign-title').value = ''
@@ -343,11 +352,19 @@
 		const facEl = document.getElementById('campaign-factory')
 		const izEl = document.getElementById('campaign-iz')
 		const twEl = document.getElementById('campaign-target-workdays')
+		const legNotice = document.getElementById('campaign-legacy-target-notice')
 		const critEl = document.getElementById('campaign-criteria')
 		const selfEl = document.getElementById('campaign-allow-self-sourced')
 		if (facEl) facEl.value = ''
 		if (izEl) izEl.value = ''
-		if (twEl) twEl.value = '8'
+		if (twEl) {
+			twEl.min = '8'
+			twEl.value = '8'
+		}
+		if (legNotice) {
+			legNotice.hidden = true
+			legNotice.style.display = 'none'
+		}
 		if (critEl) critEl.value = ''
 		if (selfEl) selfEl.checked = true
 		document.getElementById('campaign-create').textContent = cskh.t('Create campaign')
@@ -1284,7 +1301,16 @@
 		}
 		const twEl = document.getElementById('campaign-target-workdays')
 		const rawTwVal = twEl && twEl.value !== '' ? Number(twEl.value) : 8
-		if (!Number.isFinite(rawTwVal) || Math.trunc(rawTwVal) < 8) {
+		const isUnchangedLegacyTarget = Boolean(
+			editingCampaign &&
+				editingOriginalTargetDays !== null &&
+				editingOriginalTargetDays < 8 &&
+				twEl &&
+				twEl.value !== '' &&
+				Number.isFinite(rawTwVal) &&
+				Math.trunc(rawTwVal) === editingOriginalTargetDays
+		)
+		if (!isUnchangedLegacyTarget && (!Number.isFinite(rawTwVal) || Math.trunc(rawTwVal) < 8)) {
 			cskh.alert(
 				alertBox,
 				'warning',
@@ -1306,9 +1332,11 @@
 				team_scope: document.getElementById('campaign-team').value.trim() || null,
 				factory_name: facEl ? facEl.value.trim() || null : null,
 				industrial_zone: izEl ? izEl.value.trim() || null : null,
-				target_workdays: Math.trunc(rawTwVal),
 				recruitment_criteria: critEl ? critEl.value.trim() || null : null,
 				allow_self_sourced: selfEl ? (selfEl.checked ? 1 : 0) : 1,
+			}
+			if (!isUnchangedLegacyTarget) {
+				payload.target_workdays = Math.trunc(rawTwVal)
 			}
 			if (editingCampaign) payload.campaign = editingCampaign
 			await cskh.post(API_SAVE, payload)
@@ -1649,11 +1677,26 @@
 	if (initLookupWrap) initLookupWrap.hidden = !canLookup
 
 	document.getElementById('campaign-create').addEventListener('click', function () {
-		createCampaign()
+		return createCampaign()
 	})
 	document.getElementById('campaign-cancel-edit').addEventListener('click', function () {
 		cancelEditCampaign()
 	})
+	const upgradeTargetBtn = document.getElementById('campaign-upgrade-target-btn')
+	if (upgradeTargetBtn) {
+		upgradeTargetBtn.addEventListener('click', function () {
+			const twEl = document.getElementById('campaign-target-workdays')
+			const legNotice = document.getElementById('campaign-legacy-target-notice')
+			if (twEl) {
+				twEl.min = '8'
+				twEl.value = '8'
+			}
+			if (legNotice) {
+				legNotice.hidden = true
+				legNotice.style.display = 'none'
+			}
+		})
+	}
 	document.getElementById('rule-campaign').addEventListener('change', function () {
 		preview = null
 		document.getElementById('dist-execute').disabled = true

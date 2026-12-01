@@ -1499,8 +1499,12 @@ def preview_marketing_import(
 	)
 	if referrer and not frappe.db.exists("CSKH Referrer", referrer):
 		raise InvalidRequest(f"Mã CTV '{referrer}' không tồn tại.")
-	if campaign and not frappe.db.exists("CSKH Campaign", campaign):
-		raise InvalidRequest(f"Chiến dịch '{campaign}' không tồn tại.")
+	if campaign:
+		if not frappe.db.exists("CSKH Campaign", campaign):
+			raise InvalidRequest(f"Chiến dịch '{campaign}' không tồn tại.")
+		from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+		assert_campaign_allows_new_cycle(campaign)
 
 	file_row, raw, ext = _load_private_file_bytes(file_name, user, role_profile)
 	checksum = hashlib.sha256(raw).hexdigest()
@@ -1696,17 +1700,32 @@ def preview_marketing_import(
 
 
 def _resolve_or_default_campaign(campaign: str | None, eff_mode: str) -> str:
+	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
 	if campaign:
+		assert_campaign_allows_new_cycle(campaign)
 		return campaign
 	from crm_cskh.patches.v5_0.kcn_worker_care_7days import ensure_self_sourced_default_campaign
 
 	default_camp = ensure_self_sourced_default_campaign()
 	if default_camp:
-		return default_camp
-	any_camp = frappe.db.get_value("CSKH Campaign", {"status": "Active"}, "name")
-	if any_camp:
-		return str(any_camp)
-	raise InvalidRequest("Chưa có chiến dịch đang hoạt động để gắn đợt chăm sóc.")
+		try:
+			assert_campaign_allows_new_cycle(default_camp)
+			return default_camp
+		except InvalidRequest:
+			pass
+	active_rows = frappe.db.get_all(
+		"CSKH Campaign",
+		filters={"status": "Active"},
+		fields=["name"] + (["target_workdays"] if frappe.db.has_column("CSKH Campaign", "target_workdays") else []),
+	)
+	for r in active_rows:
+		raw_tw = r.get("target_workdays")
+		if raw_tw is None or str(raw_tw).strip() == "" or cint(raw_tw) <= 0 or cint(raw_tw) >= 8:
+			return str(r["name"])
+	if default_camp:
+		assert_campaign_allows_new_cycle(default_camp)
+	raise InvalidRequest("Chưa có chiến dịch đang hoạt động (>= 8 ngày công) để gắn đợt chăm sóc.")
 
 
 def _ensure_lead_source_link(label: str) -> str | None:
@@ -1793,6 +1812,9 @@ def _open_care_cycle_in_tx(
 	request_id: str | None = None,
 ) -> str:
 	"""Create a single open CareCycle (`CSKH Work Item` + `CSKH Active Claim`) under `CRM Lead` row lock."""
+	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+	eff_camp_tw = assert_campaign_allows_new_cycle(campaign_id)
 	frappe.db.sql("select `name` from `tabCRM Lead` where `name` = %s for update", (lead_id,))
 	open_existing = frappe.db.get_value(
 		"CSKH Work Item",
@@ -1829,7 +1851,7 @@ def _open_care_cycle_in_tx(
 		"acquisition_channel": acquisition_channel,
 		"target_factory": target_factory,
 		"target_industrial_zone": target_industrial_zone,
-		"target_workdays": 8,
+		"target_workdays": eff_camp_tw,
 		"import_batch": import_batch,
 		"assigned_to": assignee,
 		"assigned_at": now_dt if assignee else None,

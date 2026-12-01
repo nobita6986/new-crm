@@ -67,7 +67,9 @@ def _has_scoped_leader_grant(user=None) -> bool:
 		return False
 	if "Sales Manager" not in _roles(user):
 		return False
-	return _team_bounds(user) is not None
+	from crm_cskh.services.ownership import get_manager_hierarchy_bounds
+
+	return bool(get_manager_hierarchy_bounds(user))
 
 
 def _can_transfer_cycle(user=None) -> bool:
@@ -331,9 +333,14 @@ def transfer_assignees(work_item=None, campaign=None):
 	campaign_val = parse_optional_str(campaign, "The campaign must be a string.")
 
 	allowed_team_users = None
+	allowed_team_all = None
 	if is_scoped_leader:
-		allowed_team_users = set(_get_authorized_team_users(actor, "team")) | {actor}
+		from crm_cskh.services.ownership import get_manager_hierarchy_users
 
+		_, allowed_team_all = get_manager_hierarchy_users(actor, enabled_only=False)
+		_, allowed_team_users = get_manager_hierarchy_users(actor, enabled_only=True)
+
+	wi_row = None
 	if wi_val:
 		wi_row = frappe.db.get_value(
 			"CSKH Work Item",
@@ -347,26 +354,35 @@ def transfer_assignees(work_item=None, campaign=None):
 			raise Forbidden("You do not have permission to access this work item.")
 		if is_scoped_leader:
 			st = str(wi_row.get("status") or "")
-			in_scope = False
-			if st in ("assigned", "in_progress", "on_hold"):
-				in_scope = bool(wi_row.get("assigned_to") in allowed_team_users)
-			elif st == "queued" and wi_row.get("campaign"):
-				camp_doc = frappe.db.get_value(
-					"CSKH Campaign",
-					wi_row.get("campaign"),
-					["name", "team_scope"],
-					as_dict=True,
-				)
-				in_scope = bool(
-					camp_doc and camp_doc.get("team_scope") and _campaign_in_leader_scope(actor, camp_doc)
-				)
+			if st == "queued" or not wi_row.get("assigned_to"):
+				raise Forbidden("Only the CRM Admin may assign a queued work item.")
+			in_scope = bool(
+				st in ("assigned", "in_progress", "on_hold")
+				and wi_row.get("assigned_to") in (allowed_team_all or set())
+			)
 			if not in_scope:
 				raise Forbidden("The work item is outside your managed team scope.")
 
-	if campaign_val and not frappe.db.exists("CSKH Campaign", campaign_val):
-		if is_admin:
-			raise NotFound("The campaign does not exist.")
-		raise Forbidden("The campaign is outside your managed team scope.")
+	eff_campaign = campaign_val or (str(wi_row.get("campaign")) if wi_row and wi_row.get("campaign") else None)
+	allowed_camp_users = None
+	ineligible_users: set[str] = set()
+	if eff_campaign:
+		camp_doc = frappe.db.get_value(
+			"CSKH Campaign",
+			eff_campaign,
+			["name", "status", "team_scope"],
+			as_dict=True,
+		)
+		if not camp_doc:
+			if is_admin:
+				raise NotFound("The campaign does not exist.")
+			raise Forbidden("The campaign is outside your managed team scope.")
+		allowed_camp_users, allowed_nodes = _campaign_team_scope(camp_doc.team_scope)
+		if is_scoped_leader and allowed_camp_users is not None:
+			if wi_row and wi_row.get("assigned_to") and wi_row.get("assigned_to") not in allowed_camp_users:
+				raise Forbidden("The work item is outside the campaign team scope.")
+		if frappe.db.table_exists("CSKH Assignment Rule"):
+			ineligible_users = _campaign_ineligible_users(camp_doc.name, allowed_nodes)
 
 	rows = frappe.get_all(
 		"User",
@@ -380,16 +396,15 @@ def transfer_assignees(work_item=None, campaign=None):
 		u_name = str(row.name or "")
 		if not u_name or u_name in ("Guest", "Administrator"):
 			continue
-		if allowed_team_users is not None:
-			if u_name not in allowed_team_users:
-				continue
-			u_roles = _roles(u_name)
-			if not (u_roles & {"Sales User", "Sales Manager"}):
-				continue
-		else:
-			u_roles = _roles(u_name)
-			if not (u_roles & {"Sales User", "Sales Manager"}):
-				continue
+		if allowed_team_users is not None and u_name not in allowed_team_users:
+			continue
+		if allowed_camp_users is not None and u_name not in allowed_camp_users:
+			continue
+		if u_name in ineligible_users:
+			continue
+		u_roles = _roles(u_name)
+		if "Sales User" not in u_roles:
+			continue
 		items.append(
 			{
 				"user": u_name,

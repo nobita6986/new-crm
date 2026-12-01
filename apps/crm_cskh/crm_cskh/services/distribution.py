@@ -259,11 +259,21 @@ def _reconcile_run_db_counts(campaign, run_name):
 def preview(campaign, actor=None, idempotency_key=None, selection=None):
 	"""Compute a dry run of the distribution and return the preview contract."""
 	actor = actor or frappe.session.user
-	_campaign = frappe.db.get_value("CSKH Campaign", campaign, ["name", "status", "team_scope"], as_dict=True)
+	cols = ["name", "status", "team_scope"]
+	if frappe.db.has_column("CSKH Campaign", "target_workdays"):
+		cols.append("target_workdays")
+	_campaign = frappe.db.get_value("CSKH Campaign", campaign, cols, as_dict=True)
 	if not _campaign:
 		raise NotFound("The campaign does not exist.")
 	if _campaign.status not in ("Active", "Draft"):
 		raise Conflict("The campaign is not open for distribution.", code="CONFLICT")
+	raw_tw = _campaign.get("target_workdays")
+	if raw_tw is not None and str(raw_tw).strip() != "" and 0 < int(raw_tw) < 8:
+		from crm_cskh.services.errors import InvalidRequest
+
+		raise InvalidRequest(
+			"Chiến dịch đang giữ cấu hình legacy dưới 8 ngày công; vui lòng nâng mốc ngày công lên >= 8 trước khi phân phối."
+		)
 
 	version = eligibility.current_rule_version(campaign)
 	eligible_assignees, excluded_assignees = eligibility.eligible_assignees(
@@ -415,13 +425,23 @@ def _lease_is_active(lease_expires_at, now=None):
 def _validate_rule_version_and_campaign(run, expected_rule_version=None):
 	from crm_cskh.api._params import parse_int
 
+	cols = ["name", "status", "team_scope"]
+	if frappe.db.has_column("CSKH Campaign", "target_workdays"):
+		cols.append("target_workdays")
 	campaign_doc = frappe.db.get_value(
-		"CSKH Campaign", run.campaign, ["name", "status", "team_scope"], as_dict=True
+		"CSKH Campaign", run.campaign, cols, as_dict=True
 	)
 	if not campaign_doc:
 		raise NotFound("The campaign does not exist.")
 	if campaign_doc.status not in ("Active", "Draft"):
 		raise Conflict("The campaign is not open for distribution.", code="CONFLICT")
+	raw_tw = campaign_doc.get("target_workdays")
+	if raw_tw is not None and str(raw_tw).strip() != "" and 0 < int(raw_tw) < 8:
+		from crm_cskh.services.errors import InvalidRequest
+
+		raise InvalidRequest(
+			"Chiến dịch đang giữ cấu hình legacy dưới 8 ngày công; vui lòng nâng mốc ngày công lên >= 8 trước khi phân phối."
+		)
 	version = _db_rule_version(run.campaign)
 	if expected_rule_version is not None and not (
 		isinstance(expected_rule_version, str) and expected_rule_version.strip() == ""

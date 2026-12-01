@@ -99,6 +99,15 @@ def list_intake_campaigns(actor: str | None = None) -> dict:
 		allow_self = cint(row.get("allow_self_sourced", 1)) if "allow_self_sourced" in row else 1
 		if not allow_self and row.code != SELF_SOURCED_CAMPAIGN_CODE:
 			continue
+		raw_tw = row.get("target_workdays")
+		if raw_tw is not None and str(raw_tw).strip() != "":
+			parsed_tw = cint(raw_tw)
+			if 0 < parsed_tw < 8:
+				# Legacy `< 8` campaigns cannot open new care cycles until explicitly upgraded to >= 8
+				continue
+			eff_tw = parsed_tw if parsed_tw >= 8 else 8
+		else:
+			eff_tw = 8
 		items.append(
 			{
 				"campaign": row.name,
@@ -107,15 +116,17 @@ def list_intake_campaigns(actor: str | None = None) -> dict:
 				"factory_name": row.get("factory_name") or "",
 				"industrial_zone": row.get("industrial_zone") or "",
 				"recruitment_criteria": row.get("recruitment_criteria") or row.get("description") or "",
-				"target_workdays": max(cint(row.get("target_workdays") or 8), 8),
+				"target_workdays": eff_tw,
 				"is_default_self_sourced": bool(
 					row.name == default_camp or row.code == SELF_SOURCED_CAMPAIGN_CODE
 				),
 			}
 		)
 	items.sort(key=lambda item: (0 if item["is_default_self_sourced"] else 1, item["code"] or ""))
+	selectable_ids = {item["campaign"] for item in items}
+	eff_default = default_camp if default_camp in selectable_ids else (items[0]["campaign"] if items else None)
 	return {
-		"default_campaign": default_camp,
+		"default_campaign": eff_default,
 		"items": items,
 		"total": len(items),
 		"as_of": now_datetime(),
@@ -370,6 +381,9 @@ def _resolve_target_campaign(campaign: str | None) -> dict:
 		and camp_doc.code != SELF_SOURCED_CAMPAIGN_CODE
 	):
 		raise Forbidden("Chiến dịch này không cho phép tự thêm SĐT trực tiếp.")
+	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+	camp_doc["target_workdays"] = assert_campaign_allows_new_cycle(camp_doc.name)
 	return camp_doc
 
 

@@ -188,6 +188,12 @@ def _log_audit_event(
 
 
 def _sync_work_item_next_due_in_tx(work_item_id: str) -> None:
+	if (
+		not frappe.db.table_exists("CRM Task")
+		or not frappe.db.has_column("CRM Task", "cskh_work_item")
+		or not frappe.db.has_column("CRM Task", "cskh_is_followup")
+	):
+		return
 	open_tasks = frappe.db.sql(
 		"""
 		select `name`, `due_date`
@@ -828,25 +834,50 @@ def transfer_care_cycle(
 		raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
 	wi = rows[0]
 
-	if not is_admin:
-		st = str(wi.get("status") or "")
-		if st == "queued":
-			t_scope = (
-				frappe.db.get_value("CSKH Campaign", wi["campaign"], "team_scope")
-				if wi.get("campaign")
-				else None
-			)
-			if not t_scope or not ownership.hierarchy_node_in_bounds(t_scope, mgr_bounds):
-				raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
-		else:
+	st = str(wi.get("status") or "")
+	if st not in ACTIVE_WORK_ITEM_STATES:
+		if not is_admin:
 			scope_owner = wi.get("assigned_to") or wi.get("owner_at_close") or wi.get("closed_by")
 			if not scope_owner or scope_owner not in allowed_all:
 				raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+		raise Conflict("Chỉ được chuyển người phụ trách đối với đợt chăm sóc đang mở.")
+
+	is_assign_from_pool = st == "queued" or not wi.get("assigned_to")
+	if is_assign_from_pool and not is_admin:
+		raise Forbidden(
+			"Chỉ Quản trị viên (Admin) mới được phép phân công mới (assign) hồ sơ từ kho chờ."
+		)
+
+	if not is_admin:
+		scope_owner = wi.get("assigned_to")
+		if not scope_owner or scope_owner not in allowed_all:
+			raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
 		if target not in allowed_enabled:
 			raise Forbidden("Người nhận bàn giao nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+		if wi.get("campaign"):
+			t_scope = frappe.db.get_value("CSKH Campaign", wi["campaign"], "team_scope")
+			if t_scope:
+				from crm_cskh.services import eligibility
 
-	if wi["status"] not in ACTIVE_WORK_ITEM_STATES:
-		raise Conflict("Chỉ được chuyển người phụ trách đối với đợt chăm sóc đang mở.")
+				allowed_camp_users, _ = eligibility.campaign_team_scope_members(t_scope)
+				if allowed_camp_users is not None and (
+					scope_owner not in allowed_camp_users or target not in allowed_camp_users
+				):
+					raise Forbidden(
+						"Đợt chăm sóc hoặc người nhận bàn giao nằm ngoài phạm vi team_scope của chiến dịch."
+					)
+
+	if frappe.db.has_column("CRM Lead", "cskh_do_not_contact") and cint(
+		frappe.db.get_value("CRM Lead", wi["lead"], "cskh_do_not_contact")
+	):
+		raise DoNotContact("Khách hàng đang ở trạng thái ngừng liên hệ (DNC); không được chuyển giao chăm sóc.")
+
+	if wi.get("campaign"):
+		camp_status = frappe.db.get_value("CSKH Campaign", wi["campaign"], "status")
+		if not camp_status:
+			raise NotFound("Không tìm thấy chiến dịch chăm sóc.")
+		if camp_status == "Closed":
+			raise Conflict("Chiến dịch đã đóng (Closed); không được chuyển giao chăm sóc.", code="CONFLICT")
 
 	old_owner = wi.get("assigned_to")
 	if old_owner == target:
@@ -859,6 +890,43 @@ def transfer_care_cycle(
 			"transferred_pending_joinings": [],
 			"idempotent_replay": True,
 		}
+
+	if is_assign_from_pool:
+		if wi.get("campaign"):
+			from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+			assert_campaign_allows_new_cycle(wi["campaign"])
+		claim = frappe.db.get_value(
+			"CSKH Active Claim",
+			{"lead": wi["lead"]},
+			["work_item", "campaign"],
+			as_dict=True,
+		)
+		if claim and claim.work_item != work_item:
+			raise Conflict(
+				"Khách hàng hiện đang có Active Claim ở một chiến dịch/Work Item khác.",
+				code="ALREADY_ASSIGNED",
+				details={"campaign": claim.campaign, "work_item": claim.work_item},
+			)
+		other_owned = frappe.db.get_value(
+			"CSKH Work Item",
+			{
+				"lead": wi["lead"],
+				"status": ["in", ["assigned", "in_progress", "on_hold"]],
+				"name": ["!=", work_item],
+			},
+			["name", "campaign"],
+			as_dict=True,
+		)
+		if other_owned:
+			raise Conflict(
+				"Khách hàng hiện đang được chăm sóc ở một Work Item khác.",
+				code="ALREADY_ASSIGNED",
+				details={"campaign": other_owned.campaign, "work_item": other_owned.name},
+			)
+
+	if wi.get("campaign"):
+		target = ownership._require_campaign_target_eligibility(wi["campaign"], target)
 
 	now_dt = now_datetime()
 	ev_id = request_id or f"mkt-xfer:{work_item}:{target}:{secrets.token_hex(6)}"
@@ -891,19 +959,33 @@ def transfer_care_cycle(
 		}
 	)
 
-	new_status = "assigned" if wi["status"] == "queued" else wi["status"]
+	new_status = "assigned" if is_assign_from_pool else wi["status"]
+	wi_set_fields: dict[str, object] = {
+		"status": new_status,
+		"assigned_to": target,
+		"assigned_at": wi.get("assigned_at") or now_dt,
+		"last_transfer_at": now_dt,
+		"revision": cint(wi.get("revision") or 1) + 1,
+	}
+	if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+		wi_set_fields["active_lead_lock"] = wi["lead"]
 	frappe.db.set_value(
 		"CSKH Work Item",
 		work_item,
-		{
-			"status": new_status,
-			"assigned_to": target,
-			"assigned_at": wi.get("assigned_at") or now_dt,
-			"last_transfer_at": now_dt,
-			"revision": cint(wi.get("revision") or 1) + 1,
-		},
+		wi_set_fields,
 		update_modified=True,
 	)
+	if is_assign_from_pool and wi.get("campaign") and not frappe.db.exists(
+		"CSKH Active Claim", {"lead": wi["lead"]}
+	):
+		frappe.get_doc(
+			{
+				"doctype": "CSKH Active Claim",
+				"lead": wi["lead"],
+				"campaign": wi["campaign"],
+				"work_item": work_item,
+			}
+		).insert(ignore_permissions=True)
 
 	# Transfer ALL open CRM Tasks & pending appointments while keeping historical authors & outcomes immutable (`F-NT22-PREP-02`).
 	transferred_tasks = followup.reassign_all_open_followups_in_tx(
@@ -916,6 +998,7 @@ def transfer_care_cycle(
 		now=now_dt,
 	)
 	_sync_work_item_next_due_in_tx(work_item)
+	open_fu_task = followup.get_open_followup_projection_in_tx(work_item)[0]
 	appt_res = ownership.transfer_pending_appointments_in_tx(work_item, target)
 
 	if frappe.db.table_exists("CSKH SLA Obligation"):
@@ -932,7 +1015,7 @@ def transfer_care_cycle(
 				to_user=target,
 				transferred_at=now_dt,
 				actor=user,
-				transferred_task=transferred_tasks[0] if transferred_tasks else None,
+				transferred_task=open_fu_task,
 			)
 		else:
 			sla_engine.on_interval_opened_in_tx(

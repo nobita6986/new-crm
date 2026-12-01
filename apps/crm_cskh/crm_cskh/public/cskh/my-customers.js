@@ -1122,6 +1122,7 @@
 		if (!canTransfer || !item) return false
 		const st = String(item.work_item_status || item.status || '')
 		if (!ACTIVE_TRANSFERABLE_STATUSES[st]) return false
+		if (st === 'queued' && !isAdmin) return false
 		if (item.capabilities && item.capabilities.can_transfer_owner !== undefined) {
 			return !!item.capabilities.can_transfer_owner
 		}

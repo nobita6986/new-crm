@@ -697,9 +697,11 @@
 			const w = (prof && prof.worker) || {}
 			const cur = (prof && prof.current_cycle) || {}
 			const pCaps = (prof && prof.capabilities) || {}
+			const isAdminUser = Boolean(cskh.capabilities() && cskh.capabilities().admin)
 			const canInlineTransfer =
 				Boolean(pCaps.can_transfer_owner) &&
-				['queued', 'assigned', 'in_progress', 'on_hold'].indexOf(String(cur.status || '')) >= 0
+				((String(cur.status || '') === 'queued' && isAdminUser) ||
+					['assigned', 'in_progress', 'on_hold'].indexOf(String(cur.status || '')) >= 0)
 			let xferCandidates = []
 			if (canInlineTransfer && cur.work_item) {
 				try {

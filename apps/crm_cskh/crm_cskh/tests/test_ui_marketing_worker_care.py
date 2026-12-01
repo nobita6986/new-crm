@@ -1712,75 +1712,11 @@ class TestMarketingUIOnCanonicalRelationalContract(unittest.TestCase):
 		self.assertEqual((by_wi[wi_2]["confirmed_workdays"], by_wi[wi_2]["over_7_days_achieved"]), (8, True))
 		self.assertEqual((by_wi[wi_3]["confirmed_workdays"], by_wi[wi_3]["over_7_days_achieved"]), (0, False))
 
-	def test_f_nt22_prep_01_ui_default_8_min_8_hint_and_legacy_display_preserved(self) -> None:
-		"""F-NT22-PREP-01: UI sets default=8, min=8, shows '> 7 days = from 8 confirmed workdays' hint, blocks < 8 submit, and preserves legacy record display."""
+	def _run_campaigns_js_vm(self) -> dict:
 		import json
 		import shutil
 		import subprocess
 
-		from crm_cskh import worker_care_strings
-
-		# 1. Template & translation verification
-		campaigns_html_path = os.path.join(_APP_ROOT, "crm_cskh", "www", "cskh", "campaigns.html")
-		with open(campaigns_html_path, encoding="utf-8") as fh:
-			html = fh.read()
-		self.assertIn('id="campaign-target-workdays"', html)
-		self.assertIn('min="8"', html)
-		self.assertIn('value="8"', html)
-		self.assertNotIn('value="7"', html)
-		self.assertIn('id="campaign-target-workdays-hint"', html)
-		self.assertIn("Over 7 days = from 8 confirmed workdays", html)
-
-		vi_csv_path = os.path.join(_APP_ROOT, "crm_cskh", "translations", "vi.csv")
-		with open(vi_csv_path, encoding="utf-8-sig") as fh:
-			vi_map = {row[0]: row[1] for row in csv.reader(fh) if len(row) >= 2}
-		self.assertEqual(
-			vi_map.get("Over 7 days = from 8 confirmed workdays"),
-			"Trên 7 ngày = từ 8 ngày công đã xác nhận",
-		)
-		self.assertEqual(
-			worker_care_strings.TRANSLATIONS.get("Over 7 days = from 8 confirmed workdays"),
-			"Trên 7 ngày = từ 8 ngày công đã xác nhận",
-		)
-		self.assertIn(
-			"từ 8 ngày công đã xác nhận",
-			vi_map.get("Target workdays must be at least 8 (over 7 days = from 8 confirmed workdays).", ""),
-		)
-
-		# 2. Legacy 7-day CSKH Work Item (`legacy_7d_rule = 1`) display remains unaltered
-		self.h.make_doc(
-			{
-				"doctype": "CRM Lead",
-				"name": "LEAD-LEG-7D",
-				"lead_name": "Lao Động Legacy 7 Ngày",
-				"mobile_no": "+84918888777",
-				"cskh_worker_code": "NLĐ-LEG-7D",
-			}
-		).insert()
-		self.h.make_doc(
-			{
-				"doctype": "CSKH Work Item",
-				"name": "WI-LEG-7D",
-				"campaign": "CAMP-KCN-01",
-				"lead": "LEAD-LEG-7D",
-				"status": "closed",
-				"assigned_to": "staff.a@crm.vn",
-				"owner_at_close": "staff.a@crm.vn",
-				"worker_stage": "completed_7_days",
-				"workdays_completed": 7,
-				"target_workdays": 7,
-				"legacy_7d_rule": 1,
-				"has_gt7d_milestone": 0,
-				"completed_7d_at": "2026-10-15 17:00:00",
-			}
-		).insert()
-		frappe.session.user = "admin@crm.vn"
-		leg_prof = self.mkt_rpc.worker_profile(work_item="WI-LEG-7D")
-		self.assertEqual(leg_prof["current_cycle"]["work_item"], "WI-LEG-7D")
-		self.assertEqual(int(self.h.get_value("CSKH Work Item", "WI-LEG-7D", "legacy_7d_rule") or 0), 1)
-		self.assertEqual(int(self.h.get_value("CSKH Work Item", "WI-LEG-7D", "target_workdays") or 0), 7)
-
-		# 3. Runtime JS verification of `campaigns.js` (default 8, min 8 guard, legacy `7` row/edit preserved)
 		node_bin = shutil.which("node")
 		self.assertIsNotNone(node_bin, "Node.js is required to execute UI script verification")
 		campaigns_js_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "campaigns.js")
@@ -1796,6 +1732,7 @@ function makeNode(tag, attrs) {
     id: (attrs && attrs.id) || '',
     className: (attrs && attrs.class) || '',
     value: (attrs && attrs.value !== undefined) ? String(attrs.value) : '',
+    min: (attrs && attrs.min !== undefined) ? String(attrs.min) : '',
     checked: !!(attrs && attrs.checked),
     disabled: !!(attrs && attrs.disabled),
     hidden: !!(attrs && attrs.hidden),
@@ -1848,6 +1785,8 @@ reg('campaign-team', 'input', { value: '' });
 reg('campaign-factory', 'input', { value: '' });
 reg('campaign-iz', 'input', { value: '' });
 reg('campaign-target-workdays', 'input', { value: '8', min: '8' });
+reg('campaign-legacy-target-notice', 'span', { hidden: true });
+reg('campaign-upgrade-target-btn', 'button', { text: 'Nâng lên 8 ngày công' });
 reg('campaign-criteria', 'input', { value: '' });
 reg('campaign-allow-self-sourced', 'input', { checked: true });
 reg('campaign-create', 'button', { text: 'Tạo chiến dịch chăm sóc' });
@@ -1874,7 +1813,7 @@ reg('runs-next', 'button');
 const postCalls = [];
 const alerts = [];
 const campaignItems = [
-  { campaign: 'CAMP-LEG-7', code: 'LEG7', title: 'Chiến dịch Cũ 7 Ngày', target_workdays: 7, status: 'Closed', rule_version: 1 },
+  { campaign: 'CAMP-LEG-7', code: 'LEG7', title: 'Chiến dịch Cũ 7 Ngày', target_workdays: 7, status: 'Active', rule_version: 1 },
   { campaign: 'CAMP-UNSET', code: 'NEW8', title: 'Chiến dịch Chuẩn Mới', target_workdays: 0, status: 'Active', rule_version: 1 }
 ];
 
@@ -1906,7 +1845,7 @@ const cskh = {
   },
   post: async (ep, payload) => {
     postCalls.push({ ep, payload });
-    return { campaign: 'CAMP-CREATED', code: payload.code, status: payload.status, rule_version: 1 };
+    return { campaign: payload.campaign || 'CAMP-CREATED', code: payload.code, status: payload.status, rule_version: 1 };
   }
 };
 
@@ -1928,32 +1867,51 @@ vm.runInNewContext(code, ctx);
 (async () => {
   await new Promise(r => setTimeout(r, 30));
   const rowTexts = byId['campaign-list'].findAll(n => n.tagName === 'TR' && n.children.some(c => c.tagName === 'TD')).map(r => r.allText());
-  const editBtns = byId['campaign-list'].findAll(n => n.tagName === 'BUTTON' && n.textContent === 'Sửa chiến dịch chăm sóc');
-  // Click Edit on legacy 7-day campaign -> shows '7'
-  await editBtns[0].trigger('click');
-  const valOnLegacyEdit = byId['campaign-target-workdays'].value;
-  // Cancel edit -> resets to '8'
-  await byId['campaign-cancel-edit'].trigger('click');
-  const valAfterCancel = byId['campaign-target-workdays'].value;
+  const getEditBtn = () => byId['campaign-list'].findAll(n => n.tagName === 'BUTTON' && n.textContent === 'Sửa chiến dịch chăm sóc')[0];
 
-  // Attempt invalid < 8 submit (`7`) -> blocked with warning, 0 POST calls
+  // Scenario A: Edit legacy 7-day campaign WITHOUT changing target_workdays -> preserves 7 (omits target_workdays in payload)
+  await getEditBtn().trigger('click');
+  const valOnLegacyEdit = byId['campaign-target-workdays'].value;
+  const noticeVisibleOnLegacyEdit = !byId['campaign-legacy-target-notice'].hidden;
+  byId['campaign-title'].value = 'Chiến dịch Cũ 7 Ngày (Đổi mô tả)';
+  byId['campaign-description'].value = 'Sửa trường mô tả, giữ nguyên lịch sử 7 ngày';
+  await byId['campaign-create'].trigger('click');
+  await new Promise(r => setTimeout(r, 15));
+  const valAfterCancel = byId['campaign-target-workdays'].value;
+  const noticeHiddenAfterReset = !!byId['campaign-legacy-target-notice'].hidden;
+
+  // Scenario B: Edit legacy 7-day campaign and try lowering to 6 -> blocked! Then click Upgrade to 8 workdays -> submits target_workdays: 8
+  await getEditBtn().trigger('click');
+  byId['campaign-target-workdays'].value = '6';
+  await byId['campaign-create'].trigger('click');
+  const postsAfterBadLegacy6 = postCalls.length;
+  await byId['campaign-upgrade-target-btn'].trigger('click');
+  const valAfterUpgradeBtn = byId['campaign-target-workdays'].value;
+  await byId['campaign-create'].trigger('click');
+  await new Promise(r => setTimeout(r, 15));
+
+  // Scenario C: New campaign invalid < 8 (`7`) blocked, valid default (`8`) allowed
   byId['campaign-code'].value = 'BAD7';
   byId['campaign-title'].value = 'Chiến dịch Sai 7 Ngày';
   byId['campaign-target-workdays'].value = '7';
   await byId['campaign-create'].trigger('click');
-  const postsAfterBad7 = postCalls.length;
+  const postsAfterBadNew7 = postCalls.length;
 
-  // Submit valid default (`8`) -> calls save with target_workdays: 8
   byId['campaign-code'].value = 'OK8';
   byId['campaign-title'].value = 'Chiến dịch Chuẩn 8 Ngày';
   byId['campaign-target-workdays'].value = '8';
   await byId['campaign-create'].trigger('click');
+  await new Promise(r => setTimeout(r, 15));
 
   console.log(JSON.stringify({
     rowTexts,
     valOnLegacyEdit,
+    noticeVisibleOnLegacyEdit,
     valAfterCancel,
-    postsAfterBad7,
+    noticeHiddenAfterReset,
+    postsAfterBadLegacy6,
+    valAfterUpgradeBtn,
+    postsAfterBadNew7,
     alerts,
     postCalls
   }));
@@ -1966,22 +1924,108 @@ vm.runInNewContext(code, ctx);
 			encoding="utf-8",
 		)
 		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-		out = json.loads(proc.stdout.strip().splitlines()[-1])
-		self.assertTrue(any("7 ngày công" in r for r in out["rowTexts"]), out["rowTexts"])
+		return json.loads(proc.stdout.strip().splitlines()[-1])
+
+	def test_f_nt22_prep_01_ui_new_campaign_default_8_min_8_hint_and_blocks_under_8(self) -> None:
+		"""F-NT22-PREP-01 (New campaign): UI sets default=8, min=8, shows '> 7 days = from 8 confirmed workdays' hint, and blocks < 8 submit."""
+		from crm_cskh import worker_care_strings
+
+		campaigns_html_path = os.path.join(_APP_ROOT, "crm_cskh", "www", "cskh", "campaigns.html")
+		with open(campaigns_html_path, encoding="utf-8") as fh:
+			html = fh.read()
+		self.assertIn('id="campaign-target-workdays"', html)
+		self.assertIn('min="8"', html)
+		self.assertIn('value="8"', html)
+		self.assertNotIn('value="7"', html)
+		self.assertIn('id="campaign-target-workdays-hint"', html)
+		self.assertIn("Over 7 days = from 8 confirmed workdays", html)
+		self.assertIn('id="campaign-upgrade-target-btn"', html)
+
+		vi_csv_path = os.path.join(_APP_ROOT, "crm_cskh", "translations", "vi.csv")
+		with open(vi_csv_path, encoding="utf-8-sig") as fh:
+			vi_map = {row[0]: row[1] for row in csv.reader(fh) if len(row) >= 2}
+		self.assertEqual(
+			vi_map.get("Over 7 days = from 8 confirmed workdays"),
+			"Trên 7 ngày = từ 8 ngày công đã xác nhận",
+		)
+		self.assertEqual(
+			worker_care_strings.TRANSLATIONS.get("Over 7 days = from 8 confirmed workdays"),
+			"Trên 7 ngày = từ 8 ngày công đã xác nhận",
+		)
+		self.assertEqual(vi_map.get("Upgrade to 8 workdays"), "Nâng lên 8 ngày công")
+		self.assertEqual(
+			worker_care_strings.TRANSLATIONS.get("Upgrade to 8 workdays"),
+			"Nâng lên 8 ngày công",
+		)
+
+		out = self._run_campaigns_js_vm()
 		self.assertTrue(any("8 ngày công" in r for r in out["rowTexts"]), out["rowTexts"])
-		self.assertEqual(out["valOnLegacyEdit"], "7")
 		self.assertEqual(out["valAfterCancel"], "8")
-		self.assertEqual(out["postsAfterBad7"], 0)
+		self.assertEqual(out["postsAfterBadNew7"], 2)  # Bad7 new submit did not add a 3rd POST
 		self.assertTrue(any(a["kind"] == "warning" and "8 ngày" in a["msg"] for a in out["alerts"]))
-		self.assertEqual(len(out["postCalls"]), 1)
-		self.assertEqual(out["postCalls"][0]["ep"], "crm_cskh.api.campaigns.save")
-		self.assertEqual(out["postCalls"][0]["payload"]["target_workdays"], 8)
+		self.assertEqual(out["postCalls"][2]["payload"]["code"], "OK8")
+		self.assertEqual(out["postCalls"][2]["payload"]["target_workdays"], 8)
+
+	def test_f_nt22_prep_01_ui_legacy_7d_campaign_field_edit_preserves_7_without_silent_upgrade(self) -> None:
+		"""F-NT22-PREP-01 (Legacy unchanged): Editing non-threshold fields on a 7-day campaign keeps 7 without silent upgrade."""
+		self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-LEG-7D",
+				"lead_name": "Lao Động Legacy 7 Ngày",
+				"mobile_no": "+84918888777",
+				"cskh_worker_code": "NLĐ-LEG-7D",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-LEG-7D",
+				"campaign": "CAMP-KCN-01",
+				"lead": "LEAD-LEG-7D",
+				"status": "closed",
+				"assigned_to": "staff.a@crm.vn",
+				"owner_at_close": "staff.a@crm.vn",
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"target_workdays": 7,
+				"legacy_7d_rule": 1,
+				"has_gt7d_milestone": 0,
+				"completed_7d_at": "2026-10-15 17:00:00",
+			}
+		).insert()
+		frappe.session.user = "admin@crm.vn"
+		leg_prof = self.mkt_rpc.worker_profile(work_item="WI-LEG-7D")
+		self.assertEqual(leg_prof["current_cycle"]["work_item"], "WI-LEG-7D")
+		self.assertEqual(int(self.h.get_value("CSKH Work Item", "WI-LEG-7D", "legacy_7d_rule") or 0), 1)
+		self.assertEqual(int(self.h.get_value("CSKH Work Item", "WI-LEG-7D", "target_workdays") or 0), 7)
+
+		out = self._run_campaigns_js_vm()
+		self.assertTrue(any("7 ngày công" in r for r in out["rowTexts"]), out["rowTexts"])
+		self.assertEqual(out["valOnLegacyEdit"], "7")
+		self.assertTrue(out["noticeVisibleOnLegacyEdit"])
+		self.assertTrue(out["noticeHiddenAfterReset"])
+		# First POST is the non-threshold edit on CAMP-LEG-7: must NOT send target_workdays (no silent upgrade!)
+		first_payload = out["postCalls"][0]["payload"]
+		self.assertEqual(first_payload["campaign"], "CAMP-LEG-7")
+		self.assertNotIn("target_workdays", first_payload)
+
+	def test_f_nt22_prep_01_ui_legacy_7d_campaign_intentional_upgrade_to_8(self) -> None:
+		"""F-NT22-PREP-01 (Legacy upgraded): Explicit upgrade action sets target_workdays=8 and submits >= 8."""
+		out = self._run_campaigns_js_vm()
+		# Modifying legacy 7 -> 6 was blocked (postsAfterBadLegacy6 remained 1)
+		self.assertEqual(out["postsAfterBadLegacy6"], 1)
+		self.assertEqual(out["valAfterUpgradeBtn"], "8")
+		# Second POST is the intentional upgrade of CAMP-LEG-7 to 8 workdays
+		upg_payload = out["postCalls"][1]["payload"]
+		self.assertEqual(upg_payload["campaign"], "CAMP-LEG-7")
+		self.assertEqual(upg_payload["target_workdays"], 8)
 
 	def test_f_nt22_prep_02_context_and_api_rbac_admin_scoped_leader_and_unscoped(self) -> None:
 		"""F-NT22-PREP-02: Scoped `Sales Manager` & `Admin` get transfer capability, `Revoke` stays Admin-only, unscoped/staff/BOD fail-closed, and API enforces RBAC independently of UI."""
 		from crm_cskh.api import ownership as ownership_api
 		from crm_cskh.api import ownership_ui
-		from crm_cskh.services.errors import Forbidden, OwnershipChanged
+		from crm_cskh.services.errors import Forbidden
 		from crm_cskh.www import cskh_context
 
 		# Seed an unscoped `Sales Manager` WITHOUT a `CRM Sales Hierarchy` node
@@ -2155,7 +2199,7 @@ vm.runInNewContext(code, ctx);
 				to_user="staff.other@crm.vn",
 				reason="Chuyển vượt ra ngoài nhóm quản lý",
 			)
-		with self.assertRaises(OwnershipChanged):
+		with self.assertRaises(Forbidden):
 			self.mkt_rpc.transfer_care_cycle(
 				work_item=wi_south,
 				to_user="staff.b@crm.vn",

@@ -409,7 +409,8 @@
 		}
 		if (
 			wiCaps.can_transfer_owner &&
-			['queued', 'assigned', 'in_progress', 'on_hold'].indexOf(String(wi.status || '')) >= 0
+			((String(wi.status || '') === 'queued' && isAdmin) ||
+				['assigned', 'in_progress', 'on_hold'].indexOf(String(wi.status || '')) >= 0)
 		) {
 			actions.appendChild(
 				cskh.el('button', {

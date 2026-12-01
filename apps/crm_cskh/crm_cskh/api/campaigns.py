@@ -163,12 +163,15 @@ def save(
 			selection if isinstance(selection, str) else json.dumps(selection, ensure_ascii=False)
 		)
 	doc.save(ignore_permissions=True)
-	return {
+	resp = {
 		"campaign": doc.name,
 		"code": doc.code,
 		"status": doc.status,
 		"rule_version": doc.rule_version,
 	}
+	if hasattr(doc, "target_workdays") and getattr(doc, "target_workdays", None) is not None:
+		resp["target_workdays"] = int(doc.target_workdays)
+	return resp
 
 
 @frappe.whitelist(methods=["GET"])
