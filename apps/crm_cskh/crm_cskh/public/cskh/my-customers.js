@@ -15,16 +15,28 @@
 	'use strict'
 
 	const API_ASSIGNEES = 'crm_cskh.api.ownership_ui.assignees'
-	const API_REASSIGN = 'crm_cskh.api.ownership.reassign'
+	const API_TRANSFER_ASSIGNEES = 'crm_cskh.api.ownership_ui.transfer_assignees'
+	const API_TRANSFER_CARE_CYCLE = 'crm_cskh.api.marketing_crm.transfer_care_cycle'
 	const API_REVOKE = 'crm_cskh.api.ownership.revoke'
 	const API_HISTORY = 'crm_cskh.api.ownership.history'
 	const PAGE_SIZE = 20
+	const ACTIVE_TRANSFERABLE_STATUSES = {
+		queued: true,
+		assigned: true,
+		in_progress: true,
+		on_hold: true,
+	}
 
 	const caps = cskh.capabilities() || {}
 	const isAdmin = !!caps.admin
+	const hasScopedTeamTransfer = !!(
+		caps.admin ||
+		caps.can_transfer_owner ||
+		(caps.leader && caps.leader_root_team)
+	)
 	const allowPii = !!caps.pii
 	const canOpenCrm = !!caps.can_open_crm_app
-	const canReadScope = !!(caps.admin || caps.bod || caps.leader)
+	const canReadScope = !!(caps.admin || caps.bod || hasScopedTeamTransfer)
 
 	const pager = cskh.pager({
 		pageSize: PAGE_SIZE,
@@ -45,6 +57,8 @@
 	let lastMineItems = []
 	let assignees = []
 	let canManage = false
+	let canTransfer = false
+	let canRevoke = false
 	let cachedOutcomes = null
 	let intakeCampaigns = []
 	let searchDebounceTimer = null
@@ -1043,6 +1057,8 @@
 				)
 				data = Object.assign({}, wiData, {
 					can_manage: isAdmin,
+					can_transfer: hasScopedTeamTransfer,
+					can_revoke: isAdmin,
 				})
 			} else {
 				data = await cskhP2Api.listScopedCustomers({
@@ -1054,9 +1070,21 @@
 			}
 			if (mine !== scopeReads.current()) return
 			canManage = !!(data && data.can_manage)
+			canTransfer = !!(
+				data &&
+				(data.can_transfer !== undefined ? data.can_transfer : data.can_manage)
+			)
+			canRevoke = !!(
+				data &&
+				(data.can_revoke !== undefined ? data.can_revoke : isAdmin && data.can_manage)
+			)
 			const scopeCode = data && data.scope
 			const showScopeCard =
-				canManage || scopeCode === 'team' || scopeCode === 'all' || scopeCode === 'system'
+				canManage ||
+				canTransfer ||
+				scopeCode === 'team' ||
+				scopeCode === 'all' ||
+				scopeCode === 'system'
 			if (!showScopeCard) {
 				card.hidden = true
 				return
@@ -1080,12 +1108,37 @@
 		} catch (error) {
 			card.hidden = true
 			canManage = false
+			canTransfer = false
+			canRevoke = false
 			if (error && error.status !== 403) {
 				cskh.renderError(alertBox, error)
 			}
 		} finally {
 			loading.hidden = true
 		}
+	}
+
+	function canItemBeTransferred(item) {
+		if (!canTransfer || !item) return false
+		const st = String(item.work_item_status || item.status || '')
+		if (!ACTIVE_TRANSFERABLE_STATUSES[st]) return false
+		if (item.capabilities && item.capabilities.can_transfer_owner !== undefined) {
+			return !!item.capabilities.can_transfer_owner
+		}
+		return true
+	}
+
+	function canItemBeRevoked(item) {
+		if (!canRevoke || !isAdmin || !item) return false
+		const st = String(item.work_item_status || item.status || '')
+		if (!st || st === 'queued' || st === 'revoked' || st === 'closed') return false
+		if (item.capabilities && item.capabilities.can_revoke_owner !== undefined) {
+			return !!item.capabilities.can_revoke_owner
+		}
+		if (item.capabilities && item.capabilities.can_reassign_or_revoke !== undefined) {
+			return !!item.capabilities.can_reassign_or_revoke
+		}
+		return true
 	}
 
 	function renderScopeRow(item) {
@@ -1108,7 +1161,7 @@
 				})
 			)
 		}
-		if (canManage && (!item.capabilities || item.capabilities.can_reassign_or_revoke)) {
+		if (canItemBeTransferred(item)) {
 			actions.push(
 				cskh.el('button', {
 					class: 'cskh-btn is-small is-primary',
@@ -1119,6 +1172,8 @@
 					},
 				})
 			)
+		}
+		if (canItemBeRevoked(item)) {
 			actions.push(
 				cskh.el('button', {
 					class: 'cskh-btn is-small is-danger',
@@ -1146,13 +1201,30 @@
 		])
 	}
 
-	async function loadAssignees(campaign) {
-		if (!isAdmin) return
+	async function loadAssignees(item) {
+		if (!canTransfer && !isAdmin) {
+			assignees = []
+			return
+		}
 		try {
-			const params = campaign ? { campaign: campaign } : {}
-			const data = await cskh.get(API_ASSIGNEES, params)
+			const params = {}
+			if (item && item.work_item) params.work_item = item.work_item
+			if (item && item.campaign) params.campaign = item.campaign
+			const data = cskhP2Api.listTransferAssignees
+				? await cskhP2Api.listTransferAssignees(params)
+				: await cskh.get(API_TRANSFER_ASSIGNEES, params)
 			assignees = (data && data.items) || []
 		} catch (_error) {
+			if (isAdmin) {
+				try {
+					const fallbackParams = item && item.campaign ? { campaign: item.campaign } : {}
+					const fallback = await cskh.get(API_ASSIGNEES, fallbackParams)
+					assignees = (fallback && fallback.items) || []
+					return
+				} catch (_fallbackErr) {
+					/* fall through */
+				}
+			}
 			assignees = []
 		}
 	}
@@ -1166,8 +1238,8 @@
 
 		try {
 			const tasks = [cskh.get(API_HISTORY, { work_item: item.work_item })]
-			if (isAdmin || canManage) {
-				tasks.push(loadAssignees((item && item.campaign) || ''))
+			if (canItemBeTransferred(item) || isAdmin) {
+				tasks.push(loadAssignees(item))
 			}
 			const results = await Promise.all(tasks)
 			renderDetail(item, mode, results[0])
@@ -1258,12 +1330,18 @@
 			box.appendChild(table)
 		}
 
-		if (canManage) {
-			if (mode === 'reassign' || mode === 'revoke') {
+		const allowItemTransfer = canItemBeTransferred(item)
+		const allowItemRevoke = canItemBeRevoked(item)
+		if (allowItemTransfer || allowItemRevoke) {
+			if (
+				(mode === 'reassign' && allowItemTransfer) ||
+				(mode === 'revoke' && allowItemRevoke)
+			) {
 				box.appendChild(actionForm(item, mode))
 			} else {
-				box.appendChild(
-					cskh.el('div', { class: 'cskh-actions' }, [
+				const detailActions = []
+				if (allowItemTransfer) {
+					detailActions.push(
 						cskh.el('button', {
 							class: 'cskh-btn is-primary is-small',
 							type: 'button',
@@ -1271,7 +1349,11 @@
 							onclick: function () {
 								renderDetail(item, 'reassign', history)
 							},
-						}),
+						})
+					)
+				}
+				if (allowItemRevoke) {
+					detailActions.push(
 						cskh.el('button', {
 							class: 'cskh-btn is-danger is-small',
 							type: 'button',
@@ -1279,9 +1361,12 @@
 							onclick: function () {
 								renderDetail(item, 'revoke', history)
 							},
-						}),
-					])
-				)
+						})
+					)
+				}
+				if (detailActions.length) {
+					box.appendChild(cskh.el('div', { class: 'cskh-actions' }, detailActions))
+				}
 			}
 		}
 	}
@@ -1374,7 +1459,7 @@
 
 	async function submitAction(item, mode, reason, targetUser, button) {
 		const alertBox = document.getElementById('mine-alert')
-		if (!reason) {
+		if (!reason || (mode !== 'revoke' && reason.length < 3)) {
 			cskh.alert(
 				alertBox,
 				'warning',
@@ -1398,13 +1483,17 @@
 				})
 				cskh.alert(alertBox, 'success', cskh.t('Revoked') + ': ' + item.work_item)
 			} else {
-				await cskh.post(API_REASSIGN, {
+				const xferPayload = {
 					work_item: item.work_item,
-					expected_owner: item.assigned_to,
-					target_user: targetUser,
+					to_user: targetUser,
 					reason: reason,
-					request_id: 'ui-reassign-' + cskh.uuid(),
-				})
+					request_id: 'ui-xfer-' + cskh.uuid(),
+				}
+				if (cskhP2Api.transferCareCycle) {
+					await cskhP2Api.transferCareCycle(xferPayload)
+				} else {
+					await cskh.post(API_TRANSFER_CARE_CYCLE, xferPayload)
+				}
 				cskh.alert(alertBox, 'success', cskh.t('Transferred') + ': ' + item.work_item)
 			}
 			document.getElementById('mine-detail-card').hidden = true

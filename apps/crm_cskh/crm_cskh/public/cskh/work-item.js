@@ -407,6 +407,20 @@
 				})
 			)
 		}
+		if (
+			wiCaps.can_transfer_owner &&
+			['queued', 'assigned', 'in_progress', 'on_hold'].indexOf(String(wi.status || '')) >= 0
+		) {
+			actions.appendChild(
+				cskh.el('button', {
+					class: 'cskh-btn is-primary',
+					id: 'wi-btn-transfer-owner',
+					type: 'button',
+					text: cskh.t('Transfer owner'),
+					onclick: openTransferOwnerDrawer,
+				})
+			)
+		}
 		if (wiCaps.can_reopen_work_item) {
 			actions.appendChild(
 				cskh.el('button', {
@@ -440,6 +454,116 @@
 		const body = document.getElementById('wi-action-drawer-body')
 		if (card) card.hidden = true
 		cskh.clear(body)
+	}
+
+	async function openTransferOwnerDrawer() {
+		if (!currentWi) return
+		const wi = currentWi
+		const wiId = wi.work_item_id || wi.work_item
+		const card = document.getElementById('wi-action-drawer')
+		const body = document.getElementById('wi-action-drawer-body')
+		cskh.clear(body)
+		card.hidden = false
+		body.appendChild(cskh.el('p', { class: 'cskh-loading', text: cskh.t('Loading...') }))
+		card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+
+		const alertBox = cskh.el('div', { 'aria-live': 'polite' })
+		let candidates = []
+		try {
+			const res = await cskhP2Api.listTransferAssignees({
+				work_item: wiId,
+				campaign: wi.campaign || '',
+			})
+			candidates = (res && res.items) || []
+		} catch (err) {
+			cskh.clear(body)
+			cskh.renderError(body, err)
+			return
+		}
+
+		cskh.clear(body)
+		const targetSelect = cskh.el('select', { class: 'cskh-select', id: 'wi-transfer-target' }, [
+			cskh.el('option', { value: '', text: cskh.t('Select...') }),
+		])
+		candidates.forEach(function (c) {
+			if (c.user === wi.assigned_to) return
+			targetSelect.appendChild(
+				cskh.el('option', {
+					value: c.user,
+					text: (c.full_name || c.user) + ' (' + c.user + ')',
+				})
+			)
+		})
+		const reasonInput = cskh.el('input', {
+			class: 'cskh-input',
+			id: 'wi-transfer-reason',
+			type: 'text',
+			placeholder: cskh.t('Reason'),
+		})
+		const confirmBtn = cskh.el('button', {
+			class: 'cskh-btn is-primary',
+			type: 'button',
+			text: cskh.t('Transfer owner'),
+			onclick: async function () {
+				const toUser = (targetSelect.value || '').trim()
+				const reasonTxt = (reasonInput.value || '').trim()
+				cskh.clear(alertBox)
+				if (!toUser) {
+					cskh.alert(alertBox, 'warning', cskh.t('Select the new owner of the work item.'))
+					return
+				}
+				if (reasonTxt.length < 3) {
+					cskh.alert(
+						alertBox,
+						'warning',
+						cskh.t('A reason is required to transfer or revoke an ownership.')
+					)
+					return
+				}
+				confirmBtn.disabled = true
+				try {
+					await cskhP2Api.transferCareCycle({
+						work_item: wiId,
+						to_user: toUser,
+						reason: reasonTxt,
+						request_id: 'wi-xfer-' + cskh.uuid(),
+					})
+					cskh.toast('success', cskh.t('Transferred') + ': ' + wiId)
+					closeDrawer()
+					await loadAll()
+				} catch (err) {
+					cskh.renderError(alertBox, err)
+				} finally {
+					confirmBtn.disabled = false
+				}
+			},
+		})
+
+		body.appendChild(
+			cskh.el('div', { class: 'cskh-panel' }, [
+				cskh.el('h3', { style: 'margin-top: 0;', text: cskh.t('Transfer the ownership') }),
+				alertBox,
+				cskh.el('div', { class: 'cskh-form-grid' }, [
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('New owner') }),
+						targetSelect,
+					]),
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('Reason') }),
+						reasonInput,
+					]),
+				]),
+				cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 12px;' }, [
+					confirmBtn,
+					cskh.el('button', {
+						class: 'cskh-btn',
+						type: 'button',
+						text: cskh.t('Cancel'),
+						onclick: closeDrawer,
+					}),
+				]),
+			])
+		)
 	}
 
 	function openProfileDrawer() {

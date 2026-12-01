@@ -242,6 +242,9 @@
 		const body = cskh.el('tbody')
 		items.forEach(function (campaign) {
 			const kcnText = [campaign.factory_name, campaign.industrial_zone].filter(Boolean).join(' · ') || '—'
+			const rawTargetDays = Number(campaign.target_workdays)
+			const displayTargetDays =
+				Number.isFinite(rawTargetDays) && rawTargetDays > 0 ? rawTargetDays : 8
 			const cells = [
 				cskh.el('td', { text: campaign.code }),
 				cskh.el('td', {}, [
@@ -255,7 +258,7 @@
 						: null,
 				]),
 				cskh.el('td', { text: kcnText }),
-				cskh.el('td', { class: 'num', text: (campaign.target_workdays || 7) + ' ' + cskh.t('workdays') }),
+				cskh.el('td', { class: 'num', text: displayTargetDays + ' ' + cskh.t('workdays') }),
 				cskh.el('td', {}, [
 					cskh.el('span', {
 						class: cskh.stateBadge(
@@ -317,7 +320,12 @@
 		const selfEl = document.getElementById('campaign-allow-self-sourced')
 		if (facEl) facEl.value = campaign.factory_name || ''
 		if (izEl) izEl.value = campaign.industrial_zone || ''
-		if (twEl) twEl.value = String(campaign.target_workdays || 7)
+		const editTargetDays = Number(campaign.target_workdays)
+		if (twEl) {
+			twEl.value = String(
+				Number.isFinite(editTargetDays) && editTargetDays > 0 ? editTargetDays : 8
+			)
+		}
 		if (critEl) critEl.value = campaign.recruitment_criteria || ''
 		if (selfEl) selfEl.checked = campaign.allow_self_sourced !== false
 		document.getElementById('campaign-create').textContent = cskh.t('Save')
@@ -339,7 +347,7 @@
 		const selfEl = document.getElementById('campaign-allow-self-sourced')
 		if (facEl) facEl.value = ''
 		if (izEl) izEl.value = ''
-		if (twEl) twEl.value = '7'
+		if (twEl) twEl.value = '8'
 		if (critEl) critEl.value = ''
 		if (selfEl) selfEl.checked = true
 		document.getElementById('campaign-create').textContent = cskh.t('Create campaign')
@@ -1274,11 +1282,20 @@
 			cskh.alert(alertBox, 'warning', cskh.t('Code') + ' / ' + cskh.t('Title'))
 			return
 		}
+		const twEl = document.getElementById('campaign-target-workdays')
+		const rawTwVal = twEl && twEl.value !== '' ? Number(twEl.value) : 8
+		if (!Number.isFinite(rawTwVal) || Math.trunc(rawTwVal) < 8) {
+			cskh.alert(
+				alertBox,
+				'warning',
+				cskh.t('Target workdays must be at least 8 (over 7 days = from 8 confirmed workdays).')
+			)
+			return
+		}
 		createBtn.disabled = true
 		try {
 			const facEl = document.getElementById('campaign-factory')
 			const izEl = document.getElementById('campaign-iz')
-			const twEl = document.getElementById('campaign-target-workdays')
 			const critEl = document.getElementById('campaign-criteria')
 			const selfEl = document.getElementById('campaign-allow-self-sourced')
 			const payload = {
@@ -1289,7 +1306,7 @@
 				team_scope: document.getElementById('campaign-team').value.trim() || null,
 				factory_name: facEl ? facEl.value.trim() || null : null,
 				industrial_zone: izEl ? izEl.value.trim() || null : null,
-				target_workdays: twEl && twEl.value ? Number(twEl.value) : 7,
+				target_workdays: Math.trunc(rawTwVal),
 				recruitment_criteria: critEl ? critEl.value.trim() || null : null,
 				allow_self_sourced: selfEl ? (selfEl.checked ? 1 : 0) : 1,
 			}
