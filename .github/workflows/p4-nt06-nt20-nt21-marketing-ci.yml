@@ -8,7 +8,7 @@
 #   - All `actions/checkout@v4` steps enforce `persist-credentials: false`.
 #   - Split checkouts:
 #       1) Workflow & CI probe scripts -> `$GITHUB_WORKSPACE` (mounted read-only at `/ci-probes`)
-#       2) Pinned application commit `84ebf0301ef253e594dec9a5f4e03704331bd30b` -> `app/`
+#       2) Pinned application commit `c23c196ee2f5b411683bff55a272d1689451d97e` -> `app/`
 #          (mounted read-only at `/src`, verified 100% clean & matching tree SHAs).
 #   - Ephemeral random per-job credentials (`openssl rand -hex 24`) redacted before upload.
 
@@ -23,7 +23,7 @@ on:
       app_commit_sha:
         description: "Application commit SHA under test (must match pinned SHA)"
         required: true
-        default: "84ebf0301ef253e594dec9a5f4e03704331bd30b"
+        default: "c23c196ee2f5b411683bff55a272d1689451d97e"
 
 permissions:
   contents: read
@@ -33,9 +33,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PINNED_APP_SHA: "84ebf0301ef253e594dec9a5f4e03704331bd30b"
-  PINNED_APPS_TREE_SHA: "5140e031d320d8eed88b852fa6f241b4fc7bf50e"
-  PINNED_CSKH_TREE_SHA: "1b45011d21eef7905daffb14bf536100915defe5"
+  PINNED_APP_SHA: "c23c196ee2f5b411683bff55a272d1689451d97e"
+  PINNED_APPS_TREE_SHA: "e86fb5fc0db14a0ec6cefe84c1309a6a2dee1561"
+  PINNED_CSKH_TREE_SHA: "0a819a78fec4a0cc31669d5f84c9b59ed7d567fa"
   MARIADB_IMAGE: "mariadb:11.8@sha256:f16d7a344413e519dff518f27bdb221388f84b0d274c97c4fb5f2cb0dc1b34fa"
   REDIS_IMAGE: "redis:8.6-alpine@sha256:ac2da09bc822f325a9f68f533120b86fa39c1b8db46b3aa7c1bbea7fdfd4fcba"
   BENCH_IMAGE: "frappe/bench:v5.31.0@sha256:3b75943bf00a1db92723d99ec34fbfa92f4b67b9b643ae1e96750899b7fbd980"
