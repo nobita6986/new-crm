@@ -94,6 +94,7 @@ from crm_cskh.services.p3_export import (
 from crm_cskh.services.p3_flags import resolve_p3_flags
 from crm_cskh.services.report_query import get_policy_flags
 from crm_cskh.tests.p3_base import P3TestCase
+from crm_cskh.tests.test_worker_overview import assert_f_pilot_s1_01_worker_intake_orm_regression
 from crm_cskh.www.cskh_context import build_context, is_p3_enabled
 
 T1C_GOLDEN_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "t1c_p3_golden_dataset_expected.json"
@@ -1953,3 +1954,7 @@ class TestP3T1CRemediation(P3TestCase):
 		finally:
 			frappe.db.set_value("CSKH Policy", "GLOBAL-DEFAULT", "qa_enabled", 0, update_modified=False)
 			frappe.db.commit()
+
+	def test_f_pilot_s1_01_sales_user_add_worker_orm_validates_active_care_lifecycle(self):
+		"""F-PILOT-S1-01: Sales User add_worker persists valid `active_care` lifecycle via live MariaDB ORM."""
+		assert_f_pilot_s1_01_worker_intake_orm_regression(self)

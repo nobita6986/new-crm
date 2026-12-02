@@ -377,14 +377,16 @@ class _SqliteFrappeHarness:
 		self._seed_base_records()
 
 	_JSON_COLS_CACHE: dict[str, list[str]] | None = None
+	_CF_SELECT_CACHE: dict[tuple[str, str], set[str]] | None = None
 
 	def _refresh_schema_cache(self) -> None:
 		# Sync every real DocType JSON & custom_field.json column into SQLite so schema drift is impossible!
 		import glob
 
-		if _SqliteFrappeHarness._JSON_COLS_CACHE is None:
+		if _SqliteFrappeHarness._JSON_COLS_CACHE is None or _SqliteFrappeHarness._CF_SELECT_CACHE is None:
 			doctype_glob = os.path.join(_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "*", "*.json")
 			parsed_cols: dict[str, list[str]] = {}
+			parsed_selects: dict[tuple[str, str], set[str]] = {}
 			for jpath in glob.glob(doctype_glob):
 				with open(jpath, encoding="utf-8") as fh:
 					data = json.load(fh)
@@ -405,7 +407,10 @@ class _SqliteFrappeHarness:
 					fname = cf.get("fieldname")
 					if dt_name and fname:
 						parsed_cols.setdefault(dt_name, []).append(fname)
+						if cf.get("fieldtype") == "Select" and cf.get("options") is not None:
+							parsed_selects[(dt_name, fname)] = set(str(cf["options"]).split("\n"))
 			_SqliteFrappeHarness._JSON_COLS_CACHE = parsed_cols
+			_SqliteFrappeHarness._CF_SELECT_CACHE = parsed_selects
 		json_cols_by_dt = _SqliteFrappeHarness._JSON_COLS_CACHE
 
 		self._cols_cache.clear()
@@ -688,7 +693,21 @@ class _SqliteFrappeHarness:
 			def get_doc_before_save(self):
 				return getattr(self, "_doc_before_save", None)
 
+			def _validate_custom_selects(self):
+				dt_name = self.get("doctype")
+				if not dt_name or not _SqliteFrappeHarness._CF_SELECT_CACHE:
+					return
+				for (sel_dt, fname), allowed in _SqliteFrappeHarness._CF_SELECT_CACHE.items():
+					if sel_dt != dt_name:
+						continue
+					val = self.get(fname)
+					if val is not None and str(val) not in allowed:
+						raise frappe.ValidationError(
+							f"{dt_name}.{fname}: giá trị Select không hợp lệ {val!r} (cho phép: {sorted(allowed)})"
+						)
+
 			def _run_model_validate(self):
+				self._validate_custom_selects()
 				if not harness.validate_models:
 					return
 				dt_name = self.get("doctype")
@@ -733,6 +752,7 @@ class _SqliteFrappeHarness:
 				return self
 
 			def insert(self, ignore_permissions: bool = False, ignore_links: bool = False):
+				self._validate_custom_selects()
 				return self.db_insert()
 
 			def save(self, ignore_permissions: bool = False):
@@ -5333,6 +5353,41 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_normal, "open_callback_task"))
 		self.assertEqual(self.h.get_value("CSKH Work Item", wi_fu, "open_callback_task"), fu_task_id)
 		_assert_filter_membership("after_transfer_care_cycle")
+
+	def test_f_pilot_s1_01_sales_user_add_worker_validates_active_care_select(self) -> None:
+		from crm_cskh.api import worker_intake as intake_api
+
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc(
+				{
+					"doctype": "CRM Lead",
+					"first_name": "Probe Invalid",
+					"lead_name": "Probe Invalid",
+					"mobile_no": "+84919000111",
+					"cskh_lifecycle_state": "in_care",
+				}
+			).insert(ignore_permissions=True)
+
+		frappe.session.user = "staff.a@crm.vn"
+		res = intake_api.add_worker(
+			phone="0919888777",
+			full_name="Nguyễn Văn Pilot S1",
+			campaign="CAMP-KCN-01",
+			acquisition_channel="Facebook KCN",
+			birth_year=1998,
+			gender="Nam",
+			id_card_status="Có CCCD gốc",
+			request_id="pilot-s1-unit-1",
+		)
+		self.assertEqual(res["status"], "claimed")
+		self.assertTrue(res["created_lead"])
+		self.assertEqual(
+			self.h.get_value("CRM Lead", res["lead"], "cskh_lifecycle_state"),
+			"active_care",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", res["work_item"], "assigned_to"), "staff.a@crm.vn"
+		)
 
 
 def test_phone_cell_parser_unit_cases() -> None:
