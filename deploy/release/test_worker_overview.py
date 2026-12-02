@@ -456,17 +456,64 @@ class WorkerOverviewHostTests(unittest.TestCase):
                 "staff.c@mock.local",
             )
 
-        # Canonical primary_wi (`staff_a_wis[1]`) and reassign_wi (`staff_a_wis[2]`) hold canonical locks
-        # and survive ORM save/update without UniqueValidationError
-        for canonical_idx in (1, 2):
+        # Extract the exact `reassign_work_item_id` expression from `SEED_SYNTHETIC_E2E_PY` output JSON
+        print_expr = next(
+            n.value.args[0].args[0]
+            for n in try_node.body
+            if isinstance(n, ast.Expr)
+            and isinstance(n.value, ast.Call)
+            and getattr(n.value.func, "id", "") == "print"
+            and n.value.args
+            and isinstance(n.value.args[0], ast.Call)
+        )
+        assert isinstance(print_expr, ast.Dict)
+        reassign_val_node = next(
+            val
+            for k, val in zip(print_expr.keys, print_expr.values, strict=True)
+            if isinstance(k, ast.Constant) and k.value == "reassign_work_item_id"
+        )
+        reassign_expr = ast.Expression(body=reassign_val_node)
+        ast.fix_missing_locations(reassign_expr)
+        reassign_wi_name = eval(
+            compile(
+                reassign_expr, "SEED_SYNTHETIC_E2E_PY:reassign_work_item_id", "eval"
+            ),
+            {"staff_a_wis": staff_a_wis},
+        )
+
+        # `reassign_work_item_id` MUST belong to a dedicated Lead with ONLY 1 active Work Item
+        # (disjoint from the 6 Leads with historical duplicate Work Items)!
+        reassign_row = conn.execute(
+            "SELECT lead, active_lead_lock, assigned_to FROM `tabCSKH Work Item` WHERE name = ?",
+            (reassign_wi_name,),
+        ).fetchone()
+        self.assertEqual(reassign_row["active_lead_lock"], reassign_row["lead"])
+        reassign_lead_wi_cnt = conn.execute(
+            "SELECT COUNT(*) FROM `tabCSKH Work Item` WHERE lead = ?",
+            (reassign_row["lead"],),
+        ).fetchone()[0]
+        self.assertEqual(
+            reassign_lead_wi_cnt,
+            1,
+            "reassign_work_item_id must use a dedicated Lead with strictly 1 active Work Item before transfer",
+        )
+
+        # Verify all 6 historical multi-campaign Leads remain intact (`COUNT(*) == 2` on 6 Leads)
+        dup_lead_cnt = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT lead FROM `tabCSKH Work Item` GROUP BY lead HAVING COUNT(*) = 2)"
+        ).fetchone()[0]
+        self.assertEqual(dup_lead_cnt, 6)
+
+        # Canonical primary_wi (`staff_a_wis[1]`) and `reassign_wi_name` survive ORM save/update & transfer
+        for wi_target in (staff_a_wis[1], reassign_wi_name):
             row = conn.execute(
                 "SELECT lead, active_lead_lock FROM `tabCSKH Work Item` WHERE name = ?",
-                (staff_a_wis[canonical_idx],),
+                (wi_target,),
             ).fetchone()
             self.assertEqual(row["active_lead_lock"], row["lead"])
             conn.execute(
                 "UPDATE `tabCSKH Work Item` SET status = 'in_progress', active_lead_lock = ? WHERE name = ?",
-                (row["lead"], staff_a_wis[canonical_idx]),
+                (row["lead"], wi_target),
             )
 
         counts = conn.execute("""
@@ -480,6 +527,21 @@ class WorkerOverviewHostTests(unittest.TestCase):
         self.assertEqual(counts["distinct_leads"], 68)
         self.assertEqual(counts["non_null_locks"], 68)
         self.assertEqual(counts["null_locks"], 6)
+
+        # Simulate reassign of `reassign_wi_name` (`staff.a` -> `staff.b`) and verify post-transfer counts
+        conn.execute(
+            "UPDATE `tabCSKH Work Item` SET assigned_to = 'staff.b@mock.local' WHERE name = ?",
+            (reassign_wi_name,),
+        )
+        post_a = conn.execute(
+            "SELECT COUNT(*) AS active, COUNT(DISTINCT lead) AS contacts FROM `tabCSKH Work Item` WHERE assigned_to = 'staff.a@mock.local'"
+        ).fetchone()
+        post_b = conn.execute(
+            "SELECT COUNT(*) AS active, COUNT(DISTINCT lead) AS contacts FROM `tabCSKH Work Item` WHERE assigned_to = 'staff.b@mock.local'"
+        ).fetchone()
+        self.assertEqual((post_a["active"], post_a["contacts"]), (60, 54))
+        self.assertEqual((post_b["active"], post_b["contacts"]), (9, 9))
+        self.assertEqual(post_a["active"] + post_b["active"], 69)
 
 
 if __name__ == "__main__":

@@ -1559,7 +1559,7 @@ try:
         "primary_lead_id": primary_lead_id,
         "primary_phone": primary_phone,
         "primary_work_item_id": primary_wi_id,
-        "reassign_work_item_id": staff_a_wis[2],
+        "reassign_work_item_id": staff_a_wis[6],
         "staff_b_sample_wi_id": staff_b_wis[0],
         "organization_id": org_doc.name,
         "contact_id": contact_doc.name,
