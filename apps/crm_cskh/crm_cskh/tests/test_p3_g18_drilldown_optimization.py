@@ -2578,17 +2578,21 @@ runtime_cache.get_coalesced_drilldown_count(
 			self.assertEqual(v4, 44444)
 
 	def test_f_p3_sf_01_epoch_rev_gen_toctou_barrier_regression(self):
-		"""F-P3-SF-01: deterministic barrier proof that `(clear_rev, site_rev, gen, epochs)` has zero TOCTOU."""
+		"""F-P3-SF-01 & F-P3-SF-FLAGS-01: deterministic TOCTOU proof on real & fake Redis while preserving `frappe.local.flags`."""
 		import redis as _redis_raw
 
 		from crm_cskh.tests.test_runtime_cache_epoch_toctou import (
 			TestRuntimeCacheEpochToctouUnit,
+			isolated_frappe_local_and_cache_state,
 			run_deterministic_toctou_barrier_assertions,
 		)
 
 		frappe.set_user("Administrator")
 		site_name = str(frappe.local.site)
 		sites_path = os.path.abspath(getattr(frappe.local, "sites_path", ".") or ".")
+		orig_flags_obj = frappe.local.flags
+		orig_flags_snapshot = dict(orig_flags_obj)
+		self.assertIsInstance(orig_flags_obj, frappe._dict)
 
 		def _init_sib() -> None:
 			frappe.init(site_name, sites_path=sites_path, force=True)
@@ -2606,16 +2610,28 @@ runtime_cache.get_coalesced_drilldown_count(
 			if c is not None:
 				_redis_raw.Redis.delete(c, c.make_key(runtime_cache._EPOCH_REDIS_HASH))
 
-		with runtime_cache.enable_runtime_cache_for_test():
-			run_deterministic_toctou_barrier_assertions(
-				self,
-				init_sibling_thread=_init_sib,
-				cleanup_sibling_thread=_cleanup_sib,
-				flush_epoch_backend=_flush_redis_epoch_hash,
-			)
+		with isolated_frappe_local_and_cache_state(site=site_name):
+			# 1. Live Frappe Redis barrier suite
+			with runtime_cache.enable_runtime_cache_for_test():
+				run_deterministic_toctou_barrier_assertions(
+					self,
+					init_sibling_thread=_init_sib,
+					cleanup_sibling_thread=_cleanup_sib,
+					flush_epoch_backend=_flush_redis_epoch_hash,
+				)
 
-		# Also run the standalone `_FakeRedisHashBackend` mid-`hgetall` rotation check in-suite
-		unit_tc = TestRuntimeCacheEpochToctouUnit(
-			"test_redis_hash_backend_toctou_and_mid_hgetall_generation_rotation"
-		)
-		unit_tc.test_redis_hash_backend_toctou_and_mid_hgetall_generation_rotation()
+			# 2. Standalone `_InMemoryEpochCacheBackend`, `_FakeRedisHashBackend` & failure-restoration checks
+			unit_tc = TestRuntimeCacheEpochToctouUnit(
+				"test_f_p3_sf_flags_01_restores_site_flags_and_request_snapshot_even_on_assertion_failure"
+			)
+			unit_tc.test_f_p3_sf_flags_01_restores_site_flags_and_request_snapshot_even_on_assertion_failure()
+
+		# 3. Verify exact `frappe.local.flags` object identity, contents, site & ORM SQL readiness are restored
+		self.assertIs(frappe.local.flags, orig_flags_obj)
+		self.assertIsInstance(frappe.local.flags, frappe._dict)
+		self.assertEqual(dict(frappe.local.flags), orig_flags_snapshot)
+		self.assertEqual(str(frappe.local.site), site_name)
+		self.assertFalse(bool(frappe.flags.in_migrate))
+		self.assertFalse(bool(frappe.flags.current_date))
+		ensure_p3_indexes()
+		self.assertEqual(frappe.db.sql("select 1")[0][0], 1)

@@ -15,6 +15,7 @@ captured atomically inside a single `_EPOCH_LOCK` critical section across:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -26,6 +27,20 @@ _APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _APP_ROOT not in sys.path:
 	sys.path.insert(0, _APP_ROOT)
 
+
+class _FallbackFlagsDict(dict):
+	"""`frappe._dict`-compatible mapping returning `None` on missing attribute lookup (never `AttributeError`)."""
+
+	def __getattr__(self, name: str):
+		return self.get(name)
+
+	def __setattr__(self, name: str, value: object) -> None:
+		self[name] = value
+
+	def __delattr__(self, name: str) -> None:
+		self.pop(name, None)
+
+
 try:
 	import frappe  # type: ignore
 except ImportError:
@@ -35,9 +50,87 @@ except ImportError:
 if not hasattr(frappe, "local"):
 	frappe.local = threading.local()  # type: ignore[attr-defined]
 if not hasattr(frappe, "flags"):
-	frappe.flags = types.SimpleNamespace(in_test=True, cskh_force_runtime_cache=True)  # type: ignore[attr-defined]
+	frappe.flags = _FallbackFlagsDict(in_test=True, cskh_force_runtime_cache=True)  # type: ignore[attr-defined]
 
 from crm_cskh.services import runtime_cache
+
+_MISSING = object()
+_TRACKED_LOCAL_ATTRS = (
+	"site",
+	"flags",
+	"_cskh_req_epochs",
+	"_cskh_pending_epoch_bumps",
+	"_cskh_orm_hook_depth",
+)
+
+
+def _make_frappe_compatible_flags(**overrides: object):
+	dict_cls = getattr(frappe, "_dict", _FallbackFlagsDict)
+	flags_obj = dict_cls()
+	flags_obj.update(overrides)
+	return flags_obj
+
+
+@contextlib.contextmanager
+def isolated_frappe_local_and_cache_state(
+	*,
+	site: str | None = "test.localhost",
+	clear_global_caches: bool = True,
+):
+	"""Isolate and deterministically restore `frappe.local.site`, `flags`, and request cache snapshots (`F-P3-SF-FLAGS-01`).
+
+	Restores exact original `frappe.local.flags` object identity and dictionary contents even when an
+	assertion fails or a test overwrites `frappe.local.flags` / `frappe.local.site` / `_cskh_req_epochs`.
+	"""
+	local_obj = getattr(frappe, "local", None)
+	saved_local: dict[str, tuple[bool, object]] = {}
+	orig_flags_items: dict[object, object] | None = None
+
+	if local_obj is not None:
+		for attr in _TRACKED_LOCAL_ATTRS:
+			try:
+				val = getattr(local_obj, attr)
+				saved_local[attr] = (True, val)
+			except AttributeError:
+				saved_local[attr] = (False, _MISSING)
+		if saved_local["flags"][0] and isinstance(saved_local["flags"][1], dict):
+			orig_flags_items = dict(saved_local["flags"][1])
+
+	orig_site_val = saved_local.get("site", (False, _MISSING))[1] if local_obj is not None else _MISSING
+
+	try:
+		if local_obj is not None:
+			if site is not None:
+				local_obj.site = site
+			base_flags = dict(orig_flags_items) if orig_flags_items is not None else {}
+			base_flags["in_test"] = True
+			base_flags["cskh_force_runtime_cache"] = True
+			local_obj.flags = _make_frappe_compatible_flags(**base_flags)
+			local_obj._cskh_req_epochs = None
+			local_obj._cskh_pending_epoch_bumps = None
+			local_obj._cskh_orm_hook_depth = 0
+		yield
+	finally:
+		if clear_global_caches:
+			runtime_cache.clear_all_local_caches()
+			if site is not None and site != orig_site_val:
+				with runtime_cache._EPOCH_LOCK:
+					runtime_cache._SITE_EPOCHS.pop(site, None)
+					runtime_cache._SITE_GENS.pop(site, None)
+					runtime_cache._SITE_EPOCH_REV.pop(site, None)
+		if local_obj is not None:
+			for attr in _TRACKED_LOCAL_ATTRS:
+				had_attr, orig_val = saved_local.get(attr, (False, _MISSING))
+				if had_attr:
+					if attr == "flags" and orig_flags_items is not None and isinstance(orig_val, dict):
+						orig_val.clear()
+						orig_val.update(orig_flags_items)
+					setattr(local_obj, attr, orig_val)
+				else:
+					try:
+						delattr(local_obj, attr)
+					except AttributeError:
+						pass
 
 
 class _HookedRLock:
@@ -211,8 +304,24 @@ def run_deterministic_toctou_barrier_assertions(
 	"""Execute all deterministic `F-P3-SF-01` TOCTOU barrier checks against `runtime_cache`.
 
 	Works identically against live Frappe + Redis (`TestP3G18DrilldownOptimization`) and against the
-	standalone `_InMemoryEpochCacheBackend` unit harness.
+	standalone `_InMemoryEpochCacheBackend` unit harness, restoring `frappe.local` state even on failure.
 	"""
+	with isolated_frappe_local_and_cache_state(site=None, clear_global_caches=False):
+		_run_deterministic_toctou_barrier_assertions_body(
+			tc,
+			init_sibling_thread=init_sibling_thread,
+			cleanup_sibling_thread=cleanup_sibling_thread,
+			flush_epoch_backend=flush_epoch_backend,
+		)
+
+
+def _run_deterministic_toctou_barrier_assertions_body(
+	tc: unittest.TestCase,
+	*,
+	init_sibling_thread=None,
+	cleanup_sibling_thread=None,
+	flush_epoch_backend=None,
+) -> None:
 	domain = runtime_cache.DOMAIN_DIRTY_SCOPE
 	real_epoch_lock = runtime_cache._EPOCH_LOCK
 
@@ -463,21 +572,24 @@ def run_deterministic_toctou_barrier_assertions(
 
 
 class TestRuntimeCacheEpochToctouUnit(unittest.TestCase):
-	"""Standalone offline unit harness verifying `F-P3-SF-01` TOCTOU invariants without Docker."""
+	"""Standalone offline unit harness verifying `F-P3-SF-01` & `F-P3-SF-FLAGS-01` invariants without Docker."""
 
 	def test_epoch_rev_gen_atomic_snapshot_eliminates_toctou_races(self) -> None:
 		backend = _InMemoryEpochCacheBackend()
 
 		def _init_sib() -> None:
 			frappe.local.site = "test.localhost"
-			frappe.local.flags = types.SimpleNamespace(in_test=True, cskh_force_runtime_cache=True)
+			frappe.local.flags = _make_frappe_compatible_flags(in_test=True, cskh_force_runtime_cache=True)
 
 		def _cleanup_sib() -> None:
-			frappe.local._cskh_req_epochs = None
+			for attr in _TRACKED_LOCAL_ATTRS:
+				try:
+					delattr(frappe.local, attr)
+				except AttributeError:
+					pass
 
-		frappe.local.site = "test.localhost"
-		frappe.local.flags = types.SimpleNamespace(in_test=True, cskh_force_runtime_cache=True)
 		with (
+			isolated_frappe_local_and_cache_state(site="test.localhost"),
 			mock.patch.object(runtime_cache, "is_runtime_db_cache_active", return_value=True),
 			mock.patch.object(runtime_cache, "_current_site", return_value="test.localhost"),
 			mock.patch.object(runtime_cache, "_resolve_redis_wrapper", return_value=backend),
@@ -489,7 +601,7 @@ class TestRuntimeCacheEpochToctouUnit(unittest.TestCase):
 				flush_epoch_backend=backend.flushall_simulate,
 			)
 
-			# Case 4: Failed Redis read after `clear_all_local_caches()` MUST NOT resurrect pre-clear epochs
+			# Case 5: Failed Redis read after `clear_all_local_caches()` MUST NOT resurrect pre-clear epochs
 			runtime_cache.clear_all_local_caches()
 			runtime_cache.bump_cache_domain(runtime_cache.DOMAIN_DIRTY_SCOPE)
 			backend.flushall_simulate()
@@ -524,14 +636,17 @@ class TestRuntimeCacheEpochToctouUnit(unittest.TestCase):
 
 		def _init_sib() -> None:
 			frappe.local.site = "test.localhost"
-			frappe.local.flags = types.SimpleNamespace(in_test=True, cskh_force_runtime_cache=True)
+			frappe.local.flags = _make_frappe_compatible_flags(in_test=True, cskh_force_runtime_cache=True)
 
 		def _cleanup_sib() -> None:
-			frappe.local._cskh_req_epochs = None
+			for attr in _TRACKED_LOCAL_ATTRS:
+				try:
+					delattr(frappe.local, attr)
+				except AttributeError:
+					pass
 
-		frappe.local.site = "test.localhost"
-		frappe.local.flags = types.SimpleNamespace(in_test=True, cskh_force_runtime_cache=True)
 		with (
+			isolated_frappe_local_and_cache_state(site="test.localhost"),
 			mock.patch.object(runtime_cache, "_redis_mod", fake_redis_mod),
 			mock.patch.object(runtime_cache, "is_runtime_db_cache_active", return_value=True),
 			mock.patch.object(runtime_cache, "_current_site", return_value="test.localhost"),
@@ -583,6 +698,77 @@ class TestRuntimeCacheEpochToctouUnit(unittest.TestCase):
 			self.assertNotEqual(g2_ep >> 32, g1)
 			self.assertEqual(ep_a, g2_ep)
 			self.assertEqual(runtime_cache.get_domain_epoch(runtime_cache.DOMAIN_DIRTY_SCOPE), g2_ep)
+
+	def test_f_p3_sf_flags_01_restores_site_flags_and_request_snapshot_even_on_assertion_failure(
+		self,
+	) -> None:
+		"""F-P3-SF-FLAGS-01: prove `frappe.local.site`, `flags` object identity, and request snapshots are restored even on failure."""
+		with isolated_frappe_local_and_cache_state(site=None):
+			orig_flags = _make_frappe_compatible_flags(in_test=True, custom_marker="sentinel")
+			sentinel_epochs = ("p3-test.localhost", 2, 5, 1, {"dirty_scope": 9})
+			sentinel_bumps = {"dirty_scope"}
+			frappe.local.site = "p3-test.localhost"
+			frappe.local.flags = orig_flags
+			frappe.local._cskh_req_epochs = sentinel_epochs
+			frappe.local._cskh_pending_epoch_bumps = sentinel_bumps
+			frappe.local._cskh_orm_hook_depth = 3
+
+			# 1. Both unit methods preserve exact `orig_flags` identity, contents, site & snapshots
+			self.test_epoch_rev_gen_atomic_snapshot_eliminates_toctou_races()
+			self.test_redis_hash_backend_toctou_and_mid_hgetall_generation_rotation()
+
+			self.assertIs(frappe.local.flags, orig_flags)
+			self.assertEqual(dict(frappe.local.flags), {"in_test": True, "custom_marker": "sentinel"})
+			self.assertIsNone(frappe.local.flags.in_migrate)
+			self.assertIsNone(frappe.local.flags.current_date)
+			self.assertEqual(frappe.local.site, "p3-test.localhost")
+			self.assertEqual(frappe.local._cskh_req_epochs, sentinel_epochs)
+			self.assertEqual(frappe.local._cskh_pending_epoch_bumps, sentinel_bumps)
+			self.assertEqual(frappe.local._cskh_orm_hook_depth, 3)
+
+			# 2. Forced `AssertionError` mid-barrier inside `run_deterministic_toctou_barrier_assertions` STILL restores state!
+			class _FailingTestCase(unittest.TestCase):
+				def assertEqual(self, first, second, msg=None):
+					raise AssertionError("simulated mid-barrier assertion failure")
+
+			fail_tc = _FailingTestCase("runTest")
+			backend_fail = _InMemoryEpochCacheBackend()
+			with self.assertRaisesRegex(AssertionError, "simulated mid-barrier assertion failure"):
+				with (
+					mock.patch.object(runtime_cache, "is_runtime_db_cache_active", return_value=True),
+					mock.patch.object(runtime_cache, "_current_site", return_value="test.localhost"),
+					mock.patch.object(runtime_cache, "_resolve_redis_wrapper", return_value=backend_fail),
+				):
+					run_deterministic_toctou_barrier_assertions(fail_tc)
+
+			self.assertIs(frappe.local.flags, orig_flags)
+			self.assertEqual(dict(frappe.local.flags), {"in_test": True, "custom_marker": "sentinel"})
+			self.assertIsNone(frappe.local.flags.in_migrate)
+			self.assertIsNone(frappe.local.flags.current_date)
+			self.assertEqual(frappe.local.site, "p3-test.localhost")
+			self.assertEqual(frappe.local._cskh_req_epochs, sentinel_epochs)
+			self.assertEqual(frappe.local._cskh_pending_epoch_bumps, sentinel_bumps)
+			self.assertEqual(frappe.local._cskh_orm_hook_depth, 3)
+
+			# 3. Forced `AssertionError` after corrupting `site`, `flags`, and `_cskh_req_epochs` STILL restores everything!
+			with self.assertRaisesRegex(AssertionError, "simulated assertion failure"):
+				with isolated_frappe_local_and_cache_state(site="test.localhost"):
+					frappe.local.site = "corrupted.localhost"
+					frappe.local.flags = types.SimpleNamespace(broken=True)
+					frappe.local._cskh_req_epochs = ("corrupted", 99, 99, 99, {})
+					frappe.local._cskh_pending_epoch_bumps = {"corrupted"}
+					frappe.local._cskh_orm_hook_depth = 99
+					raise AssertionError("simulated assertion failure")
+
+			self.assertIs(frappe.local.flags, orig_flags)
+			self.assertEqual(dict(frappe.local.flags), {"in_test": True, "custom_marker": "sentinel"})
+			self.assertIsNone(frappe.local.flags.in_migrate)
+			self.assertIsNone(frappe.local.flags.current_date)
+			self.assertEqual(frappe.local.site, "p3-test.localhost")
+			self.assertEqual(frappe.local._cskh_req_epochs, sentinel_epochs)
+			self.assertEqual(frappe.local._cskh_pending_epoch_bumps, sentinel_bumps)
+			self.assertEqual(frappe.local._cskh_orm_hook_depth, 3)
+			self.assertNotIn("test.localhost", runtime_cache._SITE_EPOCHS)
 
 
 if __name__ == "__main__":
