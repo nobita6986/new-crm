@@ -356,7 +356,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "in_progress",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 72,
 	},
 	{
@@ -376,7 +376,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "in_progress",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 74,
 	},
 	{
@@ -396,7 +396,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "in_progress",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 76,
 	},
 	{
@@ -416,7 +416,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "in_progress",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 85,
 	},
 	{
@@ -436,7 +436,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "in_progress",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 88,
 	},
 	{
@@ -458,7 +458,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "closed",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 95,
 	},
 	{
@@ -478,7 +478,7 @@ DEFAULT_OUTCOME_CODES = (
 		"allowed_channels": "phone_call,zalo,facebook,sms,other",
 		"suggested_next_status": "in_progress",
 		"version": 1,
-		"enabled": 1,
+		"enabled": 0,
 		"sort_order": 98,
 	},
 )

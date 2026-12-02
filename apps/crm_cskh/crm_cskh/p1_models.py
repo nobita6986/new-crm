@@ -295,7 +295,12 @@ class WorkItem(Document):
 						frappe.ValidationError,
 					)
 		if hasattr(self, "active_lead_lock"):
-			self.active_lead_lock = self.lead if self.status in ACTIVE_WORK_ITEM_STATES else None
+			if self.status in OWNED_ACTIVE_WORK_ITEM_STATES:
+				self.active_lead_lock = self.lead
+			elif self.status == "queued" and getattr(self, "active_lead_lock", None):
+				self.active_lead_lock = self.lead
+			else:
+				self.active_lead_lock = None
 		if self.status in OWNED_ACTIVE_WORK_ITEM_STATES and not self.assigned_to:
 			frappe.throw(_("An assigned work item requires an assignee."))
 		if self.status in ("queued", "revoked", "closed") and self.assigned_to:

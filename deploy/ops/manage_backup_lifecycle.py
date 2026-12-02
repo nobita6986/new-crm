@@ -149,7 +149,9 @@ def verify_backup_bundle(
             if enforce_posix_permissions and os.name == "posix":
                 kmode = stat.S_IMODE(key_path.stat().st_mode)
                 if kmode != 0o600:
-                    errors.append(f"backup-key must have 0600 permissions, got {oct(kmode)}")
+                    errors.append(
+                        f"backup-key must have 0600 permissions, got {oct(kmode)}"
+                    )
 
     offsite_verified = False
     automated_offsite = False
@@ -162,7 +164,9 @@ def verify_backup_bundle(
             errors.append("Malformed offsite-verification.json")
         else:
             if offsite_meta.get("status") != "OFFSITE_COPY_HASH_VERIFIED":
-                errors.append("offsite-verification.json status is not OFFSITE_COPY_HASH_VERIFIED")
+                errors.append(
+                    "offsite-verification.json status is not OFFSITE_COPY_HASH_VERIFIED"
+                )
             elif (
                 offsite_meta.get("archive_sha256") != expected_sha
                 or int(offsite_meta.get("archive_bytes", -1)) != expected_bytes
@@ -178,7 +182,9 @@ def verify_backup_bundle(
                 )
 
     local_ok = len(errors) == 0
-    periodic_proven = local_ok and offsite_verified and automated_offsite and key_separated
+    periodic_proven = (
+        local_ok and offsite_verified and automated_offsite and key_separated
+    )
     if not local_ok:
         offsite_status = "FAIL"
         pipeline_status = "FAIL"
@@ -208,7 +214,9 @@ def verify_backup_bundle(
         "local_archive_status": "PASS" if local_ok else "FAIL",
         "offsite_copy_status": offsite_status,
         "offsite_verified": offsite_verified,
-        "offsite_verified_at_utc": offsite_meta.get("verified_at_utc") if offsite_meta else None,
+        "offsite_verified_at_utc": offsite_meta.get("verified_at_utc")
+        if offsite_meta
+        else None,
         "automated_offsite_upload_configured": automated_offsite,
         "periodic_offsite_upload_proven": periodic_proven,
         "one_off_manual_copy_proves_periodic_upload": False,
@@ -228,9 +236,13 @@ def record_offsite_confirmation(
     if not SHA256_RE.match(clean_sha):
         raise ValueError("Expected lowercase 64-hex SHA-256 digest")
 
-    pre = verify_backup_bundle(bundle_dir, expect_key_file=False, enforce_posix_permissions=False)
+    pre = verify_backup_bundle(
+        bundle_dir, expect_key_file=False, enforce_posix_permissions=False
+    )
     if pre["local_archive_status"] != "PASS":
-        raise ValueError(f"Cannot record offsite receipt on invalid bundle: {pre['errors']}")
+        raise ValueError(
+            f"Cannot record offsite receipt on invalid bundle: {pre['errors']}"
+        )
     if clean_sha != pre["archive_sha256"]:
         raise ValueError("Offsite SHA-256 does not match bundle archive_sha256")
 
@@ -247,10 +259,14 @@ def record_offsite_confirmation(
         "status": "OFFSITE_COPY_HASH_VERIFIED",
     }
     out_file = bundle_dir / "offsite-verification.json"
-    out_file.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
+    out_file.write_text(
+        json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     if os.name == "posix":
         out_file.chmod(0o600)
-    return verify_backup_bundle(bundle_dir, expect_key_file=False, enforce_posix_permissions=False)
+    return verify_backup_bundle(
+        bundle_dir, expect_key_file=False, enforce_posix_permissions=False
+    )
 
 
 def record_key_escrow_confirmation(
@@ -264,16 +280,28 @@ def record_key_escrow_confirmation(
 ) -> dict[str, Any]:
     """Record a zero-secret receipt proving `backup-key` (+ `encryption_key`) is stored in a separate vault."""
     clean_vault = (vault_label or "").strip()
-    if not clean_vault or any(tok in clean_vault.lower() for tok in health_mod.PLACEHOLDER_TOKENS):
-        raise ValueError("vault_label must be a real Owner-approved secret vault identifier (not placeholder)")
+    if not clean_vault or any(
+        tok in clean_vault.lower() for tok in health_mod.PLACEHOLDER_TOKENS
+    ):
+        raise ValueError(
+            "vault_label must be a real Owner-approved secret vault identifier (not placeholder)"
+        )
 
     clean_custodian = (custodian_signed_by or "").strip()
-    if clean_custodian and any(tok in clean_custodian.lower() for tok in health_mod.PLACEHOLDER_TOKENS):
-        raise ValueError("custodian_signed_by must be a real Key Custodian identifier (not placeholder)")
+    if clean_custodian and any(
+        tok in clean_custodian.lower() for tok in health_mod.PLACEHOLDER_TOKENS
+    ):
+        raise ValueError(
+            "custodian_signed_by must be a real Key Custodian identifier (not placeholder)"
+        )
 
-    pre = verify_backup_bundle(bundle_dir, expect_key_file=False, enforce_posix_permissions=False)
+    pre = verify_backup_bundle(
+        bundle_dir, expect_key_file=False, enforce_posix_permissions=False
+    )
     if pre["local_archive_status"] != "PASS":
-        raise ValueError(f"Cannot record key escrow receipt on invalid bundle: {pre['errors']}")
+        raise ValueError(
+            f"Cannot record key escrow receipt on invalid bundle: {pre['errors']}"
+        )
 
     offsite_path = bundle_dir / "offsite-verification.json"
     if offsite_path.is_file():
@@ -290,7 +318,9 @@ def record_key_escrow_confirmation(
     if not SHA256_RE.match(clean_fp):
         raise ValueError("Expected lowercase 64-hex SHA-256 fingerprint of backup-key")
     if actual_fp and clean_fp != actual_fp:
-        raise ValueError("Provided key_fingerprint_sha256 does not match local backup-key SHA-256")
+        raise ValueError(
+            "Provided key_fingerprint_sha256 does not match local backup-key SHA-256"
+        )
 
     receipt: dict[str, Any] = {
         "verified_at_utc": utc_now_iso(),
@@ -312,7 +342,9 @@ def record_key_escrow_confirmation(
     if retention_14d_8w_3m_confirmed is not None:
         receipt["retention_14d_8w_3m_confirmed"] = bool(retention_14d_8w_3m_confirmed)
     escrow_path = bundle_dir / "key-escrow-receipt.json"
-    escrow_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
+    escrow_path.write_text(
+        json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     if os.name == "posix":
         escrow_path.chmod(0o600)
     return receipt
@@ -347,7 +379,8 @@ def audit_g07_gate(
     timer_meta = (timers_doc.get("timers") or {}).get("crm-cskh-backup.timer") or {}
     svc_meta = (timers_doc.get("services") or {}).get("crm-cskh-backup.service") or {}
     timer_enabled = (
-        timer_meta.get("UnitFileState") == "enabled" and timer_meta.get("ActiveState") == "active"
+        timer_meta.get("UnitFileState") == "enabled"
+        and timer_meta.get("ActiveState") == "active"
     )
     last_trigger = str(timer_meta.get("LastTriggerUSec") or "").strip()
     first_exec_note = str(timers_doc.get("backup_first_execution") or "").lower()
@@ -363,18 +396,23 @@ def audit_g07_gate(
     automated_upload_proven = bool(
         lifecycle.get("automated_offsite_upload_configured") is True
         and lifecycle.get("periodic_offsite_upload_proven") is True
-        and latest_bundle.get("offsite_copy_status") == "AUTOMATED_OFFSITE_HASH_VERIFIED"
+        and latest_bundle.get("offsite_copy_status")
+        == "AUTOMATED_OFFSITE_HASH_VERIFIED"
     )
     archive_sha = str(latest_bundle.get("archive_sha256") or "")
     manual_checksum_verified = bool(
         latest_bundle.get("offsite_verified") is True and SHA256_RE.match(archive_sha)
     )
-    remote_checksum_readback_verified = bool(automated_upload_proven and manual_checksum_verified)
+    remote_checksum_readback_verified = bool(
+        automated_upload_proven and manual_checksum_verified
+    )
 
     escrow_doc: dict[str, Any] = {}
     resolved_escrow = key_escrow_receipt_file
     if resolved_escrow is None and latest_bundle.get("bundle_dir"):
-        candidate_escrow = Path(str(latest_bundle["bundle_dir"])) / "key-escrow-receipt.json"
+        candidate_escrow = (
+            Path(str(latest_bundle["bundle_dir"])) / "key-escrow-receipt.json"
+        )
         if candidate_escrow.is_file():
             resolved_escrow = candidate_escrow
     if resolved_escrow and resolved_escrow.is_file():
@@ -394,7 +432,11 @@ def audit_g07_gate(
     if restore_report_file is not None:
         if not restore_report_file.is_file():
             restore_failed = True
-            restore_summary = {"provided": True, "status": "FAIL", "error": "Missing restore report"}
+            restore_summary = {
+                "provided": True,
+                "status": "FAIL",
+                "error": "Missing restore report",
+            }
         else:
             r_doc = json.loads(restore_report_file.read_text(encoding="utf-8"))
             pc = r_doc.get("positive_control") or {}
@@ -411,14 +453,21 @@ def audit_g07_gate(
                 pc.get("negative_control_missing_key_rejected")
                 and pc.get("negative_control_decrypt_without_key_failed")
             )
-            mig_ok = bool(restored.get("migrate_x2_idempotent") and pc.get("migrate_x2_idempotent"))
+            mig_ok = bool(
+                restored.get("migrate_x2_idempotent")
+                and pc.get("migrate_x2_idempotent")
+            )
             cln_ok = bool(
                 r_doc.get("cleanup_exit_code") == 0
                 and not any(rem.values())
                 and r_doc.get("live_containers_unchanged", True)
             )
             restore_reused_pass = bool(
-                r_doc.get("status") == "PASS" and pos_ok and neg_ok and mig_ok and cln_ok
+                r_doc.get("status") == "PASS"
+                and pos_ok
+                and neg_ok
+                and mig_ok
+                and cln_ok
             )
             restore_failed = not restore_reused_pass
             restore_summary = {
@@ -426,7 +475,9 @@ def audit_g07_gate(
                 "status": "PASS" if restore_reused_pass else "FAIL",
                 "reused_without_rerun": True,
                 "rerun_required": False,
-                "phase_a_rto_seconds": rto.get("measured_end_to_end_isolated_dr_rto_seconds"),
+                "phase_a_rto_seconds": rto.get(
+                    "measured_end_to_end_isolated_dr_rto_seconds"
+                ),
                 "rto_scope": (
                     "same_vps_isolated_clone_only; excludes WAN transfer, new host provisioning, and DNS cutover"
                 ),
@@ -500,7 +551,9 @@ def audit_g07_gate(
             "separate_key_escrow_proven": separate_key_escrow_proven,
             "st_dev_only_proves_different_filesystem_not_off_host": True,
             "offsite_destination_inventory_outside_vps_confirmed": automated_upload_proven,
-            "vps_isolated_restore_reused_pass": restore_reused_pass if restore_report_file else None,
+            "vps_isolated_restore_reused_pass": restore_reused_pass
+            if restore_report_file
+            else None,
         },
         "reused_vps_restore_drill": restore_summary,
         "blockers": blockers,
@@ -540,9 +593,13 @@ def sync_bundle_offsite_automated(
       escrowed separately.
     - Remote SHA-256 and byte length MUST match `backup-report.json` before recording receipt.
     """
-    pre = verify_backup_bundle(bundle_dir, expect_key_file=False, enforce_posix_permissions=False)
+    pre = verify_backup_bundle(
+        bundle_dir, expect_key_file=False, enforce_posix_permissions=False
+    )
     if pre["local_archive_status"] != "PASS":
-        raise ValueError(f"Refusing offsite upload of invalid local bundle: {pre['errors']}")
+        raise ValueError(
+            f"Refusing offsite upload of invalid local bundle: {pre['errors']}"
+        )
 
     expected_sha = str(pre["archive_sha256"])
     expected_bytes = int(pre["archive_bytes"])
@@ -552,11 +609,17 @@ def sync_bundle_offsite_automated(
     upload_cmd_clean = offsite_upload_cmd.strip()
     verify_cmd_clean = offsite_verify_cmd.strip()
     if offsite_target_dir is None and not upload_cmd_clean:
-        raise ValueError("Neither offsite_target_dir nor offsite_upload_cmd was provided")
+        raise ValueError(
+            "Neither offsite_target_dir nor offsite_upload_cmd was provided"
+        )
     if upload_cmd_clean and not verify_cmd_clean:
-        raise ValueError("offsite_upload_cmd requires offsite_verify_cmd for independent SHA-256 readback")
+        raise ValueError(
+            "offsite_upload_cmd requires offsite_verify_cmd for independent SHA-256 readback"
+        )
     if "backup-key" in upload_cmd_clean:
-        raise ValueError("CRITICAL: offsite_upload_cmd must never reference or upload backup-key")
+        raise ValueError(
+            "CRITICAL: offsite_upload_cmd must never reference or upload backup-key"
+        )
 
     verified_remote_sha = ""
     verified_remote_bytes = 0
@@ -596,7 +659,9 @@ def sync_bundle_offsite_automated(
         if (remote_bundle_dir / "backup-key").exists() or any(
             p.name == "backup-key" for p in remote_bundle_dir.iterdir()
         ):
-            raise ValueError("CRITICAL: backup-key detected in offsite archive destination")
+            raise ValueError(
+                "CRITICAL: backup-key detected in offsite archive destination"
+            )
 
         verified_remote_bytes = remote_archive.stat().st_size
         verified_remote_sha = sha256_file(remote_archive)
@@ -618,7 +683,9 @@ def sync_bundle_offsite_automated(
             timeout=900,
         )
         if up_proc.returncode != 0:
-            raise RuntimeError(f"Automated offsite upload command exited {up_proc.returncode}")
+            raise RuntimeError(
+                f"Automated offsite upload command exited {up_proc.returncode}"
+            )
 
         ver_proc = subprocess.run(
             ["/bin/sh", "-c", verify_cmd_clean],
@@ -628,10 +695,16 @@ def sync_bundle_offsite_automated(
             timeout=300,
         )
         if ver_proc.returncode != 0:
-            raise RuntimeError(f"Automated offsite verify command exited {ver_proc.returncode}")
+            raise RuntimeError(
+                f"Automated offsite verify command exited {ver_proc.returncode}"
+            )
         tokens = ver_proc.stdout.strip().split()
         verified_remote_sha = tokens[0].lower() if tokens else ""
-        verified_remote_bytes = int(tokens[1]) if len(tokens) >= 2 and tokens[1].isdigit() else expected_bytes
+        verified_remote_bytes = (
+            int(tokens[1])
+            if len(tokens) >= 2 and tokens[1].isdigit()
+            else expected_bytes
+        )
 
     if verified_remote_bytes != expected_bytes:
         raise ValueError(
@@ -675,16 +748,22 @@ def sync_bundle_offsite_automated(
         "status": "OFFSITE_COPY_HASH_VERIFIED",
     }
     receipt_path = bundle_dir / "offsite-verification.json"
-    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
+    receipt_path.write_text(
+        json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     if os.name == "posix":
         receipt_path.chmod(0o600)
     if offsite_target_dir is not None:
-        remote_receipt = offsite_target_dir.resolve() / bundle_dir.name / "offsite-verification.json"
+        remote_receipt = (
+            offsite_target_dir.resolve() / bundle_dir.name / "offsite-verification.json"
+        )
         shutil.copy2(receipt_path, remote_receipt)
         if os.name == "posix":
             remote_receipt.chmod(0o600)
 
-    return verify_backup_bundle(bundle_dir, expect_key_file=False, enforce_posix_permissions=False)
+    return verify_backup_bundle(
+        bundle_dir, expect_key_file=False, enforce_posix_permissions=False
+    )
 
 
 def emit_backup_failure_alert(
@@ -732,7 +811,9 @@ def emit_backup_failure_alert(
         "dispatch": dispatch,
     }
     alert_log = backup_root / "backup-alerts.jsonl"
-    scrubbed_line = health_mod.redact_payload_text(json.dumps(record, ensure_ascii=False))
+    scrubbed_line = health_mod.redact_payload_text(
+        json.dumps(record, ensure_ascii=False)
+    )
     with alert_log.open("a", encoding="utf-8", newline="\n") as f:
         f.write(scrubbed_line + "\n")
     if os.name == "posix":
@@ -740,7 +821,9 @@ def emit_backup_failure_alert(
     return json.loads(scrubbed_line)
 
 
-def _is_pinned_bundle(bundle_dir: Path, protect_milestones: bool = True) -> tuple[bool, str | None]:
+def _is_pinned_bundle(
+    bundle_dir: Path, protect_milestones: bool = True
+) -> tuple[bool, str | None]:
     if (bundle_dir / ".pinned").exists():
         return True, "pinned_marker"
     if protect_milestones:
@@ -786,7 +869,9 @@ def plan_gfs_retention(
                 )
                 continue
             completed_dt = parse_iso_utc(ts_raw)
-            pinned, pin_reason = _is_pinned_bundle(child, protect_milestones=protect_milestones)
+            pinned, pin_reason = _is_pinned_bundle(
+                child, protect_milestones=protect_milestones
+            )
             verified_entries.append(
                 {
                     "name": child.name,
@@ -871,13 +956,18 @@ def plan_gfs_retention(
     }
 
 
-def apply_retention_plan(backup_root: Path, plan: dict[str, Any], apply: bool = False) -> dict[str, Any]:
+def apply_retention_plan(
+    backup_root: Path, plan: dict[str, Any], apply: bool = False
+) -> dict[str, Any]:
     deleted: list[str] = []
     root_abs = Path(os.path.abspath(backup_root))
     if apply:
         for item in plan["prune_candidates"]:
             target = Path(os.path.abspath(item["path"]))
-            if target.parent != root_abs or not (target / "backup-report.json").is_file():
+            if (
+                target.parent != root_abs
+                or not (target / "backup-report.json").is_file()
+            ):
                 raise ValueError(f"Refusing unsafe retention delete target: {target}")
             shutil.rmtree(target)
             deleted.append(item["name"])
@@ -889,7 +979,9 @@ def apply_retention_plan(backup_root: Path, plan: dict[str, Any], apply: bool = 
 
 def _persist_latest_lifecycle(backup_root: Path, summary: dict[str, Any]) -> None:
     latest_path = backup_root / "latest-backup-lifecycle.json"
-    latest_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
+    latest_path.write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     if os.name == "posix":
         latest_path.chmod(0o600)
 
@@ -939,7 +1031,11 @@ def run_scheduled_backup(
             backup_root=backup_root,
             environment_label=environment_label,
             reason="Scheduled backup failed: create_encrypted_backup.py exited non-zero.",
-            metrics={"site": site, "bundle_name": bundle_dir.name, "exit_code": proc.returncode},
+            metrics={
+                "site": site,
+                "bundle_name": bundle_dir.name,
+                "exit_code": proc.returncode,
+            },
             operator_contact=operator_contact,
             webhook_url=webhook_url,
         )
@@ -958,13 +1054,19 @@ def run_scheduled_backup(
         _persist_latest_lifecycle(backup_root, summary)
         return 1, summary
 
-    verification = verify_backup_bundle(bundle_dir, expect_key_file=True, enforce_posix_permissions=True)
+    verification = verify_backup_bundle(
+        bundle_dir, expect_key_file=True, enforce_posix_permissions=True
+    )
     if verification["local_archive_status"] != "PASS":
         alert_rec = emit_backup_failure_alert(
             backup_root=backup_root,
             environment_label=environment_label,
             reason="Scheduled backup bundle failed post-creation SHA-256 or POSIX permission verification.",
-            metrics={"site": site, "bundle_name": bundle_dir.name, "errors": verification["errors"]},
+            metrics={
+                "site": site,
+                "bundle_name": bundle_dir.name,
+                "errors": verification["errors"],
+            },
             operator_contact=operator_contact,
             webhook_url=webhook_url,
         )
@@ -982,7 +1084,9 @@ def run_scheduled_backup(
         _persist_latest_lifecycle(backup_root, summary)
         return 1, summary
 
-    offsite_configured = offsite_target_dir is not None or bool(offsite_upload_cmd.strip())
+    offsite_configured = offsite_target_dir is not None or bool(
+        offsite_upload_cmd.strip()
+    )
     if offsite_configured:
         try:
             sync_bundle_offsite_automated(
@@ -1002,7 +1106,11 @@ def run_scheduled_backup(
                 backup_root=backup_root,
                 environment_label=environment_label,
                 reason=f"Automated offsite upload or SHA-256 readback failed: {type(exc).__name__}",
-                metrics={"site": site, "bundle_name": bundle_dir.name, "error_type": type(exc).__name__},
+                metrics={
+                    "site": site,
+                    "bundle_name": bundle_dir.name,
+                    "error_type": type(exc).__name__,
+                },
                 operator_contact=operator_contact,
                 webhook_url=webhook_url,
             )
@@ -1067,7 +1175,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_ver = sub.add_parser("verify-bundle", help="Verify local encrypted bundle & offsite status")
+    p_ver = sub.add_parser(
+        "verify-bundle", help="Verify local encrypted bundle & offsite status"
+    )
     p_ver.add_argument("--bundle-dir", type=Path, required=True)
     p_ver.add_argument(
         "--no-key-in-dir",
@@ -1086,7 +1196,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ver.add_argument("--out", type=Path)
 
-    p_rec = sub.add_parser("record-offsite", help="Record verified manual offsite copy SHA-256")
+    p_rec = sub.add_parser(
+        "record-offsite", help="Record verified manual offsite copy SHA-256"
+    )
     p_rec.add_argument("--bundle-dir", type=Path, required=True)
     p_rec.add_argument("--verified-sha256", required=True)
     p_rec.add_argument("--offsite-location-label", default="operator-offsite-vault")
@@ -1117,16 +1229,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_g07.add_argument("--out", type=Path)
 
-    p_ret = sub.add_parser("prune-retention", help="Preview or apply GFS 14d/8w/3m retention")
+    p_ret = sub.add_parser(
+        "prune-retention", help="Preview or apply GFS 14d/8w/3m retention"
+    )
     p_ret.add_argument("--backup-root", type=Path, required=True)
     p_ret.add_argument("--keep-daily", type=int, default=14)
     p_ret.add_argument("--keep-weekly", type=int, default=8)
     p_ret.add_argument("--keep-monthly", type=int, default=3)
     p_ret.add_argument("--include-milestones", action="store_true")
-    p_ret.add_argument("--apply", action="store_true", help="Delete prune candidates (default dry-run)")
+    p_ret.add_argument(
+        "--apply", action="store_true", help="Delete prune candidates (default dry-run)"
+    )
     p_ret.add_argument("--out", type=Path)
 
-    p_run = sub.add_parser("run-scheduled", help="Run encrypted backup + verify + offsite + GFS retention")
+    p_run = sub.add_parser(
+        "run-scheduled", help="Run encrypted backup + verify + offsite + GFS retention"
+    )
     p_run.add_argument("--compose-wrapper", type=Path, required=True)
     p_run.add_argument("--site", required=True)
     p_run.add_argument("--backup-root", type=Path, required=True)
@@ -1155,26 +1273,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument(
         "--offsite-location-label",
-        default=os.environ.get("CSKH_OFFSITE_LOCATION_LABEL", "automated-offsite-vault"),
+        default=os.environ.get(
+            "CSKH_OFFSITE_LOCATION_LABEL", "automated-offsite-vault"
+        ),
     )
     p_run.add_argument(
         "--allow-same-filesystem-for-ci-drill",
         action="store_true",
         help="CI container rehearsal flag ONLY; forbidden on live VPS (same-VPS directory is not offsite)",
     )
-    p_run.add_argument("--operator-contact", default=os.environ.get("CSKH_OPERATOR_CONTACT", ""))
-    p_run.add_argument("--webhook-url", default=os.environ.get("CSKH_ALERT_WEBHOOK_URL", ""))
+    p_run.add_argument(
+        "--operator-contact", default=os.environ.get("CSKH_OPERATOR_CONTACT", "")
+    )
+    p_run.add_argument(
+        "--webhook-url", default=os.environ.get("CSKH_ALERT_WEBHOOK_URL", "")
+    )
 
     p_fail = sub.add_parser(
         "emit-failure-alert",
         help="Record ALT-BACKUP-FAILURE alert (invoked by systemd OnFailure= unit)",
     )
-    p_fail.add_argument("--backup-root", type=Path, default=Path("/var/backups/crm-cskh"))
+    p_fail.add_argument(
+        "--backup-root", type=Path, default=Path("/var/backups/crm-cskh")
+    )
     p_fail.add_argument("--environment-label", default="staging")
     p_fail.add_argument("--unit-name", default="crm-cskh-backup.service")
-    p_fail.add_argument("--reason", default="systemd unit crm-cskh-backup.service failed")
-    p_fail.add_argument("--operator-contact", default=os.environ.get("CSKH_OPERATOR_CONTACT", ""))
-    p_fail.add_argument("--webhook-url", default=os.environ.get("CSKH_ALERT_WEBHOOK_URL", ""))
+    p_fail.add_argument(
+        "--reason", default="systemd unit crm-cskh-backup.service failed"
+    )
+    p_fail.add_argument(
+        "--operator-contact", default=os.environ.get("CSKH_OPERATOR_CONTACT", "")
+    )
+    p_fail.add_argument(
+        "--webhook-url", default=os.environ.get("CSKH_ALERT_WEBHOOK_URL", "")
+    )
     return parser
 
 
@@ -1219,7 +1351,9 @@ def main(argv: list[str] | None = None) -> int:
             key_fingerprint_sha256=args.key_fingerprint_sha256,
             site_encryption_key_escrowed=args.site_encryption_key_escrowed,
             custodian_signed_by=args.custodian_signed_by,
-            retention_14d_8w_3m_confirmed=(True if args.retention_14d_8w_3m_confirmed else None),
+            retention_14d_8w_3m_confirmed=(
+                True if args.retention_14d_8w_3m_confirmed else None
+            ),
         )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
         return 0

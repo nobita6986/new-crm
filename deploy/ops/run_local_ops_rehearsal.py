@@ -75,7 +75,9 @@ def pick_free_loopback_port(preferred: int = 18180) -> int:
         return int(s.getsockname()[1])
 
 
-def compose_cmd(env_file: Path, args: list[str], profile_migrate: bool = False) -> list[str]:
+def compose_cmd(
+    env_file: Path, args: list[str], profile_migrate: bool = False
+) -> list[str]:
     cmd = ["docker", "compose", "--env-file", str(env_file)]
     for cf in ISOLATED_COMPOSE_FILES:
         cmd.extend(["-f", str(cf)])
@@ -132,11 +134,15 @@ def login_session(
             first = v.split(";", 1)[0].strip()
             if first.startswith("sid="):
                 sid_pair = first
-                scrubber.register_secret(first.split("=", 1)[1], "<REDACTED_FRAPPE_SID>")
+                scrubber.register_secret(
+                    first.split("=", 1)[1], "<REDACTED_FRAPPE_SID>"
+                )
                 break
     csrf_token = ""
     if sid_pair:
-        _, _, html_bytes = http_req(port, site, "/cskh/my-customers", headers={"Cookie": sid_pair})
+        _, _, html_bytes = http_req(
+            port, site, "/cskh/my-customers", headers={"Cookie": sid_pair}
+        )
         html = html_bytes.decode("utf-8", errors="replace")
         csrf_token = p403_tool.extract_csrf_token(html)
         if csrf_token:
@@ -144,7 +150,9 @@ def login_session(
     return st, sid_pair, csrf_token
 
 
-def generate_self_signed_cert_via_backend(env_file: Path, out_dir: Path) -> tuple[Path, Path]:
+def generate_self_signed_cert_via_backend(
+    env_file: Path, out_dir: Path
+) -> tuple[Path, Path]:
     """Generate a temporary 1-day localhost TLS cert using openssl inside `backend`."""
     py = r"""
 import json, subprocess, tempfile
@@ -242,7 +250,9 @@ def run_rehearsal(
     *,
     run_id: str | None = None,
 ) -> int:
-    run_id = run_id or (datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3))
+    run_id = run_id or (
+        datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
+    )
     project_name = f"crm-cskh-p4-ops-reh-{run_id}"
     repo_prov = inspect_repo_provenance(REPO_ROOT)
 
@@ -338,7 +348,9 @@ def run_rehearsal(
         current_step = "preflight_inspect_preexisting_project"
         preexisting = smoke_lib.inspect_project_resources(project_name)
         if any(preexisting.values()):
-            raise RuntimeError(f"Refusing to run: preexisting resources for {project_name}: {preexisting}")
+            raise RuntimeError(
+                f"Refusing to run: preexisting resources for {project_name}: {preexisting}"
+            )
 
         current_step = "preflight_snapshot_host_before"
         host_before = smoke_lib.snapshot_host_docker_resources()
@@ -376,7 +388,9 @@ def run_rehearsal(
         env_file.write_text("\n".join(env_lines) + "\n", encoding="utf-8", newline="\n")
 
         current_step = "stack_startup_infra_and_backend"
-        log(f"Starting isolated rehearsal stack {project_name} on 127.0.0.1:{http_port}...")
+        log(
+            f"Starting isolated rehearsal stack {project_name} on 127.0.0.1:{http_port}..."
+        )
         stack_started = True
         subprocess.run(
             compose_cmd(env_file, ["up", "-d", "db", "redis-cache", "redis-queue"]),
@@ -401,7 +415,9 @@ def run_rehearsal(
                 break
             time.sleep(2)
         else:
-            raise TimeoutError("Timed out waiting for db, redis-cache, redis-queue to reach healthy")
+            raise TimeoutError(
+                "Timed out waiting for db, redis-cache, redis-queue to reach healthy"
+            )
 
         subprocess.run(
             compose_cmd(env_file, ["run", "--rm", "configurator"]),
@@ -417,7 +433,9 @@ def run_rehearsal(
         )
 
         current_step = "site_bootstrap_and_seed"
-        log("Bootstrapping isolated site p3-test.localhost and seeding deterministic P1-P3 dataset...")
+        log(
+            "Bootstrapping isolated site p3-test.localhost and seeding deterministic P1-P3 dataset..."
+        )
         boot_py = r"""
 import json, os, subprocess, sys
 payload = json.loads(sys.stdin.read())
@@ -465,7 +483,14 @@ finally:
         boot_proc = subprocess.run(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", boot_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    boot_py,
+                ],
             ),
             input=json.dumps(
                 {
@@ -538,13 +563,17 @@ finally:
                 break
             time.sleep(2)
         else:
-            raise TimeoutError("Timed out waiting for all 10 daemon services to reach running/healthy")
+            raise TimeoutError(
+                "Timed out waiting for all 10 daemon services to reach running/healthy"
+            )
 
         # =====================================================================
         # PHASE A: P4-03 Migration x 2 & Count/Invariant/BLG-P4-MIG-01 Reconcile
         # =====================================================================
         current_step = "phase_a_p4_03_migration_x2"
-        log("Phase A (P4-03): Running snapshot-counts -> migrator #1 -> migrator #2 -> compare-counts...")
+        log(
+            "Phase A (P4-03): Running snapshot-counts -> migrator #1 -> migrator #2 -> compare-counts..."
+        )
         snap_before = tmpdir / "mig_before.json"
         snap_r1 = tmpdir / "mig_after_r1.json"
         snap_r2 = tmpdir / "mig_after_r2.json"
@@ -572,7 +601,11 @@ finally:
         mig_env["MIGRATE_SITES"] = "true"
         t0 = time.monotonic()
         run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
         )
         mig1_sec = round(time.monotonic() - t0, 2)
@@ -597,7 +630,11 @@ finally:
 
         t1 = time.monotonic()
         run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
         )
         mig2_sec = round(time.monotonic() - t1, 2)
@@ -652,20 +689,34 @@ finally:
 
         # --- F-P4-OPS-01: Verify all 8 Compose files in both scripts & both runbooks via `docker compose config` ---
         current_step = "finding_f_p4_ops_01_compose_8_files"
-        log("Verifying F-P4-OPS-01: 8 Compose files in 2 scripts + 2 runbooks via docker compose config...")
-        stg_example_env = REPO_ROOT / "deploy" / "compose" / "env" / "staging.env.example"
-        prod_example_env = REPO_ROOT / "deploy" / "compose" / "env" / "production.env.example"
+        log(
+            "Verifying F-P4-OPS-01: 8 Compose files in 2 scripts + 2 runbooks via docker compose config..."
+        )
+        stg_example_env = (
+            REPO_ROOT / "deploy" / "compose" / "env" / "staging.env.example"
+        )
+        prod_example_env = (
+            REPO_ROOT / "deploy" / "compose" / "env" / "production.env.example"
+        )
         f01_checks: dict[str, Any] = {}
         for label, cmd_base in (
             ("staging_script_tls", p403_tool._compose_cmd(stg_example_env, "tls")),
-            ("staging_script_isolated", p403_tool._compose_cmd(env_file, "isolated-smoke")),
+            (
+                "staging_script_isolated",
+                p403_tool._compose_cmd(env_file, "isolated-smoke"),
+            ),
             ("health_script_tls", health_tool._compose_cmd(prod_example_env, "tls")),
-            ("health_script_isolated", health_tool._compose_cmd(env_file, "isolated-smoke")),
+            (
+                "health_script_isolated",
+                health_tool._compose_cmd(env_file, "isolated-smoke"),
+            ),
         ):
             f_count = sum(1 for tok in cmd_base if tok == "-f")
             cfg_full = run_sub(cmd_base + ["config"])
             cfg_def = run_sub(cmd_base + ["config", "--services"])
-            cfg_mig = run_sub(cmd_base + ["--profile", "migrate", "config", "--services"])
+            cfg_mig = run_sub(
+                cmd_base + ["--profile", "migrate", "config", "--services"]
+            )
             svcs_def = [s.strip() for s in cfg_def.stdout.splitlines() if s.strip()]
             svcs_mig = [s.strip() for s in cfg_mig.stdout.splitlines() if s.strip()]
             f01_checks[label] = {
@@ -684,7 +735,11 @@ finally:
             }
 
         for doc_key, doc_rel, doc_env in (
-            ("runbook_p4_03", "docs/p4/p4-03-staging-checklist-and-rehearsal.md", stg_example_env),
+            (
+                "runbook_p4_03",
+                "docs/p4/p4-03-staging-checklist-and-rehearsal.md",
+                stg_example_env,
+            ),
             ("runbook_release", "docs/p4/release-runbook.md", prod_example_env),
         ):
             doc_txt = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
@@ -696,14 +751,20 @@ finally:
             for df in doc_files:
                 doc_cmd.extend(["-f", df])
             cfg_doc = run_sub(doc_cmd + ["config", "--services"])
-            cfg_doc_mig = run_sub(doc_cmd + ["--profile", "migrate", "config", "--services"])
+            cfg_doc_mig = run_sub(
+                doc_cmd + ["--profile", "migrate", "config", "--services"]
+            )
             svcs_doc = [s.strip() for s in cfg_doc.stdout.splitlines() if s.strip()]
-            svcs_doc_mig = [s.strip() for s in cfg_doc_mig.stdout.splitlines() if s.strip()]
+            svcs_doc_mig = [
+                s.strip() for s in cfg_doc_mig.stdout.splitlines() if s.strip()
+            ]
             f01_checks[doc_key] = {
                 "compose_file_count": len(doc_files),
                 "default_services_count": len(svcs_doc),
                 "migrate_services_count": len(svcs_doc_mig),
-                "pass": len(doc_files) == 8 and len(svcs_doc) == 11 and len(svcs_doc_mig) == 12,
+                "pass": len(doc_files) == 8
+                and len(svcs_doc) == 11
+                and len(svcs_doc_mig) == 12,
             }
 
         f01_pass = all(v["pass"] for v in f01_checks.values())
@@ -715,12 +776,12 @@ finally:
 
         # --- F-P4-OPS-02: Verify running container image ID -> `docker image inspect` RepoDigests (match & mismatch) ---
         current_step = "finding_f_p4_ops_02_container_repodigests"
-        log("Verifying F-P4-OPS-02: container .Image ID -> docker image inspect RepoDigests (match & wrong digest)...")
+        log(
+            "Verifying F-P4-OPS-02: container .Image ID -> docker image inspect RepoDigests (match & wrong digest)..."
+        )
         repo_digests_local = img_summary.get("repo_digests") or []
         matching_repo_digest = (
-            repo_digests_local[0]
-            if repo_digests_local
-            else app_image
+            repo_digests_local[0] if repo_digests_local else app_image
         )
         wrong_repo_digest = "crm-cskh@sha256:" + ("f" * 64)
         dig_ok_proc = run_sub(
@@ -769,22 +830,30 @@ finally:
                 "expected_image": matching_repo_digest,
                 "exit_code": dig_ok_proc.returncode,
                 "status": dig_ok_json["status"],
-                "inspected_services": dig_ok_json["container_digest_parity"]["inspected_services"],
+                "inspected_services": dig_ok_json["container_digest_parity"][
+                    "inspected_services"
+                ],
             },
             "wrong_digest_test": {
                 "expected_image": wrong_repo_digest,
                 "exit_code": dig_bad_proc.returncode,
                 "status": dig_bad_json["status"],
-                "mismatch_count": len(dig_bad_json["container_digest_parity"]["mismatches"]),
+                "mismatch_count": len(
+                    dig_bad_json["container_digest_parity"]["mismatches"]
+                ),
                 "mismatches": dig_bad_json["container_digest_parity"]["mismatches"],
             },
             "pass": f02_pass,
         }
-        log(f"F-P4-OPS-02 result: pass={f02_pass} (match=PASS/0, wrong=FAIL/2 with 6 mismatches)")
+        log(
+            f"F-P4-OPS-02 result: pass={f02_pass} (match=PASS/0, wrong=FAIL/2 with 6 mismatches)"
+        )
 
         # --- F-P4-OPS-05 (Scheduler part) + Phase B: Startup grace vs never Complete vs Complete vs latest Failed ---
         current_step = "phase_b_and_f_p4_ops_05_cron"
-        log("Phase B & F-P4-OPS-05 (cron): Testing startup grace, never Complete, 4 cron Complete, and latest Failed...")
+        log(
+            "Phase B & F-P4-OPS-05 (cron): Testing startup grace, never Complete, 4 cron Complete, and latest Failed..."
+        )
         clear_cron_logs_py = r"""
 import os, frappe
 os.chdir("/home/frappe/frappe-bench/sites")
@@ -803,7 +872,14 @@ finally:
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", clear_cron_logs_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    clear_cron_logs_py,
+                ],
             )
         )
 
@@ -873,7 +949,14 @@ finally:
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", cron_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    cron_py,
+                ],
             )
         )
 
@@ -978,7 +1061,9 @@ finally:
 
         # --- F-P4-OPS-03: Inject overdue SLA Obligation & stuck Dirty Scope to prove live probe FAIL ---
         current_step = "finding_f_p4_ops_03_p3_flags_and_injection"
-        log("Verifying F-P4-OPS-03: injecting overdue SLA Obligation + stuck Dirty Scope and verifying probe FAIL...")
+        log(
+            "Verifying F-P4-OPS-03: injecting overdue SLA Obligation + stuck Dirty Scope and verifying probe FAIL..."
+        )
         while datetime.now(timezone.utc).second >= 53:
             time.sleep(1)
         inject_f03_py = r"""
@@ -1079,9 +1164,16 @@ finally:
         f03_pass = (
             f03_fail_proc.returncode == 2
             and f03_fail_json["status"] == "FAIL"
-            and f03_inv["effective_p3_flags"] == {"p3_sla_enabled": True, "p3_reporting_enabled": True}
-            and f03_inv["details"]["INV-04_sla_engine_integrity"]["stale_unevaluated_overdue_sla"] >= 1
-            and f03_inv["details"]["INV-05_kpi_snapshot_and_dirty_scope_integrity"]["stuck_dirty_scopes_over_30m"] >= 1
+            and f03_inv["effective_p3_flags"]
+            == {"p3_sla_enabled": True, "p3_reporting_enabled": True}
+            and f03_inv["details"]["INV-04_sla_engine_integrity"][
+                "stale_unevaluated_overdue_sla"
+            ]
+            >= 1
+            and f03_inv["details"]["INV-05_kpi_snapshot_and_dirty_scope_integrity"][
+                "stuck_dirty_scopes_over_30m"
+            ]
+            >= 1
             and f03_recover_proc.returncode == 0
             and f03_recover_json["status"] == "PASS"
         )
@@ -1090,9 +1182,9 @@ finally:
             "injected_probe_exit_code": f03_fail_proc.returncode,
             "injected_probe_status": f03_fail_json["status"],
             "injected_failed_invariants": f03_inv["failed_invariants"],
-            "injected_stale_overdue_sla": f03_inv["details"]["INV-04_sla_engine_integrity"][
-                "stale_unevaluated_overdue_sla"
-            ],
+            "injected_stale_overdue_sla": f03_inv["details"][
+                "INV-04_sla_engine_integrity"
+            ]["stale_unevaluated_overdue_sla"],
             "injected_stuck_dirty_scopes": f03_inv["details"][
                 "INV-05_kpi_snapshot_and_dirty_scope_integrity"
             ]["stuck_dirty_scopes_over_30m"],
@@ -1103,7 +1195,9 @@ finally:
 
         # --- F-P4-OPS-04: Structured QA_PASS_RATE JSON (`null` on 0 denom) & published QA Review by contact_attempt ---
         current_step = "finding_f_p4_ops_04_qa_pass_rate_and_published_join"
-        log("Verifying F-P4-OPS-04: structured QA_PASS_RATE JSON & published QA Review by contact_attempt...")
+        log(
+            "Verifying F-P4-OPS-04: structured QA_PASS_RATE JSON & published QA Review by contact_attempt..."
+        )
         inject_f04_py = r"""
 import os, sys, frappe
 stage = sys.argv[1]
@@ -1292,7 +1386,9 @@ finally:
                     "false_zero_qa_snapshots"
                 ],
                 "probe_exit_code": f04_bad_health_proc.returncode,
-                "failed_invariants": f04_bad_health["business_invariants"]["failed_invariants"],
+                "failed_invariants": f04_bad_health["business_invariants"][
+                    "failed_invariants"
+                ],
             },
             "when_published_on_matching_contact_attempt_and_clean_json": {
                 "published_qa_reviews_by_contact_attempt": f04_pub_counts["counts"][
@@ -1391,7 +1487,9 @@ finally:
             and webhook_token not in json.dumps(received_alerts[0])
         )
         report["phases"]["p4_07_observability_and_invariants"] = {
-            "status": "PASS" if (health_json["status"] == "PASS" and alert_drill_ok) else "FAIL",
+            "status": "PASS"
+            if (health_json["status"] == "PASS" and alert_drill_ok)
+            else "FAIL",
             "live_probe": health_json,
             "local_https_alert_drill": {
                 "first_dispatch": a1_json,
@@ -1406,21 +1504,35 @@ finally:
         # PHASE C: P4-08 Automated Pre-UAT Role Matrix, 15 Screens & Drill-Down
         # =====================================================================
         current_step = "phase_c_and_f_p4_ops_05_ui_csrf_and_roles"
-        log("Phase C (P4-08): Auditing 15 /cskh/* Vietnamese screens, 6 role scopes, and offboarding...")
+        log(
+            "Phase C (P4-08): Auditing 15 /cskh/* Vietnamese screens, 6 role scopes, and offboarding..."
+        )
         users = seed_info["users"]
         period_key = seed_info["period_key"]
         team_a = seed_info["team_a"]
         team_b = seed_info["team_b"]
         sample_wi = seed_info["aba_work_item"]
 
-        _, admin_sid, _ = login_session(http_port, REHEARSAL_SITE, users["admin"], seed_pw, scrubber)
-        _, bod_sid, bod_csrf = login_session(http_port, REHEARSAL_SITE, users["bod"], seed_pw, scrubber)
-        _, ldr_a_sid, _ = login_session(http_port, REHEARSAL_SITE, users["leader_a"], seed_pw, scrubber)
-        _, stf_a_sid, _ = login_session(http_port, REHEARSAL_SITE, users["staff_a"], seed_pw, scrubber)
-        _, out_sid, _ = login_session(http_port, REHEARSAL_SITE, users["outside"], seed_pw, scrubber)
+        _, admin_sid, _ = login_session(
+            http_port, REHEARSAL_SITE, users["admin"], seed_pw, scrubber
+        )
+        _, bod_sid, bod_csrf = login_session(
+            http_port, REHEARSAL_SITE, users["bod"], seed_pw, scrubber
+        )
+        _, ldr_a_sid, _ = login_session(
+            http_port, REHEARSAL_SITE, users["leader_a"], seed_pw, scrubber
+        )
+        _, stf_a_sid, _ = login_session(
+            http_port, REHEARSAL_SITE, users["staff_a"], seed_pw, scrubber
+        )
+        _, out_sid, _ = login_session(
+            http_port, REHEARSAL_SITE, users["outside"], seed_pw, scrubber
+        )
 
         # --- F-P4-OPS-05 (UI + CSRF + Cron consolidated verification) ---
-        log("Verifying F-P4-OPS-05: live /cskh/dashboard Vietnamese heading + X-Frappe-CSRF-Token extract/redact...")
+        log(
+            "Verifying F-P4-OPS-05: live /cskh/dashboard Vietnamese heading + X-Frappe-CSRF-Token extract/redact..."
+        )
         dash_st, _, dash_b = http_req(
             http_port,
             REHEARSAL_SITE,
@@ -1436,7 +1548,10 @@ finally:
             REHEARSAL_SITE,
             "/api/method/crm_cskh.api.health.ping",
             method="POST",
-            headers={"Cookie": admin_sid, "X-Frappe-CSRF-Token": "forged-csrf-token-000"},
+            headers={
+                "Cookie": admin_sid,
+                "X-Frappe-CSRF-Token": "forged-csrf-token-000",
+            },
             body=b"",
         )
         good_csrf_st, _, good_csrf_b = http_req(
@@ -1477,10 +1592,14 @@ finally:
             and admin_csrf not in sample_csrf_log
             and grace_ok_proc.returncode == 0
             and grace_ok_json["status"] == "PASS"
-            and len(grace_ok_json["queues_and_scheduler"]["in_startup_grace_cron_jobs"]) >= 2
+            and len(grace_ok_json["queues_and_scheduler"]["in_startup_grace_cron_jobs"])
+            >= 2
             and never_done_proc.returncode == 2
             and never_done_json["status"] == "FAIL"
-            and len(never_done_json["queues_and_scheduler"]["never_completed_cron_jobs"]) >= 2
+            and len(
+                never_done_json["queues_and_scheduler"]["never_completed_cron_jobs"]
+            )
+            >= 2
             and health_json["status"] == "PASS"
             and latest_failed_proc.returncode == 2
             and latest_failed_json["status"] == "FAIL"
@@ -1542,7 +1661,9 @@ finally:
         route_results: dict[str, dict[str, Any]] = {}
         for rt in routes_15:
             cookie = stf_a_sid if rt == "/cskh/scorecard" else admin_sid
-            rc, _, rbytes = http_req(http_port, REHEARSAL_SITE, rt, headers={"Cookie": cookie})
+            rc, _, rbytes = http_req(
+                http_port, REHEARSAL_SITE, rt, headers={"Cookie": cookie}
+            )
             rhtml = rbytes.decode("utf-8", errors="replace")
             has_lang_vi = 'lang="vi"' in rhtml or "lang='vi'" in rhtml
             route_results[rt.split("?", 1)[0]] = {
@@ -1552,7 +1673,9 @@ finally:
             }
 
         # BOD checks: overview 200, golden employee QA=N/A (86.47 provisional), drill-down 0 raw phones, recompute 403
-        q_params = urllib.parse.urlencode({"period_type": "monthly", "period_key": period_key})
+        q_params = urllib.parse.urlencode(
+            {"period_type": "monthly", "period_key": period_key}
+        )
         bod_ov_code, _, bod_ov_b = http_req(
             http_port,
             REHEARSAL_SITE,
@@ -1605,7 +1728,9 @@ finally:
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
-            body=json.dumps({"period_type": "monthly", "period_key": period_key, "reason": "test"}).encode("utf-8"),
+            body=json.dumps(
+                {"period_type": "monthly", "period_key": period_key, "reason": "test"}
+            ).encode("utf-8"),
         )
 
         # Leader A: Team A -> 200, Team B -> 403
@@ -1657,7 +1782,9 @@ finally:
         )
 
         # Offboarding immediate session rejection check on staff_c
-        _, stf_c_sid, _ = login_session(http_port, REHEARSAL_SITE, users["staff_c"], seed_pw, scrubber)
+        _, stf_c_sid, _ = login_session(
+            http_port, REHEARSAL_SITE, users["staff_c"], seed_pw, scrubber
+        )
         stf_c_before, _, _ = http_req(
             http_port,
             REHEARSAL_SITE,
@@ -1768,7 +1895,9 @@ finally:
         # PHASE D: P4-10 Tier 1 Kill Switch & Tier 4 Backup + Delta + Restore
         # =====================================================================
         current_step = "phase_d_p4_10_kill_switch_and_restore"
-        log("Phase D (P4-10): Rehearsing Tier 1 kill switch and Tier 4 backup/delta/restore...")
+        log(
+            "Phase D (P4-10): Rehearsing Tier 1 kill switch and Tier 4 backup/delta/restore..."
+        )
         run_sub(
             compose_cmd(
                 env_file,
@@ -1788,7 +1917,15 @@ finally:
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "bench", "--site", REHEARSAL_SITE, "clear-cache"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "bench",
+                    "--site",
+                    REHEARSAL_SITE,
+                    "clear-cache",
+                ],
             )
         )
         kill_p3_code, _, _ = http_req(
@@ -1822,7 +1959,15 @@ finally:
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "bench", "--site", REHEARSAL_SITE, "clear-cache"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "bench",
+                    "--site",
+                    REHEARSAL_SITE,
+                    "clear-cache",
+                ],
             )
         )
         recover_p3_code, _, _ = http_req(
@@ -1831,7 +1976,9 @@ finally:
             f"/api/method/crm_cskh.api.reporting.get_executive_overview?{q_params}",
             headers={"Cookie": bod_sid, "Accept": "application/json"},
         )
-        tier1_ok = kill_p3_code == 503 and kill_p1_code == 200 and recover_p3_code == 200
+        tier1_ok = (
+            kill_p3_code == 503 and kill_p1_code == 200 and recover_p3_code == 200
+        )
 
         # Tier 4 backup -> post-backup mutation -> --since-utc delta -> restore + migrator -> reconcile
         backup_py = r"""
@@ -1849,11 +1996,22 @@ print("BACKUP_JSON=" + json.dumps({"db_now": db_now, "sql": sql_f, "pub": pub_f,
         bk_proc = run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", backup_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    backup_py,
+                ],
             )
         )
         bk_info = json.loads(
-            [ln.split("=", 1)[1] for ln in bk_proc.stdout.splitlines() if ln.startswith("BACKUP_JSON=")][-1]
+            [
+                ln.split("=", 1)[1]
+                for ln in bk_proc.stdout.splitlines()
+                if ln.startswith("BACKUP_JSON=")
+            ][-1]
         )
         time.sleep(1.5)
 
@@ -1877,7 +2035,14 @@ finally:
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", mutate_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    mutate_py,
+                ],
             )
         )
 
@@ -1897,10 +2062,14 @@ finally:
                 bk_info["db_now"],
             ]
         )
-        pre_restore_delta = json.loads(pre_restore_delta_proc.stdout)["data_loss_window_delta"]
+        pre_restore_delta = json.loads(pre_restore_delta_proc.stdout)[
+            "data_loss_window_delta"
+        ]
 
         t_rest = time.monotonic()
-        run_sub(compose_cmd(env_file, ["stop", "queue-short", "queue-long", "scheduler"]))
+        run_sub(
+            compose_cmd(env_file, ["stop", "queue-short", "queue-long", "scheduler"])
+        )
         restore_py = r"""
 import json, subprocess, sys
 payload = json.loads(sys.stdin.read())
@@ -1914,27 +2083,58 @@ subprocess.check_call([
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", restore_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    restore_py,
+                ],
             ),
             input=json.dumps({**bk_info, "db_pw": db_root_pw}),
         )
         run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
         )
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "bench", "--site", REHEARSAL_SITE, "enable-scheduler"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "bench",
+                    "--site",
+                    REHEARSAL_SITE,
+                    "enable-scheduler",
+                ],
             )
         )
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "bench", "--site", REHEARSAL_SITE, "clear-cache"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "bench",
+                    "--site",
+                    REHEARSAL_SITE,
+                    "clear-cache",
+                ],
             )
         )
-        run_sub(compose_cmd(env_file, ["up", "-d", "queue-short", "queue-long", "scheduler"]))
+        run_sub(
+            compose_cmd(
+                env_file, ["up", "-d", "queue-short", "queue-long", "scheduler"]
+            )
+        )
         for _ in range(30):
             ps_out = subprocess.run(
                 compose_cmd(env_file, ["ps", "--format", "json"]),
@@ -1952,14 +2152,23 @@ subprocess.check_call([
                 break
             time.sleep(2)
         else:
-            raise TimeoutError("Timed out waiting for queue-short, queue-long, scheduler after restore")
+            raise TimeoutError(
+                "Timed out waiting for queue-short, queue-long, scheduler after restore"
+            )
         restore_sec = round(time.monotonic() - t_rest, 2)
 
         # Re-trigger cron logs after restore (restore resets DB back to backup point)
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", cron_py],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    cron_py,
+                ],
             )
         )
 
@@ -1997,7 +2206,9 @@ subprocess.check_call([
             "tier4_backup_delta_and_restore": {
                 "pre_restore_delta": pre_restore_delta,
                 "post_restore_delta": post_restore_json["data_loss_window_delta"],
-                "post_restore_invariants_status": post_restore_json["business_invariants"]["status"],
+                "post_restore_invariants_status": post_restore_json[
+                    "business_invariants"
+                ]["status"],
                 "restore_and_migrate_seconds": restore_sec,
                 "pass": tier4_ok,
             },
@@ -2011,7 +2222,11 @@ subprocess.check_call([
         elif isinstance(exc, KeyboardInterrupt):
             exit_code = 130
         elif isinstance(exc, subprocess.CalledProcessError):
-            exit_code = exc.returncode if isinstance(exc.returncode, int) and exc.returncode != 0 else 1
+            exit_code = (
+                exc.returncode
+                if isinstance(exc.returncode, int) and exc.returncode != 0
+                else 1
+            )
         elif isinstance(exc, ValueError):
             exit_code = 2
         else:
@@ -2022,9 +2237,21 @@ subprocess.check_call([
             "message": scrub_all(str(exc))[:2000],
         }
         if isinstance(exc, subprocess.CalledProcessError):
-            cmd_str = " ".join(str(x) for x in exc.cmd) if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd)
-            out_txt = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", errors="replace")
-            err_txt = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", errors="replace")
+            cmd_str = (
+                " ".join(str(x) for x in exc.cmd)
+                if isinstance(exc.cmd, (list, tuple))
+                else str(exc.cmd)
+            )
+            out_txt = (
+                exc.stdout
+                if isinstance(exc.stdout, str)
+                else (exc.stdout or b"").decode("utf-8", errors="replace")
+            )
+            err_txt = (
+                exc.stderr
+                if isinstance(exc.stderr, str)
+                else (exc.stderr or b"").decode("utf-8", errors="replace")
+            )
             detail.update(
                 {
                     "returncode": exc.returncode,
@@ -2046,16 +2273,24 @@ subprocess.check_call([
     finally:
         in_teardown = True
         if stack_started and env_file is not None and env_file.exists():
-            log(f"Tearing down isolated rehearsal stack {project_name} (--volumes --remove-orphans)...")
+            log(
+                f"Tearing down isolated rehearsal stack {project_name} (--volumes --remove-orphans)..."
+            )
             teardown_invoked = True
             try:
                 td_proc = subprocess.run(
-                    compose_cmd(env_file, ["down", "--volumes", "--remove-orphans"], profile_migrate=True),
+                    compose_cmd(
+                        env_file,
+                        ["down", "--volumes", "--remove-orphans"],
+                        profile_migrate=True,
+                    ),
                     capture_output=True,
                     text=True,
                 )
                 teardown_exit_code = td_proc.returncode
-                log(f"Teardown finished for {project_name} (exit_code={teardown_exit_code}).")
+                log(
+                    f"Teardown finished for {project_name} (exit_code={teardown_exit_code})."
+                )
             except Exception as td_exc:
                 teardown_exit_code = -1
                 teardown_error = scrub_all(str(td_exc))[:1000]
@@ -2074,16 +2309,22 @@ subprocess.check_call([
         if host_before is not None:
             host_after = smoke_lib.snapshot_host_docker_resources()
             leaked_volumes = sorted(host_after["volumes"] - host_before["volumes"])
-            leaked_containers = sorted(host_after["containers"] - host_before["containers"])
+            leaked_containers = sorted(
+                host_after["containers"] - host_before["containers"]
+            )
             leaked_networks = sorted(host_after["networks"] - host_before["networks"])
-            host_diff_ok = not leaked_volumes and not leaked_containers and not leaked_networks
+            host_diff_ok = (
+                not leaked_volumes and not leaked_containers and not leaked_networks
+            )
         else:
             leaked_volumes = []
             leaked_containers = []
             leaked_networks = []
             host_diff_ok = True
         tmpdir_removed = not tmpdir.exists()
-        teardown_ok = (not stack_started) or (teardown_invoked and teardown_exit_code == 0)
+        teardown_ok = (not stack_started) or (
+            teardown_invoked and teardown_exit_code == 0
+        )
         cleanup_ok = (
             not any(leftover_proj.values())
             and host_diff_ok
@@ -2156,7 +2397,9 @@ subprocess.check_call([
         if failed_step is None:
             failed_step = current_step
         report["failed_step"] = failed_step
-        report["exit_code"] = exit_code if (exit_code is not None and exit_code != 0) else 2
+        report["exit_code"] = (
+            exit_code if (exit_code is not None and exit_code != 0) else 2
+        )
         report["failure_detail"] = failure_detail
 
     log(
@@ -2165,12 +2408,18 @@ subprocess.check_call([
         f"measured_phases={json.dumps(measured_phases)}, findings_pass={all_findings_ok}, cleanup_pass={cleanup_ok}"
     )
 
-    scrubbed_json_str = scrub_all(json.dumps(report, indent=2, ensure_ascii=False)) + "\n"
+    scrubbed_json_str = (
+        scrub_all(json.dumps(report, indent=2, ensure_ascii=False)) + "\n"
+    )
     scrubbed_log_str = scrub_all("\n".join(log_lines)) + "\n"
 
     for forbidden in secret_list:
-        if forbidden and (forbidden in scrubbed_json_str or forbidden in scrubbed_log_str):
-            raise RuntimeError("Secret leak detected in rehearsal output; aborting write!")
+        if forbidden and (
+            forbidden in scrubbed_json_str or forbidden in scrubbed_log_str
+        ):
+            raise RuntimeError(
+                "Secret leak detected in rehearsal output; aborting write!"
+            )
 
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_log.parent.mkdir(parents=True, exist_ok=True)
@@ -2185,7 +2434,9 @@ def main() -> int:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app-image", default=os.environ.get("APP_IMAGE", ""), required=False)
+    parser.add_argument(
+        "--app-image", default=os.environ.get("APP_IMAGE", ""), required=False
+    )
     parser.add_argument("--image-git-sha", required=True)
     parser.add_argument(
         "--out-json",

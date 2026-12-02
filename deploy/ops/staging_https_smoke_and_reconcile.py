@@ -80,8 +80,17 @@ COMPOSE_MODES: dict[str, tuple[Path, ...]] = {
 }
 TLS_COMPOSE_FILES = COMPOSE_MODES["tls"]
 
-REGISTRY_DIGEST_RE = re.compile(r"^[a-z0-9._-]+(?:\.[a-z0-9._-]+|:[0-9]+)+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$")
-PLACEHOLDER_TOKENS = ("example.invalid", "example.com", "changeme", "replace_me", "<", ">")
+REGISTRY_DIGEST_RE = re.compile(
+    r"^[a-z0-9._-]+(?:\.[a-z0-9._-]+|:[0-9]+)+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$"
+)
+PLACEHOLDER_TOKENS = (
+    "example.invalid",
+    "example.com",
+    "changeme",
+    "replace_me",
+    "<",
+    ">",
+)
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)\d{8,10}(?!\d)")
 APP_SERVICES: tuple[str, ...] = (
     "backend",
@@ -147,7 +156,9 @@ def extract_csrf_token(html: str) -> str:
 
 def has_vi_dashboard_heading(html: str) -> bool:
     """Require an explicit Vietnamese `<h1>` heading on `/cskh/dashboard` or `/cskh` (F-P4-OPS-05)."""
-    for match in re.finditer(r"<h1\b[^>]*>(.*?)</h1>", html or "", flags=re.IGNORECASE | re.DOTALL):
+    for match in re.finditer(
+        r"<h1\b[^>]*>(.*?)</h1>", html or "", flags=re.IGNORECASE | re.DOTALL
+    ):
         heading_text = re.sub(r"<[^>]+>", "", match.group(1)).strip()
         if (
             "Bảng điều khiển" in heading_text
@@ -167,7 +178,9 @@ def evaluate_vi_ui_and_csrf_check(
     good_csrf_bytes: bytes,
 ) -> dict[str, Any]:
     contains_vi_heading = has_vi_dashboard_heading(dash_html)
-    csrf_extracted = bool(csrf_token and csrf_token.lower() != "none" and len(csrf_token) >= 8)
+    csrf_extracted = bool(
+        csrf_token and csrf_token.lower() != "none" and len(csrf_token) >= 8
+    )
     health_ping_ok = b'"crm_cskh"' in (good_csrf_bytes or b"")
     passed = (
         dash_code == 200
@@ -189,7 +202,9 @@ def evaluate_vi_ui_and_csrf_check(
     }
 
 
-def audit_kpi_snapshot_qa_metrics(metrics_json_rows: list[str | None]) -> dict[str, int]:
+def audit_kpi_snapshot_qa_metrics(
+    metrics_json_rows: list[str | None],
+) -> dict[str, int]:
     """Parse `metrics_json` structurally and verify `QA_PASS_RATE` is `null` when `denominator == 0`."""
     total = len(metrics_json_rows)
     zero_denom_null = 0
@@ -208,14 +223,21 @@ def audit_kpi_snapshot_qa_metrics(metrics_json_rows: list[str | None]) -> dict[s
         if not isinstance(parsed, dict):
             invalid_or_false_zero += 1
             continue
-        metrics_map = parsed.get("metrics") if isinstance(parsed.get("metrics"), dict) else parsed
+        metrics_map = (
+            parsed.get("metrics") if isinstance(parsed.get("metrics"), dict) else parsed
+        )
         qa = metrics_map.get("QA_PASS_RATE") if isinstance(metrics_map, dict) else None
         if not isinstance(qa, dict) or "denominator" not in qa or "value" not in qa:
             invalid_or_false_zero += 1
             continue
         denom = qa.get("denominator")
         val = qa.get("value")
-        if denom is None or isinstance(denom, bool) or not isinstance(denom, (int, float)) or denom < 0:
+        if (
+            denom is None
+            or isinstance(denom, bool)
+            or not isinstance(denom, (int, float))
+            or denom < 0
+        ):
             invalid_or_false_zero += 1
             continue
         if denom == 0:
@@ -224,7 +246,11 @@ def audit_kpi_snapshot_qa_metrics(metrics_json_rows: list[str | None]) -> dict[s
             else:
                 invalid_or_false_zero += 1
         else:
-            if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+            if (
+                val is None
+                or isinstance(val, bool)
+                or not isinstance(val, (int, float))
+            ):
                 invalid_or_false_zero += 1
             else:
                 positive_denom_numeric += 1
@@ -251,7 +277,9 @@ def parse_env_file(path: Path) -> dict[str, str]:
     return env
 
 
-def inspect_secret_file_bytes(secret_path: Path, enforce_posix_mode: bool = False) -> dict[str, Any]:
+def inspect_secret_file_bytes(
+    secret_path: Path, enforce_posix_mode: bool = False
+) -> dict[str, Any]:
     if not secret_path.is_file():
         return {
             "exists": False,
@@ -263,7 +291,9 @@ def inspect_secret_file_bytes(secret_path: Path, enforce_posix_mode: bool = Fals
         }
     raw = secret_path.read_bytes()
     contains_cr = b"\r" in raw
-    ends_with_lf_only = raw.endswith(b"\n") and not raw.endswith(b"\r\n") and not contains_cr
+    ends_with_lf_only = (
+        raw.endswith(b"\n") and not raw.endswith(b"\r\n") and not contains_cr
+    )
     stripped = raw.rstrip(b"\r\n")
     mode_octal = oct(stat.S_IMODE(secret_path.stat().st_mode))
     mode_ok = True
@@ -361,15 +391,26 @@ def evaluate_preflight(
         )
 
     # 3. Host DB secret file & encryption_key escrow check (BLK-INFRA-04)
-    secret_path = (env_path.parent / secret_file_str).resolve() if secret_file_str and not Path(secret_file_str).is_absolute() else Path(secret_file_str or "/nonexistent")
+    secret_path = (
+        (env_path.parent / secret_file_str).resolve()
+        if secret_file_str and not Path(secret_file_str).is_absolute()
+        else Path(secret_file_str or "/nonexistent")
+    )
     sec_info = inspect_secret_file_bytes(secret_path, enforce_posix_mode=True)
     checks["secrets"] = {
         "project_name": project_name,
         "db_password_file_configured": bool(secret_file_str),
         "db_password_file_audit": sec_info,
-        "encryption_key_escrow_confirmed": bool(escrow_confirmed) if require_escrow_flag else True,
+        "encryption_key_escrow_confirmed": bool(escrow_confirmed)
+        if require_escrow_flag
+        else True,
     }
-    if not sec_info["exists"] or not sec_info["ends_with_lf_only"] or not sec_info["non_empty"] or not sec_info["mode_ok"]:
+    if (
+        not sec_info["exists"]
+        or not sec_info["ends_with_lf_only"]
+        or not sec_info["non_empty"]
+        or not sec_info["mode_ok"]
+    ):
         blockers.append(
             {
                 "id": "BLK-INFRA-04",
@@ -449,7 +490,9 @@ def parse_sid_cookie_from_headers(set_cookie_headers: list[str]) -> dict[str, An
     return sid_attrs
 
 
-def validate_https_sid_cookie_policy(sid_info: dict[str, Any]) -> tuple[bool, list[str]]:
+def validate_https_sid_cookie_policy(
+    sid_info: dict[str, Any],
+) -> tuple[bool, list[str]]:
     """Fail-closed HTTPS cookie policy for Staging & Production (G05 / P4 §8.3)."""
     errors: list[str] = []
     if not sid_info.get("found"):
@@ -460,7 +503,9 @@ def validate_https_sid_cookie_policy(sid_info: dict[str, Any]) -> tuple[bool, li
         errors.append("Cookie sid is missing Secure flag over HTTPS")
     samesite = (sid_info.get("samesite") or "").lower()
     if samesite not in ("lax", "strict"):
-        errors.append(f"Cookie sid has unexpected SameSite={sid_info.get('samesite')!r} (expected Lax or Strict)")
+        errors.append(
+            f"Cookie sid has unexpected SameSite={sid_info.get('samesite')!r} (expected Lax or Strict)"
+        )
     return (len(errors) == 0, errors)
 
 
@@ -507,7 +552,9 @@ def compare_migration_snapshots(
     for label, snap in (("after_run1", after_run1), ("after_run2", after_run2)):
         inv = snap.get("invariants", {})
         if inv.get("duplicate_active_leads", 0) != 0:
-            violations.append(f"{label}: duplicate_active_leads={inv.get('duplicate_active_leads')} (must be 0)")
+            violations.append(
+                f"{label}: duplicate_active_leads={inv.get('duplicate_active_leads')} (must be 0)"
+            )
         if inv.get("owner_mismatch_active_work_items", 0) != 0:
             violations.append(
                 f"{label}: owner_mismatch_active_work_items={inv.get('owner_mismatch_active_work_items')} (must be 0)"
@@ -522,9 +569,10 @@ def compare_migration_snapshots(
             )
 
     # 4. Self-reported count must not silently convert to verified during migration
-    if (
-        b_counts.get("contact_attempt_verified", 0) < r1_counts.get("contact_attempt_verified", 0)
-        and r1_counts.get("cskh_qa_review_published", 0) == b_counts.get("cskh_qa_review_published", 0)
+    if b_counts.get("contact_attempt_verified", 0) < r1_counts.get(
+        "contact_attempt_verified", 0
+    ) and r1_counts.get("cskh_qa_review_published", 0) == b_counts.get(
+        "cskh_qa_review_published", 0
     ):
         violations.append(
             "contact_attempt_verified increased during migration without new published QA reviews"
@@ -535,17 +583,23 @@ def compare_migration_snapshots(
         mig01 = snap.get("blg_p4_mig_01", {})
         collation = mig01.get("module_def_collation", "")
         if collation and collation.endswith("_bin"):
-            violations.append(f"{label}: unsupported binary collation on tabModule Def ({collation})")
+            violations.append(
+                f"{label}: unsupported binary collation on tabModule Def ({collation})"
+            )
         if not mig01.get("export_job_table_exists", False):
             violations.append(f"{label}: tabCSKH Export Job missing")
         dist = mig01.get("cskh_doctype_module_distribution", {})
         total_cskh_dt = sum(int(v) for v in dist.values())
         if total_cskh_dt != 23:
-            violations.append(f"{label}: expected 23 CSKH DocTypes, found {total_cskh_dt} ({dist})")
+            violations.append(
+                f"{label}: expected 23 CSKH DocTypes, found {total_cskh_dt} ({dist})"
+            )
         allowed_keys = {"CRM CSKH", "Crm Cskh"}
         unexpected = set(dist.keys()) - allowed_keys
         if unexpected:
-            violations.append(f"{label}: unexpected module names on CSKH DocTypes: {sorted(unexpected)}")
+            violations.append(
+                f"{label}: unexpected module names on CSKH DocTypes: {sorted(unexpected)}"
+            )
 
     return {
         "timestamp_utc": utc_now_iso(),
@@ -590,9 +644,7 @@ def verify_running_containers_digest(
     """Verify running container `.Image` ID -> `docker image inspect` `.RepoDigests` (F-P4-OPS-02)."""
     expected_clean = expected_app_image.strip()
     expected_sha256 = (
-        expected_clean.split("@", 1)[1]
-        if "@" in expected_clean
-        else expected_clean
+        expected_clean.split("@", 1)[1] if "@" in expected_clean else expected_clean
     )
     by_svc: dict[str, dict[str, Any]] = {}
     for row in containers:
@@ -619,7 +671,14 @@ def verify_running_containers_digest(
         )
         running_image_id = c_insp.stdout.strip()
         img_insp = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", running_image_id],
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                "{{json .RepoDigests}}",
+                running_image_id,
+            ],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -632,7 +691,10 @@ def verify_running_containers_digest(
             matched = (
                 bool(re.fullmatch(r"sha256:[0-9a-f]{64}", expected_clean))
                 and running_image_id == expected_clean
-            ) or (bool(repo_digests) and any(d.endswith("@" + expected_sha256) for d in repo_digests))
+            ) or (
+                bool(repo_digests)
+                and any(d.endswith("@" + expected_sha256) for d in repo_digests)
+            )
 
         inspected_services[svc] = {
             "container": cname,
@@ -641,7 +703,9 @@ def verify_running_containers_digest(
             "matched": matched,
         }
         if not matched:
-            digest_mismatches.append(f"{svc}:image_id={running_image_id},repo_digests={repo_digests}")
+            digest_mismatches.append(
+                f"{svc}:image_id={running_image_id},repo_digests={repo_digests}"
+            )
 
     return {
         "expected_app_image": expected_clean,
@@ -776,7 +840,9 @@ finally:
         "-c",
         probe_code,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=True)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", check=True
+    )
     for line in proc.stdout.splitlines():
         if line.startswith("SNAPSHOT_JSON="):
             payload = json.loads(line.split("=", 1)[1])
@@ -809,8 +875,12 @@ class _SNIHTTPSConnection(http.client.HTTPSConnection):
         self._connect_host = connect_host
 
     def connect(self) -> None:
-        raw_sock = socket.create_connection((self._connect_host, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._sni_hostname)
+        raw_sock = socket.create_connection(
+            (self._connect_host, self.port), self.timeout
+        )
+        self.sock = self._context.wrap_socket(
+            raw_sock, server_hostname=self._sni_hostname
+        )
 
 
 def _build_ssl_context(tls_ca_file: Path | None = None) -> ssl.SSLContext:
@@ -840,7 +910,9 @@ def _https_request(
             urllib.request.HTTPSHandler(context=ctx),
             _NoRedirectHandler,
         )
-        req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+        req = urllib.request.Request(
+            url, data=body, headers=headers or {}, method=method
+        )
         try:
             with opener.open(req, timeout=timeout) as resp:
                 return resp.status, list(resp.headers.items()), resp.read()
@@ -886,7 +958,9 @@ def _check_tls_certificate(
             cipher = ssock.cipher()
             tls_version = ssock.version()
     not_after_str = cert.get("notAfter", "")
-    not_after_dt = datetime.strptime(not_after_str, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+    not_after_dt = datetime.strptime(not_after_str, "%b %d %H:%M:%S %Y %Z").replace(
+        tzinfo=timezone.utc
+    )
     days_remaining = (not_after_dt - datetime.now(timezone.utc)).days
     return {
         "hostname": hostname,
@@ -909,7 +983,9 @@ def _check_wss_upgrade(
 ) -> dict[str, Any]:
     raw_key = base64.b64encode(os.urandom(16)).decode("ascii")
     expected_accept = base64.b64encode(
-        hashlib.sha1((raw_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+        hashlib.sha1(
+            (raw_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+        ).digest()
     ).decode("ascii")
     ctx = _build_ssl_context(tls_ca_file)
     target_host = connect_host or hostname
@@ -946,7 +1022,11 @@ def _check_wss_upgrade(
             frame_bytes = rem if rem else tls_sock.recv(4096)
             opcode = frame_bytes[0] & 0x0F if frame_bytes else -1
             length = frame_bytes[1] & 0x7F if len(frame_bytes) >= 2 else 0
-            payload_text = frame_bytes[2 : 2 + length].decode("utf-8", errors="replace") if length else ""
+            payload_text = (
+                frame_bytes[2 : 2 + length].decode("utf-8", errors="replace")
+                if length
+                else ""
+            )
             return {
                 "status_line": status_line,
                 "switched_protocols_101": " 101 " in status_line,
@@ -954,7 +1034,9 @@ def _check_wss_upgrade(
                 "initial_frame_opcode": opcode,
                 "engineio_open_packet_received": payload_text.startswith("0{"),
                 "initial_frame_redacted": re.sub(
-                    r'"sid"\s*:\s*"[^"]+"', '"sid":"<REDACTED_SOCKET_SID>"', payload_text
+                    r'"sid"\s*:\s*"[^"]+"',
+                    '"sid":"<REDACTED_SOCKET_SID>"',
+                    payload_text,
                 ),
             }
 
@@ -973,7 +1055,11 @@ def run_https_smoke(
 ) -> dict[str, Any]:
     preflight = evaluate_preflight(env_file, require_escrow_flag=False)
     if mode == "dr-https":
-        sec_audit = preflight.get("checks", {}).get("secrets", {}).get("db_password_file_audit", {})
+        sec_audit = (
+            preflight.get("checks", {})
+            .get("secrets", {})
+            .get("db_password_file_audit", {})
+        )
         sec_ok = bool(
             sec_audit.get("exists")
             and sec_audit.get("ends_with_lf_only")
@@ -1045,9 +1131,13 @@ def run_https_smoke(
     loc = http_resp.getheader("Location", "")
     conn.close()
     expected_https_prefix = (
-        f"https://{site_name}/" if https_port == 443 else f"https://{site_name}:{https_port}/"
+        f"https://{site_name}/"
+        if https_port == 443
+        else f"https://{site_name}:{https_port}/"
     )
-    loc_ok = loc.startswith(expected_https_prefix) or loc.startswith(f"https://{site_name}/")
+    loc_ok = loc.startswith(expected_https_prefix) or loc.startswith(
+        f"https://{site_name}/"
+    )
     report["checks"]["http_to_https_redirect"] = {
         "status_code": http_resp.status,
         "location": loc,
@@ -1065,11 +1155,16 @@ def run_https_smoke(
     report["checks"]["tls_certificate"] = tls_info
 
     # 4. Login & Set-Cookie sid Secure + HttpOnly check
-    login_body = urllib.parse.urlencode({"usr": admin_user, "pwd": admin_password}).encode("utf-8")
+    login_body = urllib.parse.urlencode(
+        {"usr": admin_user, "pwd": admin_password}
+    ).encode("utf-8")
     st_code, hdrs, _body = _https_request(
         f"https://{site_name}/api/method/login",
         method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
         body=login_body,
         connect_host=connect_host,
         https_port=https_port,
@@ -1176,7 +1271,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_pre = sub.add_parser("preflight", help="Check Staging/Prod readiness and report BLOCKED inputs")
+    p_pre = sub.add_parser(
+        "preflight", help="Check Staging/Prod readiness and report BLOCKED inputs"
+    )
     p_pre.add_argument("--env-file", type=Path, required=True)
     p_pre.add_argument("--confirm-encryption-key-escrow", action="store_true")
     p_pre.add_argument("--out", type=Path)
@@ -1186,7 +1283,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Inspect running container image IDs and verify RepoDigests against expected APP_IMAGE",
     )
     p_dig.add_argument("--env-file", type=Path, required=True)
-    p_dig.add_argument("--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls")
+    p_dig.add_argument(
+        "--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls"
+    )
     p_dig.add_argument(
         "--extra-compose-file",
         type=Path,
@@ -1194,10 +1293,15 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Append deployment overlay(s) such as compose.domain.yaml",
     )
-    p_dig.add_argument("--expected-image", help="Override expected <repo>@sha256:<64hex> for verification")
+    p_dig.add_argument(
+        "--expected-image",
+        help="Override expected <repo>@sha256:<64hex> for verification",
+    )
     p_dig.add_argument("--out", type=Path)
 
-    p_smoke = sub.add_parser("https-smoke", help="Run live HTTPS smoke against approved Staging/Prod")
+    p_smoke = sub.add_parser(
+        "https-smoke", help="Run live HTTPS smoke against approved Staging/Prod"
+    )
     p_smoke.add_argument("--env-file", type=Path, required=True)
     p_smoke.add_argument("--mode", choices=("tls", "dr-https"), default="tls")
     p_smoke.add_argument(
@@ -1226,10 +1330,14 @@ def main(argv: list[str] | None = None) -> int:
     p_smoke.add_argument("--admin-password-env", default="CSKH_SMOKE_ADMIN_PASSWORD")
     p_smoke.add_argument("--out", type=Path)
 
-    p_snap = sub.add_parser("snapshot-counts", help="Capture zero-PII DB counts & BLG-P4-MIG-01 state")
+    p_snap = sub.add_parser(
+        "snapshot-counts", help="Capture zero-PII DB counts & BLG-P4-MIG-01 state"
+    )
     p_snap.add_argument("--env-file", type=Path, required=True)
     p_snap.add_argument("--site", required=True)
-    p_snap.add_argument("--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls")
+    p_snap.add_argument(
+        "--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls"
+    )
     p_snap.add_argument(
         "--extra-compose-file",
         type=Path,
@@ -1239,7 +1347,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_snap.add_argument("--out", type=Path, required=True)
 
-    p_cmp = sub.add_parser("compare-counts", help="Compare before / migrate-1 / migrate-2 count snapshots")
+    p_cmp = sub.add_parser(
+        "compare-counts", help="Compare before / migrate-1 / migrate-2 count snapshots"
+    )
     p_cmp.add_argument("--before", type=Path, required=True)
     p_cmp.add_argument("--after-run1", type=Path, required=True)
     p_cmp.add_argument("--after-run2", type=Path, required=True)

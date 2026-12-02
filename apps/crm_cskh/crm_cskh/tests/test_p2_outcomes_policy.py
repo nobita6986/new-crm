@@ -31,7 +31,7 @@ class TestP2OutcomesAndChannelSemantics(P2TestCase):
 		"""`T2-02`, `T2-24`: All 12 seeded codes exist in Vietnamese and unreached codes never count as connected."""
 		cat = policies.get_outcome_codes_for_workflow(actor=self.staff_a)
 		by_code = {item["code"]: item for item in cat["items"]}
-		expected_codes = {row["code"] for row in DEFAULT_OUTCOME_CODES}
+		expected_codes = {row["code"] for row in DEFAULT_OUTCOME_CODES if row.get("enabled", 1)}
 		self.assertTrue(expected_codes.issubset(set(by_code.keys())))
 
 		for code in expected_codes:

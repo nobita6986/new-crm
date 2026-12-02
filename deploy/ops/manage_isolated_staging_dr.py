@@ -60,7 +60,9 @@ import run_isolated_smoke as smoke_lib  # noqa: E402
 import staging_https_smoke_and_reconcile as p403_tool  # noqa: E402
 
 DR_COMPOSE_FILES = p403_tool.COMPOSE_MODES["dr-https"]
-DR_TEMPLATE_ENV = REPO_ROOT / "deploy" / "compose" / "env" / "staging-dr-https.env.example"
+DR_TEMPLATE_ENV = (
+    REPO_ROOT / "deploy" / "compose" / "env" / "staging-dr-https.env.example"
+)
 DEFAULT_DR_SITE = "staging-dr-uat.crm-internal.localhost"
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)\d{8,10}(?!\d)")
 
@@ -145,7 +147,12 @@ def assert_isolated_from_owner_stack(
     site_low = site.lower()
     bind_ip = env.get("INGRESS_BIND_IP", "127.0.0.1").strip()
 
-    if not proj or proj_low in FORBIDDEN_OWNER_PROJECTS or "prod" in proj_low or "vps-staging" in proj_low:
+    if (
+        not proj
+        or proj_low in FORBIDDEN_OWNER_PROJECTS
+        or "prod" in proj_low
+        or "vps-staging" in proj_low
+    ):
         raise ValueError(
             f"Refusing isolated Staging/DR operation: COMPOSE_PROJECT_NAME={proj!r} collides with "
             "protected Owner live/staging/prod stack."
@@ -156,13 +163,21 @@ def assert_isolated_from_owner_stack(
             "'dr', 'uat', or 'reh' to stay disjoint from live stacks."
         )
 
-    if not site or site_low in FORBIDDEN_OWNER_SITES or "hrpartner" in site_low or "prod" in site_low:
+    if (
+        not site
+        or site_low in FORBIDDEN_OWNER_SITES
+        or "hrpartner" in site_low
+        or "prod" in site_low
+    ):
         raise ValueError(
             f"Refusing isolated Staging/DR operation: SITE_NAME={site!r} collides with protected "
             "Owner domain/site."
         )
 
-    for candidate_path in (env_file, Path(env.get("DB_PASSWORD_SECRETS_FILE", "") or "/nonexistent")):
+    for candidate_path in (
+        env_file,
+        Path(env.get("DB_PASSWORD_SECRETS_FILE", "") or "/nonexistent"),
+    ):
         if candidate_path is not None:
             norm = str(candidate_path).replace("\\", "/").lower()
             if "/opt/crm-cskh-staging" in norm:
@@ -177,13 +192,20 @@ def assert_isolated_from_owner_stack(
             "'127.0.0.1' unless --allow-private-bind is explicitly set for a private VPN interface."
         )
     if bind_ip in ("0.0.0.0", "::"):
-        raise ValueError("Refusing isolated Staging/DR operation: wildcard 0.0.0.0/:: bind is forbidden.")
+        raise ValueError(
+            "Refusing isolated Staging/DR operation: wildcard 0.0.0.0/:: bind is forbidden."
+        )
 
     http_port = int(env.get("HTTP_PUBLISH_PORT", "18081"))
     https_port = int(env.get("HTTPS_PUBLISH_PORT", "18443"))
     if http_port == https_port:
-        raise ValueError(f"HTTP_PUBLISH_PORT and HTTPS_PUBLISH_PORT must differ (got {http_port}).")
-    for p_label, p_val in (("HTTP_PUBLISH_PORT", http_port), ("HTTPS_PUBLISH_PORT", https_port)):
+        raise ValueError(
+            f"HTTP_PUBLISH_PORT and HTTPS_PUBLISH_PORT must differ (got {http_port})."
+        )
+    for p_label, p_val in (
+        ("HTTP_PUBLISH_PORT", http_port),
+        ("HTTPS_PUBLISH_PORT", https_port),
+    ):
         if p_val in FORBIDDEN_HOST_PORTS or p_val < 1024:
             raise ValueError(
                 f"Refusing isolated Staging/DR operation: {p_label}={p_val} collides with reserved "
@@ -191,7 +213,9 @@ def assert_isolated_from_owner_stack(
             )
 
 
-def compose_cmd(env_file: Path, args: list[str], *, profile_migrate: bool = False) -> list[str]:
+def compose_cmd(
+    env_file: Path, args: list[str], *, profile_migrate: bool = False
+) -> list[str]:
     cmd = ["docker", "compose", "--env-file", str(env_file)]
     for cf in DR_COMPOSE_FILES:
         cmd.extend(["-f", str(cf)])
@@ -502,7 +526,9 @@ def https_login_session(
             path="/cskh/my-customers",
             headers={"Cookie": sid_pair},
         )
-        csrf_token = p403_tool.extract_csrf_token(html_bytes.decode("utf-8", errors="replace"))
+        csrf_token = p403_tool.extract_csrf_token(
+            html_bytes.decode("utf-8", errors="replace")
+        )
         if csrf_token:
             scrubber.register_secret(csrf_token, "<REDACTED_CSRF>")
     return st, sid_pair, csrf_token, sid_attrs
@@ -534,7 +560,9 @@ def bootstrap_isolated_dr_stack(
         shutil.copyfile(tls_meta["ca_crt_path"], ca_crt_path)
 
     run_sub(compose_cmd(env_file, ["up", "-d", "db", "redis-cache", "redis-queue"]))
-    wait_services_healthy(env_file, ("db", "redis-cache", "redis-queue"), timeout_seconds=120)
+    wait_services_healthy(
+        env_file, ("db", "redis-cache", "redis-queue"), timeout_seconds=120
+    )
 
     run_sub(compose_cmd(env_file, ["run", "--rm", "configurator"]))
     run_sub(compose_cmd(env_file, ["up", "-d", "backend"]))
@@ -616,7 +644,14 @@ finally:
     boot_proc = run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", boot_py],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "/home/frappe/frappe-bench/env/bin/python",
+                "-c",
+                boot_py,
+            ],
         ),
         input=json.dumps(
             {
@@ -638,7 +673,9 @@ finally:
     # [T1A-BRANDING-HOOK-10088D3]
     if (
         Path("/opt/crm-cskh-ops-branding/files").is_dir()
-        and Path("/opt/crm-cskh-ops-branding/apply_isolated_staging_branding.py").is_file()
+        and Path(
+            "/opt/crm-cskh-ops-branding/apply_isolated_staging_branding.py"
+        ).is_file()
     ):
         run_sub(
             [
@@ -654,10 +691,10 @@ finally:
 
     pre_traffic_mig: dict[str, Any] | None = None
     _boot_app_image = env["APP_IMAGE"].strip()
-    if (
-        IMMUTABLE_REGISTRY_DIGEST_RE.match(_boot_app_image)
-        and _boot_app_image not in {LOCKED_CANDIDATE_DIGEST_V1_4, CURRENT_CANDIDATE_DIGEST}
-    ):
+    if IMMUTABLE_REGISTRY_DIGEST_RE.match(_boot_app_image) and _boot_app_image not in {
+        LOCKED_CANDIDATE_DIGEST_V1_4,
+        CURRENT_CANDIDATE_DIGEST,
+    }:
         pre_traffic_mig = _verify_pre_traffic_migration_and_cover_index(
             env_file=env_file,
             site_name=site_name,
@@ -673,6 +710,7 @@ finally:
     while time.monotonic() < _warmup_deadline:
         try:
             import socket as _socket
+
             conn = _socket.create_connection(("127.0.0.1", 8000), timeout=5.0)
             conn.close()
             break
@@ -683,7 +721,16 @@ finally:
     run_sub(
         compose_cmd(
             env_file,
-            ["up", "-d", "frontend", "websocket", "queue-short", "queue-long", "scheduler", "proxy"],
+            [
+                "up",
+                "-d",
+                "frontend",
+                "websocket",
+                "queue-short",
+                "queue-long",
+                "scheduler",
+                "proxy",
+            ],
         )
     )
     wait_services_healthy(
@@ -753,7 +800,9 @@ finally:
     return boot_result
 
 
-def _query_isolated_backend_mariadb(env_file: Path, site_name: str, sql: str) -> list[dict[str, Any]]:
+def _query_isolated_backend_mariadb(
+    env_file: Path, site_name: str, sql: str
+) -> list[dict[str, Any]]:
     py_snippet = (
         "import json, os, frappe; "
         "os.chdir('/home/frappe/frappe-bench/sites'); "
@@ -766,7 +815,14 @@ def _query_isolated_backend_mariadb(env_file: Path, site_name: str, sql: str) ->
     cp = run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", py_snippet],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "/home/frappe/frappe-bench/env/bin/python",
+                "-c",
+                py_snippet,
+            ],
         ),
         timeout=60,
     )
@@ -775,7 +831,14 @@ def _query_isolated_backend_mariadb(env_file: Path, site_name: str, sql: str) ->
 
 
 def _list_running_traffic_services(project_name: str) -> list[str]:
-    traffic_svcs = {"frontend", "proxy", "websocket", "queue-short", "queue-long", "scheduler"}
+    traffic_svcs = {
+        "frontend",
+        "proxy",
+        "websocket",
+        "queue-short",
+        "queue-long",
+        "scheduler",
+    }
     cp = subprocess.run(
         [
             "docker",
@@ -783,15 +846,19 @@ def _list_running_traffic_services(project_name: str) -> list[str]:
             "--filter",
             f"label=com.docker.compose.project={project_name}",
             "--format",
-            "{{.Label \"com.docker.compose.service\"}}",
+            '{{.Label "com.docker.compose.service"}}',
         ],
         capture_output=True,
         text=True,
         timeout=15,
     )
     if cp.returncode != 0:
-        raise RuntimeError(f"docker ps failed while checking traffic gate for {project_name}: {cp.stderr.strip()}")
-    running = sorted({ln.strip() for ln in cp.stdout.splitlines() if ln.strip() in traffic_svcs})
+        raise RuntimeError(
+            f"docker ps failed while checking traffic gate for {project_name}: {cp.stderr.strip()}"
+        )
+    running = sorted(
+        {ln.strip() for ln in cp.stdout.splitlines() if ln.strip() in traffic_svcs}
+    )
     return running
 
 
@@ -826,7 +893,9 @@ def _verify_pre_traffic_migration_and_cover_index(
     def _poll_locks() -> None:
         while not stop_evt.is_set():
             try:
-                plist = _query_isolated_backend_mariadb(env_file, site_name, "SHOW FULL PROCESSLIST")
+                plist = _query_isolated_backend_mariadb(
+                    env_file, site_name, "SHOW FULL PROCESSLIST"
+                )
                 lock_waiters = [
                     {
                         "id": p.get("Id"),
@@ -860,7 +929,11 @@ def _verify_pre_traffic_migration_and_cover_index(
     try:
         t0 = time.perf_counter()
         mig_proc = run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
             check=False,
             timeout=900,
@@ -876,8 +949,18 @@ def _verify_pre_traffic_migration_and_cover_index(
             f"{(mig_proc.stderr or mig_proc.stdout or '')[-1000:]}"
         )
 
-    run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "enable-scheduler"]))
-    run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"]))
+    run_sub(
+        compose_cmd(
+            env_file,
+            ["exec", "-T", "backend", "bench", "--site", site_name, "enable-scheduler"],
+        )
+    )
+    run_sub(
+        compose_cmd(
+            env_file,
+            ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"],
+        )
+    )
 
     idx_rows = _query_isolated_backend_mariadb(
         env_file,
@@ -924,14 +1007,20 @@ def _verify_pre_traffic_migration_and_cover_index(
         "mariadb_status_after": status_after,
         "innodb_row_lock_waits_delta": int(status_after.get("Innodb_row_lock_waits", 0))
         - int(status_before.get("Innodb_row_lock_waits", 0)),
-        "innodb_row_lock_time_ms_delta": int(status_after.get("Innodb_row_lock_time", 0))
+        "innodb_row_lock_time_ms_delta": int(
+            status_after.get("Innodb_row_lock_time", 0)
+        )
         - int(status_before.get("Innodb_row_lock_time", 0)),
         "slow_queries_delta": int(status_after.get("Slow_queries", 0))
         - int(status_before.get("Slow_queries", 0)),
         "lock_sampler_summary": {
             "sample_count": len(samples),
-            "max_lock_wait_processes": max((len(s["lock_wait_processes"]) for s in samples), default=0),
-            "max_active_innodb_trx": max((int(s["active_innodb_trx_count"]) for s in samples), default=0),
+            "max_lock_wait_processes": max(
+                (len(s["lock_wait_processes"]) for s in samples), default=0
+            ),
+            "max_active_innodb_trx": max(
+                (int(s["active_innodb_trx_count"]) for s in samples), default=0
+            ),
             "samples": samples[:30],
         },
     }
@@ -958,7 +1047,9 @@ def audit_isolated_stack_runtime_resources(
         text=True,
         check=False,
     )
-    compose_tree_sha = git_tree_proc.stdout.strip() if git_tree_proc.returncode == 0 else ""
+    compose_tree_sha = (
+        git_tree_proc.stdout.strip() if git_tree_proc.returncode == 0 else ""
+    )
 
     cfg_proc = run_sub(compose_cmd(env_file, ["config"], profile_migrate=True))
     rendered_cfg_sha256 = hashlib.sha256(cfg_proc.stdout.encode("utf-8")).hexdigest()
@@ -967,7 +1058,9 @@ def audit_isolated_stack_runtime_resources(
     containers = p403_tool._parse_compose_ps_json(ps_proc.stdout)
     digest_parity = p403_tool.verify_running_containers_digest(containers, app_image)
 
-    daemon_q_proc = run_sub(compose_cmd(env_file, ["ps", "-q", *ALL_DAEMON_SERVICES]), check=False)
+    daemon_q_proc = run_sub(
+        compose_cmd(env_file, ["ps", "-q", *ALL_DAEMON_SERVICES]), check=False
+    )
     daemon_cids = [ln.strip() for ln in daemon_q_proc.stdout.splitlines() if ln.strip()]
     resource_limits_by_service: dict[str, dict[str, Any]] = {}
     if daemon_cids:
@@ -988,7 +1081,9 @@ def audit_isolated_stack_runtime_resources(
                 "cpus": round(nano_cpus / 1_000_000_000.0, 3),
                 "bounded": (mem_bytes > 0) and (nano_cpus > 0),
             }
-    missing_daemon_services = sorted(set(ALL_DAEMON_SERVICES) - set(resource_limits_by_service))
+    missing_daemon_services = sorted(
+        set(ALL_DAEMON_SERVICES) - set(resource_limits_by_service)
+    )
     unbounded_services = sorted(
         svc for svc, rmeta in resource_limits_by_service.items() if not rmeta["bounded"]
     )
@@ -1026,7 +1121,9 @@ def audit_isolated_stack_runtime_resources(
             if p["bind_ip"] in ("0.0.0.0", "::", "*", ""):
                 wildcard_binds.append({"service": svc, **p})
 
-    proxy_ports = sorted(p["published_port"] for p in published_ports_by_service.get("proxy", []))
+    proxy_ports = sorted(
+        p["published_port"] for p in published_ports_by_service.get("proxy", [])
+    )
     ports_ok = (
         proxy_ports == sorted([http_port, https_port])
         and not non_proxy_published_ports
@@ -1034,7 +1131,15 @@ def audit_isolated_stack_runtime_resources(
     )
 
     net_ls = run_sub(
-        ["docker", "network", "ls", "--filter", f"label=com.docker.compose.project={project_name}", "--format", "{{.Name}}"]
+        [
+            "docker",
+            "network",
+            "ls",
+            "--filter",
+            f"label=com.docker.compose.project={project_name}",
+            "--format",
+            "{{.Name}}",
+        ]
     )
     net_names = sorted(ln.strip() for ln in net_ls.stdout.splitlines() if ln.strip())
     inspected_networks: list[dict[str, Any]] = []
@@ -1042,7 +1147,8 @@ def audit_isolated_stack_runtime_resources(
         ninsp = run_sub(["docker", "network", "inspect", nname])
         ndata = json.loads(ninsp.stdout)[0]
         attached = sorted(
-            str(cinfo.get("Name") or "") for cinfo in (ndata.get("Containers") or {}).values()
+            str(cinfo.get("Name") or "")
+            for cinfo in (ndata.get("Containers") or {}).values()
         )
         inspected_networks.append(
             {
@@ -1060,24 +1166,36 @@ def audit_isolated_stack_runtime_resources(
         n["name"].endswith("_app_net") and n["internal"] for n in inspected_networks
     )
     edge_net_present = any(
-        n["name"].endswith("_edge_net") and not n["internal"] for n in inspected_networks
+        n["name"].endswith("_edge_net") and not n["internal"]
+        for n in inspected_networks
     )
     zero_owner_net_overlap = all(
         not n["name"].startswith(("crm-cskh-vps-staging", "crm-cskh-prod"))
         for n in inspected_networks
     )
-    networks_ok = data_net_internal and app_net_internal and edge_net_present and zero_owner_net_overlap
-
-    vol_ls = run_sub(
-        ["docker", "volume", "ls", "--format", "{{.Name}}"]
+    networks_ok = (
+        data_net_internal
+        and app_net_internal
+        and edge_net_present
+        and zero_owner_net_overlap
     )
+
+    vol_ls = run_sub(["docker", "volume", "ls", "--format", "{{.Name}}"])
     vol_names = sorted(
         ln.strip()
         for ln in vol_ls.stdout.splitlines()
         if ln.strip().startswith(f"{project_name}_")
     )
-    expected_vol_suffixes = ("_cert_data", "_db_data", "_logs", "_redis_queue_data", "_sites")
-    volumes_ok = all(f"{project_name}{sfx}" in vol_names for sfx in expected_vol_suffixes)
+    expected_vol_suffixes = (
+        "_cert_data",
+        "_db_data",
+        "_logs",
+        "_redis_queue_data",
+        "_sites",
+    )
+    volumes_ok = all(
+        f"{project_name}{sfx}" in vol_names for sfx in expected_vol_suffixes
+    )
 
     host_secret_meta = p403_tool.inspect_secret_file_bytes(
         secret_file, enforce_posix_mode=(os.name == "posix")
@@ -1085,11 +1203,23 @@ def audit_isolated_stack_runtime_resources(
     db_sec_proc = run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "db", "sh", "-c", "test -s /run/secrets/db_password && echo MOUNTED_OK"],
+            [
+                "exec",
+                "-T",
+                "db",
+                "sh",
+                "-c",
+                "test -s /run/secrets/db_password && echo MOUNTED_OK",
+            ],
         ),
         check=False,
     )
-    db_cid = run_sub(compose_cmd(env_file, ["ps", "-q", "db"])).stdout.strip().splitlines()[0].strip()
+    db_cid = (
+        run_sub(compose_cmd(env_file, ["ps", "-q", "db"]))
+        .stdout.strip()
+        .splitlines()[0]
+        .strip()
+    )
     db_env_proc = run_sub(
         ["docker", "inspect", "--format", "{{json .Config.Env}}", db_cid]
     )
@@ -1159,13 +1289,18 @@ def audit_isolated_stack_runtime_resources(
         "secrets": {
             "pass": secrets_ok,
             "host_secret_file_metadata": host_secret_meta,
-            "db_secret_mounted_at_run_secrets_db_password": "MOUNTED_OK" in db_sec_proc.stdout,
+            "db_secret_mounted_at_run_secrets_db_password": "MOUNTED_OK"
+            in db_sec_proc.stdout,
             "db_has_plaintext_root_password_env": has_plaintext_root_pw_env,
         },
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(audit_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(audit_doc, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return audit_doc
 
 
@@ -1178,11 +1313,17 @@ def rehearse_migration_x2_and_reconcile(*, env_file: Path) -> dict[str, Any]:
     run_sub(compose_cmd(env_file, ["stop", "queue-short", "queue-long", "scheduler"]))
     mig_env = dict(os.environ, MIGRATE_SITES="true")
     try:
-        before_snap = p403_tool.capture_live_snapshot(env_file, site_name, mode="dr-https")
+        before_snap = p403_tool.capture_live_snapshot(
+            env_file, site_name, mode="dr-https"
+        )
 
         t1 = time.monotonic()
         run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
         )
         mig1_sec = round(time.monotonic() - t1, 3)
@@ -1190,18 +1331,44 @@ def rehearse_migration_x2_and_reconcile(*, env_file: Path) -> dict[str, Any]:
 
         t2 = time.monotonic()
         run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
         )
         mig2_sec = round(time.monotonic() - t2, 3)
         after_2 = p403_tool.capture_live_snapshot(env_file, site_name, mode="dr-https")
     finally:
         run_sub(
-            compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "enable-scheduler"])
+            compose_cmd(
+                env_file,
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "bench",
+                    "--site",
+                    site_name,
+                    "enable-scheduler",
+                ],
+            )
         )
-        run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"]))
-        run_sub(compose_cmd(env_file, ["up", "-d", "queue-short", "queue-long", "scheduler"]))
-        wait_services_healthy(env_file, ("queue-short", "queue-long", "scheduler"), timeout_seconds=90)
+        run_sub(
+            compose_cmd(
+                env_file,
+                ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"],
+            )
+        )
+        run_sub(
+            compose_cmd(
+                env_file, ["up", "-d", "queue-short", "queue-long", "scheduler"]
+            )
+        )
+        wait_services_healthy(
+            env_file, ("queue-short", "queue-long", "scheduler"), timeout_seconds=90
+        )
 
     reconcile = p403_tool.compare_migration_snapshots(before_snap, after_1, after_2)
     return {
@@ -1324,7 +1491,9 @@ def run_uat_and_permission_checks_over_https(
         "/cskh/scorecard",
         "/cskh/sla-operations",
     ]
-    vi_diacritics_re = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.I)
+    vi_diacritics_re = re.compile(
+        r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.I
+    )
     route_results: dict[str, dict[str, Any]] = {}
     for rt in routes_15:
         cookie = stf_a_sid if rt == "/cskh/scorecard" else admin_sid
@@ -1357,7 +1526,9 @@ def run_uat_and_permission_checks_over_https(
         headers={"Cookie": stf_a_sid},
     )
 
-    q_params = urllib.parse.urlencode({"period_type": "monthly", "period_key": period_key})
+    q_params = urllib.parse.urlencode(
+        {"period_type": "monthly", "period_key": period_key}
+    )
     bod_ov_code, _, bod_ov_b = https_req(
         site_name=site_name,
         connect_host=connect_host,
@@ -1366,8 +1537,14 @@ def run_uat_and_permission_checks_over_https(
         path=f"/api/method/crm_cskh.api.reporting.get_executive_overview?{q_params}",
         headers={"Cookie": bod_sid, "Accept": "application/json"},
     )
-    bod_ov_msg = json.loads(bod_ov_b.decode("utf-8")).get("message", {}) if bod_ov_code == 200 else {}
-    formula_version_v2 = (bod_ov_msg.get("freshness") or {}).get("metric_version") == "cskh-metrics-v2"
+    bod_ov_msg = (
+        json.loads(bod_ov_b.decode("utf-8")).get("message", {})
+        if bod_ov_code == 200
+        else {}
+    )
+    formula_version_v2 = (bod_ov_msg.get("freshness") or {}).get(
+        "metric_version"
+    ) == "cskh-metrics-v2"
 
     bod_emp_code, _, bod_emp_b = https_req(
         site_name=site_name,
@@ -1391,12 +1568,20 @@ def run_uat_and_permission_checks_over_https(
     )
     golden_metrics = golden_row.get("metrics") or {}
     golden_proc = golden_metrics.get("PROCESS_SCORE") or {}
-    golden_score_val = golden_proc.get("value") if isinstance(golden_proc, dict) else golden_row.get("overall_score")
+    golden_score_val = (
+        golden_proc.get("value")
+        if isinstance(golden_proc, dict)
+        else golden_row.get("overall_score")
+    )
     golden_qa = golden_metrics.get("QA_PASS_RATE") or {}
     golden_qa_null_not_zero = (
-        golden_qa.get("value") is None if isinstance(golden_qa, dict) and golden_qa.get("denominator") == 0 else True
+        golden_qa.get("value") is None
+        if isinstance(golden_qa, dict) and golden_qa.get("denominator") == 0
+        else True
     )
-    golden_score_86_47 = golden_score_val is not None and round(float(golden_score_val), 2) == 86.47
+    golden_score_86_47 = (
+        golden_score_val is not None and round(float(golden_score_val), 2) == 86.47
+    )
 
     dd_params = urllib.parse.urlencode(
         {
@@ -1429,9 +1614,9 @@ def run_uat_and_permission_checks_over_https(
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
-        body=json.dumps({"period_type": "monthly", "period_key": period_key, "reason": "dr-uat"}).encode(
-            "utf-8"
-        ),
+        body=json.dumps(
+            {"period_type": "monthly", "period_key": period_key, "reason": "dr-uat"}
+        ).encode("utf-8"),
     )
 
     ldr_own_code, _, _ = https_req(
@@ -1577,7 +1762,11 @@ finally:
         )
     )
     mx = json.loads(
-        [ln.split("=", 1)[1] for ln in prep_proc.stdout.splitlines() if ln.startswith("DR_MATRIX_JSON=")][-1]
+        [
+            ln.split("=", 1)[1]
+            for ln in prep_proc.stdout.splitlines()
+            if ln.startswith("DR_MATRIX_JSON=")
+        ][-1]
     )
 
     # S01-S05, S19: Cross-staff Frappe REST /api/resource/* & RPC IDOR blocked (403)
@@ -1719,7 +1908,12 @@ finally:
     )
     export_id = ""
     if bod_exp_req_code == 200:
-        export_id = str(json.loads(bod_exp_req_b.decode("utf-8")).get("message", {}).get("export_id") or "")
+        export_id = str(
+            json.loads(bod_exp_req_b.decode("utf-8"))
+            .get("message", {})
+            .get("export_id")
+            or ""
+        )
     export_status_val = ""
     if export_id:
         for _ in range(30):
@@ -1733,7 +1927,8 @@ finally:
             )
             if st_c == 200:
                 export_status_val = str(
-                    json.loads(st_b.decode("utf-8")).get("message", {}).get("status") or ""
+                    json.loads(st_b.decode("utf-8")).get("message", {}).get("status")
+                    or ""
                 )
                 if export_status_val in ("completed", "failed", "revoked"):
                     break
@@ -1752,7 +1947,9 @@ finally:
             path=f"/api/method/crm_cskh.api.reporting.download_export?export_id={urllib.parse.quote(export_id)}",
             headers={"Cookie": bod_sid},
         )
-        bod_exp_raw_phones = len(PHONE_RE.findall(bod_exp_csv_b.decode("utf-8", errors="replace")))
+        bod_exp_raw_phones = len(
+            PHONE_RE.findall(bod_exp_csv_b.decode("utf-8", errors="replace"))
+        )
         s12_staff_a_exp_dl_code, _, _ = https_req(
             site_name=site_name,
             connect_host=connect_host,
@@ -1994,8 +2191,16 @@ finally:
         },
         body=idem_body,
     )
-    att1_msg = json.loads(att1_b.decode("utf-8")).get("message", {}) if att1_code == 200 else {}
-    att2_msg = json.loads(att2_b.decode("utf-8")).get("message", {}) if att2_code == 200 else {}
+    att1_msg = (
+        json.loads(att1_b.decode("utf-8")).get("message", {})
+        if att1_code == 200
+        else {}
+    )
+    att2_msg = (
+        json.loads(att2_b.decode("utf-8")).get("message", {})
+        if att2_code == 200
+        else {}
+    )
     idem_same_attempt = (
         att1_code == 200
         and att2_code == 200
@@ -2278,19 +2483,46 @@ finally:
         enq_proc = run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", enq_py, site_name],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    enq_py,
+                    site_name,
+                ],
             )
         )
         enq_meta = json.loads(
-            [ln.split("=", 1)[1] for ln in enq_proc.stdout.splitlines() if ln.startswith("MIDJOB_ENQ_JSON=")][-1]
+            [
+                ln.split("=", 1)[1]
+                for ln in enq_proc.stdout.splitlines()
+                if ln.startswith("MIDJOB_ENQ_JSON=")
+            ][-1]
         )
-        qs_cid = run_sub(compose_cmd(env_file, ["ps", "-q", "queue-short"])).stdout.strip().splitlines()[0].strip()
+        qs_cid = (
+            run_sub(compose_cmd(env_file, ["ps", "-q", "queue-short"]))
+            .stdout.strip()
+            .splitlines()[0]
+            .strip()
+        )
         run_sub(["docker", "kill", "-s", "KILL", qs_cid])
         insp_kill = run_sub(
-            ["docker", "inspect", "--format", "{{.State.Status}}:{{.State.ExitCode}}", qs_cid]
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.State.Status}}:{{.State.ExitCode}}",
+                qs_cid,
+            ]
         ).stdout.strip()
         kill_parts = insp_kill.split(":", 1)
-        kill_exit_code = int(kill_parts[1]) if len(kill_parts) > 1 and kill_parts[1].lstrip("-").isdigit() else 0
+        kill_exit_code = (
+            int(kill_parts[1])
+            if len(kill_parts) > 1 and kill_parts[1].lstrip("-").isdigit()
+            else 0
+        )
         operator_actions_log.append(
             {
                 "timestamp_utc": utc_now_iso(),
@@ -2301,7 +2533,11 @@ finally:
         )
 
         # Recreate queue-short cleanly (resets Docker RestartCount to 0) and reconcile interrupted job + queues
-        run_sub(compose_cmd(env_file, ["up", "-d", "--no-build", "--force-recreate", "queue-short"]))
+        run_sub(
+            compose_cmd(
+                env_file, ["up", "-d", "--no-build", "--force-recreate", "queue-short"]
+            )
+        )
         wait_services_healthy(env_file, ("queue-short",), timeout_seconds=90)
         operator_actions_log.append(
             {
@@ -2369,7 +2605,11 @@ finally:
             )
         )
         rec_meta = json.loads(
-            [ln.split("=", 1)[1] for ln in rec_proc.stdout.splitlines() if ln.startswith("MIDJOB_REC_JSON=")][-1]
+            [
+                ln.split("=", 1)[1]
+                for ln in rec_proc.stdout.splitlines()
+                if ln.startswith("MIDJOB_REC_JSON=")
+            ][-1]
         )
         sigkill_ok = (
             kill_exit_code == 137
@@ -2391,8 +2631,12 @@ finally:
         }
 
     t_restart = time.monotonic()
-    run_sub(compose_cmd(env_file, ["restart", "queue-short", "queue-long", "scheduler"]))
-    wait_services_healthy(env_file, ("queue-short", "queue-long", "scheduler"), timeout_seconds=90)
+    run_sub(
+        compose_cmd(env_file, ["restart", "queue-short", "queue-long", "scheduler"])
+    )
+    wait_services_healthy(
+        env_file, ("queue-short", "queue-long", "scheduler"), timeout_seconds=90
+    )
     restart_recovery_sec = round(time.monotonic() - t_restart, 2)
     operator_actions_log.append(
         {
@@ -2494,7 +2738,8 @@ finally:
         and bool(r2)
         and r1.get("sla_obligations") == r2.get("sla_obligations")
         and int(r1.get("latest_published_kpi_snapshots", 0)) > 0
-        and r1.get("latest_published_kpi_snapshots") == r2.get("latest_published_kpi_snapshots")
+        and r1.get("latest_published_kpi_snapshots")
+        == r2.get("latest_published_kpi_snapshots")
         and int(r2.get("total_append_only_kpi_snapshots", 0))
         >= int(r1.get("total_append_only_kpi_snapshots", 0))
         and r2.get("dup_sla_keys") == 0
@@ -2555,12 +2800,26 @@ finally:
     proc = run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", hooks_py, site_name],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "/home/frappe/frappe-bench/env/bin/python",
+                "-c",
+                hooks_py,
+                site_name,
+            ],
         )
     )
-    lines = [ln.split("=", 1)[1] for ln in proc.stdout.splitlines() if ln.startswith("HOOKS_STATE_JSON=")]
+    lines = [
+        ln.split("=", 1)[1]
+        for ln in proc.stdout.splitlines()
+        if ln.startswith("HOOKS_STATE_JSON=")
+    ]
     if not lines:
-        raise RuntimeError(f"Failed to parse HOOKS_STATE_JSON from backend output: {proc.stdout[:400]}")
+        raise RuntimeError(
+            f"Failed to parse HOOKS_STATE_JSON from backend output: {proc.stdout[:400]}"
+        )
     return json.loads(lines[-1])
 
 
@@ -2588,16 +2847,28 @@ def verify_tier3_http_get_apps_and_crm(
             headers={"Cookie": cookie_header, "Accept": "application/json"},
         )
     except Exception as exc:
-        get_apps_code, get_apps_raw, get_apps_error = 0, b"", f"{type(exc).__name__}: {exc}"
+        get_apps_code, get_apps_raw, get_apps_error = (
+            0,
+            b"",
+            f"{type(exc).__name__}: {exc}",
+        )
 
     get_apps_text = get_apps_raw.decode("utf-8", errors="replace")
     parsed_apps_body: Any = None
     app_names: list[str] = []
     try:
         parsed_apps_body = json.loads(get_apps_text)
-        msg = parsed_apps_body.get("message") if isinstance(parsed_apps_body, dict) else parsed_apps_body
+        msg = (
+            parsed_apps_body.get("message")
+            if isinstance(parsed_apps_body, dict)
+            else parsed_apps_body
+        )
         if isinstance(msg, list):
-            app_names = [str(item.get("name")) for item in msg if isinstance(item, dict) and item.get("name")]
+            app_names = [
+                str(item.get("name"))
+                for item in msg
+                if isinstance(item, dict) and item.get("name")
+            ]
     except Exception:
         parsed_apps_body = None
 
@@ -2616,7 +2887,9 @@ def verify_tier3_http_get_apps_and_crm(
         and (not require_crm_in_get_apps or "crm" in app_names)
     )
     if expect_crm_cskh_in_get_apps is not None:
-        get_apps_ok = get_apps_ok and (("crm_cskh" in app_names) is bool(expect_crm_cskh_in_get_apps))
+        get_apps_ok = get_apps_ok and (
+            ("crm_cskh" in app_names) is bool(expect_crm_cskh_in_get_apps)
+        )
 
     crm_code: int | None = None
     crm_error: str | None = None
@@ -2652,7 +2925,9 @@ def verify_tier3_http_get_apps_and_crm(
         )
         crm_ok = crm_error is None and crm_code == 200 and has_valid_crm_html
         if expect_crm_sidebar_bridge is not None:
-            crm_ok = crm_ok and (has_crm_sidebar_bridge is bool(expect_crm_sidebar_bridge))
+            crm_ok = crm_ok and (
+                has_crm_sidebar_bridge is bool(expect_crm_sidebar_bridge)
+            )
 
     return {
         "get_apps_http": get_apps_code,
@@ -2713,10 +2988,18 @@ def execute_tier3_app_image_switch_sequence(
     cur_env["APP_IMAGE"] = target_img
     cur_env["PULL_POLICY"] = (
         "never"
-        if (target_img.startswith("sha256:") or target_img.endswith(":local") or "@sha256:" in target_img)
+        if (
+            target_img.startswith("sha256:")
+            or target_img.endswith(":local")
+            or "@sha256:" in target_img
+        )
         else "missing"
     )
-    env_file.write_text("\n".join(f"{k}={v}" for k, v in cur_env.items()) + "\n", encoding="utf-8", newline="\n")
+    env_file.write_text(
+        "\n".join(f"{k}={v}" for k, v in cur_env.items()) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     if os.name == "posix":
         os.chmod(env_file, 0o600)
     executed_steps.append("switch_app_image")
@@ -2729,14 +3012,32 @@ def execute_tier3_app_image_switch_sequence(
     run_sub(
         compose_cmd(
             env_file,
-            ["run", "--rm", "--no-deps", "backend", "bench", "--site", site_name, "clear-cache"],
+            [
+                "run",
+                "--rm",
+                "--no-deps",
+                "backend",
+                "bench",
+                "--site",
+                site_name,
+                "clear-cache",
+            ],
         )
     )
     executed_steps.append("clear_cache_oneshot_target_image")
     run_sub(
         compose_cmd(
             env_file,
-            ["run", "--rm", "--no-deps", "backend", "bench", "--site", site_name, "clear-website-cache"],
+            [
+                "run",
+                "--rm",
+                "--no-deps",
+                "backend",
+                "bench",
+                "--site",
+                site_name,
+                "clear-website-cache",
+            ],
         )
     )
     executed_steps.append("clear_website_cache_oneshot_target_image")
@@ -2807,7 +3108,13 @@ def rehearse_rollback_tiers_over_https(
     https_port = int(env.get("HTTPS_PUBLISH_PORT", "18443"))
     decision_tree_log: list[dict[str, Any]] = []
 
-    def log_decision(step_id: str, node_question: str, decision: str, action: str, outcome: dict[str, Any]) -> None:
+    def log_decision(
+        step_id: str,
+        node_question: str,
+        decision: str,
+        action: str,
+        outcome: dict[str, Any],
+    ) -> None:
         decision_tree_log.append(
             {
                 "timestamp_utc": utc_now_iso(),
@@ -2821,7 +3128,9 @@ def rehearse_rollback_tiers_over_https(
 
     users = seed_info["users"]
     period_key = seed_info["period_key"]
-    q_params = urllib.parse.urlencode({"period_type": "monthly", "period_key": period_key})
+    q_params = urllib.parse.urlencode(
+        {"period_type": "monthly", "period_key": period_key}
+    )
 
     _, bod_sid, _, _ = https_login_session(
         site_name=site_name,
@@ -2846,10 +3155,25 @@ def rehearse_rollback_tiers_over_https(
     run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "bench", "--site", site_name, "set-config", "cskh_p3_enabled", "false"],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "bench",
+                "--site",
+                site_name,
+                "set-config",
+                "cskh_p3_enabled",
+                "false",
+            ],
         )
     )
-    run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"]))
+    run_sub(
+        compose_cmd(
+            env_file,
+            ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"],
+        )
+    )
     kill_p3_code, _, _ = https_req(
         site_name=site_name,
         connect_host=connect_host,
@@ -2869,10 +3193,25 @@ def rehearse_rollback_tiers_over_https(
     run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "bench", "--site", site_name, "set-config", "cskh_p3_enabled", "true"],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "bench",
+                "--site",
+                site_name,
+                "set-config",
+                "cskh_p3_enabled",
+                "true",
+            ],
         )
     )
-    run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"]))
+    run_sub(
+        compose_cmd(
+            env_file,
+            ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"],
+        )
+    )
     recover_p3_code, _, _ = https_req(
         site_name=site_name,
         connect_host=connect_host,
@@ -2887,7 +3226,12 @@ def rehearse_rollback_tiers_over_https(
         "Is the defect isolated to P3 reporting/SLA without PII leak or core P1/P2 corruption?",
         "YES -> Apply Tier 1 feature flag disable (cskh_p3_enabled=false) while preserving P1/P2 writes",
         "bench --site <site> set-config cskh_p3_enabled false && clear-cache",
-        {"p3_http": kill_p3_code, "p1_my_list_http": kill_p1_code, "reenabled_p3_http": recover_p3_code, "pass": tier1_ok},
+        {
+            "p3_http": kill_p3_code,
+            "p1_my_list_http": kill_p1_code,
+            "reenabled_p3_http": recover_p3_code,
+            "pass": tier1_ok,
+        },
     )
 
     # --- Pre-check: Immutable digest parity guard (never treated as application rollback itself) ---
@@ -2948,7 +3292,9 @@ def rehearse_rollback_tiers_over_https(
     if n_minus_1_image.strip():
         n1_img = n_minus_1_image.strip()
         if n1_img == candidate_n_image:
-            raise ValueError("Refusing Tier 3 rehearsal: --n-minus-1-image must be distinct from candidate N image")
+            raise ValueError(
+                "Refusing Tier 3 rehearsal: --n-minus-1-image must be distinct from candidate N image"
+            )
 
         t_t3 = time.monotonic()
         marker_py = r"""
@@ -2985,15 +3331,30 @@ finally:
         ins_proc = run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", marker_py, site_name, "insert"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    marker_py,
+                    site_name,
+                    "insert",
+                ],
             )
         )
         n_meta = json.loads(
-            [ln.split("=", 1)[1] for ln in ins_proc.stdout.splitlines() if ln.startswith("TIER3_MARKER_JSON=")][-1]
+            [
+                ln.split("=", 1)[1]
+                for ln in ins_proc.stdout.splitlines()
+                if ln.startswith("TIER3_MARKER_JSON=")
+            ][-1]
         )
 
         # Warm & capture Candidate N Redis `app_hooks` and live HTTP `get_apps` + `/crm` BEFORE Tier 3 rollback
-        pre_n_hooks = inspect_site_app_hooks_state(env_file=env_file, site_name=site_name)
+        pre_n_hooks = inspect_site_app_hooks_state(
+            env_file=env_file, site_name=site_name
+        )
         pre_n_http_staff = verify_tier3_http_get_apps_and_crm(
             site_name=site_name,
             connect_host=connect_host,
@@ -3026,11 +3387,24 @@ finally:
         ver_proc = run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", marker_py, site_name, "verify"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    marker_py,
+                    site_name,
+                    "verify",
+                ],
             )
         )
         n1_meta = json.loads(
-            [ln.split("=", 1)[1] for ln in ver_proc.stdout.splitlines() if ln.startswith("TIER3_MARKER_JSON=")][-1]
+            [
+                ln.split("=", 1)[1]
+                for ln in ver_proc.stdout.splitlines()
+                if ln.startswith("TIER3_MARKER_JSON=")
+            ][-1]
         )
 
         # Re-authenticate business actors Staff A & BOD on rolled-back N-1 stack over HTTPS
@@ -3074,7 +3448,9 @@ finally:
             require_crm_in_get_apps=False,
             check_crm_page=False,
         )
-        post_n1_hooks = inspect_site_app_hooks_state(env_file=env_file, site_name=site_name)
+        post_n1_hooks = inspect_site_app_hooks_state(
+            env_file=env_file, site_name=site_name
+        )
 
         n1_stf_api, _, _ = https_req(
             site_name=site_name,
@@ -3148,10 +3524,16 @@ finally:
             "frappe_version_before_on_n": n_meta.get("frappe_version"),
             "frappe_version_after_on_n_minus_1": n1_meta.get("frappe_version"),
             "db_schema_downgraded": False,
-            "post_deploy_n_record_preserved_on_n_minus_1": bool(n1_meta.get("marker_preserved")),
-            "six_app_containers_digest_verified_on_n_minus_1": n1_dig_json.get("status") == "PASS",
-            "executed_step_sequence": n_to_n1_switch.get("executed_steps", []) + ["verify_http_get_apps_and_crm"],
-            "post_traffic_clear_cache_executed": n_to_n1_switch.get("post_traffic_clear_cache_executed"),
+            "post_deploy_n_record_preserved_on_n_minus_1": bool(
+                n1_meta.get("marker_preserved")
+            ),
+            "six_app_containers_digest_verified_on_n_minus_1": n1_dig_json.get("status")
+            == "PASS",
+            "executed_step_sequence": n_to_n1_switch.get("executed_steps", [])
+            + ["verify_http_get_apps_and_crm"],
+            "post_traffic_clear_cache_executed": n_to_n1_switch.get(
+                "post_traffic_clear_cache_executed"
+            ),
             "pre_rollback_n_hooks": pre_n_hooks,
             "pre_rollback_n_http_staff": pre_n_http_staff,
             "post_rollback_n_minus_1_hooks": post_n1_hooks,
@@ -3161,7 +3543,9 @@ finally:
             "n_minus_1_staff_my_list_http": n1_stf_api,
             "n_minus_1_staff_ui_http": n1_stf_ui,
             "n_minus_1_bod_overview_http": n1_bod_api,
-            "n_minus_1_invariants_status": n1_health.get("business_invariants", {}).get("status"),
+            "n_minus_1_invariants_status": n1_health.get("business_invariants", {}).get(
+                "status"
+            ),
             "rollback_rto_seconds": t3_elapsed,
             "pass": tier3_ok,
         }
@@ -3177,7 +3561,16 @@ finally:
         run_sub(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", marker_py, site_name, "cleanup"],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    marker_py,
+                    site_name,
+                    "cleanup",
+                ],
             )
         )
         run_sub(compose_cmd(env_file, ["stop", *APP_RUNTIME_SERVICES]))
@@ -3185,21 +3578,66 @@ finally:
         cur_env_back["APP_IMAGE"] = candidate_n_image
         cur_env_back["PULL_POLICY"] = (
             "never"
-            if (candidate_n_image.startswith("sha256:") or candidate_n_image.endswith(":local") or "@sha256:" in candidate_n_image)
+            if (
+                candidate_n_image.startswith("sha256:")
+                or candidate_n_image.endswith(":local")
+                or "@sha256:" in candidate_n_image
+            )
             else "missing"
         )
-        env_file.write_text("\n".join(f"{k}={v}" for k, v in cur_env_back.items()) + "\n", encoding="utf-8", newline="\n")
+        env_file.write_text(
+            "\n".join(f"{k}={v}" for k, v in cur_env_back.items()) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         if os.name == "posix":
             os.chmod(env_file, 0o600)
         run_sub(compose_cmd(env_file, ["run", "--rm", "configurator"]))
         mig_env_restore_n = dict(os.environ, MIGRATE_SITES="true")
         run_sub(
-            compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env_restore_n,
         )
-        run_sub(compose_cmd(env_file, ["run", "--rm", "--no-deps", "backend", "bench", "--site", site_name, "clear-cache"]))
-        run_sub(compose_cmd(env_file, ["run", "--rm", "--no-deps", "backend", "bench", "--site", site_name, "clear-website-cache"]))
-        run_sub(compose_cmd(env_file, ["up", "-d", "--no-build", "--force-recreate", *APP_RUNTIME_SERVICES]))
+        run_sub(
+            compose_cmd(
+                env_file,
+                [
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "backend",
+                    "bench",
+                    "--site",
+                    site_name,
+                    "clear-cache",
+                ],
+            )
+        )
+        run_sub(
+            compose_cmd(
+                env_file,
+                [
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "backend",
+                    "bench",
+                    "--site",
+                    site_name,
+                    "clear-website-cache",
+                ],
+            )
+        )
+        run_sub(
+            compose_cmd(
+                env_file,
+                ["up", "-d", "--no-build", "--force-recreate", *APP_RUNTIME_SERVICES],
+            )
+        )
         wait_services_healthy(env_file, APP_RUNTIME_SERVICES, timeout_seconds=120)
         wait_https_ingress_ready(
             site_name=site_name,
@@ -3233,11 +3671,23 @@ print("DR_BACKUP_JSON=" + json.dumps({"db_now": db_now, "sql": sql_f, "pub": pub
     bk_proc = run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", backup_py, site_name],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "/home/frappe/frappe-bench/env/bin/python",
+                "-c",
+                backup_py,
+                site_name,
+            ],
         )
     )
     bk_info = json.loads(
-        [ln.split("=", 1)[1] for ln in bk_proc.stdout.splitlines() if ln.startswith("DR_BACKUP_JSON=")][-1]
+        [
+            ln.split("=", 1)[1]
+            for ln in bk_proc.stdout.splitlines()
+            if ln.startswith("DR_BACKUP_JSON=")
+        ][-1]
     )
     time.sleep(1.5)
 
@@ -3262,7 +3712,15 @@ finally:
     run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", mutate_py, site_name],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "/home/frappe/frappe-bench/env/bin/python",
+                "-c",
+                mutate_py,
+                site_name,
+            ],
         )
     )
 
@@ -3300,19 +3758,44 @@ subprocess.check_call([
     run_sub(
         compose_cmd(
             env_file,
-            ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", restore_py],
+            [
+                "exec",
+                "-T",
+                "backend",
+                "/home/frappe/frappe-bench/env/bin/python",
+                "-c",
+                restore_py,
+            ],
         ),
         input=json.dumps({**bk_info, "site": site_name, "db_pw": db_root_pw}),
     )
     mig_env = dict(os.environ, MIGRATE_SITES="true")
     run_sub(
-        compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+        compose_cmd(
+            env_file,
+            ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+            profile_migrate=True,
+        ),
         env=mig_env,
     )
-    run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "enable-scheduler"]))
-    run_sub(compose_cmd(env_file, ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"]))
-    run_sub(compose_cmd(env_file, ["up", "-d", "queue-short", "queue-long", "scheduler"]))
-    wait_services_healthy(env_file, ("queue-short", "queue-long", "scheduler"), timeout_seconds=90)
+    run_sub(
+        compose_cmd(
+            env_file,
+            ["exec", "-T", "backend", "bench", "--site", site_name, "enable-scheduler"],
+        )
+    )
+    run_sub(
+        compose_cmd(
+            env_file,
+            ["exec", "-T", "backend", "bench", "--site", site_name, "clear-cache"],
+        )
+    )
+    run_sub(
+        compose_cmd(env_file, ["up", "-d", "queue-short", "queue-long", "scheduler"])
+    )
+    wait_services_healthy(
+        env_file, ("queue-short", "queue-long", "scheduler"), timeout_seconds=90
+    )
     tier4_restore_sec = round(time.monotonic() - t_restore, 2)
 
     # Measure point-in-time delta IMMEDIATELY after restore + migrator before any new cron KPI runs
@@ -3335,10 +3818,14 @@ subprocess.check_call([
         ]
     )
     post_delta = json.loads(immediate_delta_proc.stdout)["data_loss_window_delta"]
-    all_post_deltas_zero = all(int(v) == 0 for k, v in post_delta.items() if k != "since_utc")
+    all_post_deltas_zero = all(
+        int(v) == 0 for k, v in post_delta.items() if k != "since_utc"
+    )
 
     # Re-run cron jobs once so post-restore healthcheck has fresh Scheduled Job Log records at grace=0
-    rehearse_worker_restart_and_cron_retry(env_file=env_file, include_mid_job_sigkill=False)
+    rehearse_worker_restart_and_cron_retry(
+        env_file=env_file, include_mid_job_sigkill=False
+    )
 
     post_health_proc = run_sub(
         [
@@ -3428,7 +3915,9 @@ subprocess.check_call([
         "digest_parity_preflight_guard": {
             "matching_digest_status": dig_ok_json.get("status"),
             "inspected_services_count": len(
-                dig_ok_json.get("container_digest_parity", {}).get("inspected_services", {})
+                dig_ok_json.get("container_digest_parity", {}).get(
+                    "inspected_services", {}
+                )
             ),
             "wrong_digest_rejected_exit_code": dig_bad_proc.returncode,
             "note": "Preflight digest guard only — NOT a substitute for Tier 3 application image rollback",
@@ -3462,7 +3951,9 @@ def run_full_rehearsal(
     browser_report_out: Path | None = None,
     runtime_audit_out: Path | None = None,
 ) -> int:
-    run_id = run_id or (datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3))
+    run_id = run_id or (
+        datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
+    )
     project_name = f"crm-cskh-dr-https-{run_id}"
     http_port = pick_free_loopback_port(18081)
     https_port = pick_free_loopback_port(18443)
@@ -3515,7 +4006,9 @@ def run_full_rehearsal(
                 "SITE_NAME": site_name,
                 "SITES_RULE": f"Host(`{site_name}`)",
                 "APP_IMAGE": app_image,
-                "PULL_POLICY": "never" if (app_image.startswith("sha256:") or "@sha256:" in app_image) else "missing",
+                "PULL_POLICY": "never"
+                if (app_image.startswith("sha256:") or "@sha256:" in app_image)
+                else "missing",
                 "INFRA_PULL_POLICY": "missing",
                 "INGRESS_BIND_IP": "127.0.0.1",
                 "HTTP_PUBLISH_PORT": str(http_port),
@@ -3524,7 +4017,11 @@ def run_full_rehearsal(
             }
         )
         assert_isolated_from_owner_stack(tpl, env_file)
-        env_file.write_text("\n".join(f"{k}={v}" for k, v in tpl.items()) + "\n", encoding="utf-8", newline="\n")
+        env_file.write_text(
+            "\n".join(f"{k}={v}" for k, v in tpl.items()) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         if os.name == "posix":
             os.chmod(env_file, 0o600)
 
@@ -3543,7 +4040,9 @@ def run_full_rehearsal(
             "duration_seconds": boot_sec,
             "tls_provisioning": {
                 "cert_volume": boot_res["tls_provisioning"]["cert_volume"],
-                "ca_key_deleted_immediately": boot_res["tls_provisioning"]["ca_key_deleted_immediately"],
+                "ca_key_deleted_immediately": boot_res["tls_provisioning"][
+                    "ca_key_deleted_immediately"
+                ],
                 "server_key_mode": boot_res["tls_provisioning"]["server_key_mode"],
             },
             "https_smoke": boot_res["https_smoke"],
@@ -3583,11 +4082,17 @@ def run_full_rehearsal(
                 "duration_seconds": browser_res.get("duration_seconds"),
                 "browser_engine": browser_res.get("browser_engine"),
                 "transport": browser_res.get("transport"),
-                "administrator_used_for_business_journeys": browser_res.get("administrator_used_for_business_journeys"),
+                "administrator_used_for_business_journeys": browser_res.get(
+                    "administrator_used_for_business_journeys"
+                ),
                 "cases_total": browser_res.get("cases_total"),
                 "cases_passed": browser_res.get("cases_passed"),
                 "failed_cases": [
-                    {"acceptance_id": c.get("acceptance_id"), "actual": c.get("actual"), "evidence": c.get("redacted_evidence")}
+                    {
+                        "acceptance_id": c.get("acceptance_id"),
+                        "actual": c.get("actual"),
+                        "evidence": c.get("redacted_evidence"),
+                    }
                     for c in (browser_res.get("cases") or [])
                     if c.get("status") != "PASS"
                 ],
@@ -3608,7 +4113,9 @@ def run_full_rehearsal(
         )
         report["phases"]["rollback_tiers_https"] = rollback_res
 
-        all_phases_ok = all(p.get("status") == "PASS" for p in report["phases"].values())
+        all_phases_ok = all(
+            p.get("status") == "PASS" for p in report["phases"].values()
+        )
         report["status"] = "PASS" if all_phases_ok else "FAIL"
     except Exception as exc:
         report["status"] = "FAIL"
@@ -3616,7 +4123,11 @@ def run_full_rehearsal(
     finally:
         if stack_started and env_file.exists():
             td = subprocess.run(
-                compose_cmd(env_file, ["down", "--volumes", "--remove-orphans"], profile_migrate=True),
+                compose_cmd(
+                    env_file,
+                    ["down", "--volumes", "--remove-orphans"],
+                    profile_migrate=True,
+                ),
                 capture_output=True,
                 text=True,
             )
@@ -3649,10 +4160,15 @@ def run_full_rehearsal(
             report["status"] = "FAIL"
 
     raw_json = json.dumps(report, indent=2, ensure_ascii=False)
-    scrubbed = health_tool.redact_payload_text(
-        p403_tool.redact_sensitive(scrubber.scrub(raw_json), extra_secrets=secret_list),
-        extra_secrets=secret_list,
-    ) + "\n"
+    scrubbed = (
+        health_tool.redact_payload_text(
+            p403_tool.redact_sensitive(
+                scrubber.scrub(raw_json), extra_secrets=secret_list
+            ),
+            extra_secrets=secret_list,
+        )
+        + "\n"
+    )
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(scrubbed, encoding="utf-8", newline="\n")
     sys.stdout.write(scrubbed)
@@ -3682,7 +4198,9 @@ def _cmd_up(args: argparse.Namespace) -> int:
             "SITE_NAME": args.site_name,
             "SITES_RULE": f"Host(`{args.site_name}`)",
             "APP_IMAGE": args.app_image,
-            "PULL_POLICY": "never" if args.app_image.startswith("sha256:") else "missing",
+            "PULL_POLICY": "never"
+            if args.app_image.startswith("sha256:")
+            else "missing",
             "INFRA_PULL_POLICY": "missing",
             "INGRESS_BIND_IP": args.bind_ip,
             "HTTP_PUBLISH_PORT": str(args.http_port),
@@ -3690,8 +4208,14 @@ def _cmd_up(args: argparse.Namespace) -> int:
             "DB_PASSWORD_SECRETS_FILE": str(secret_file),
         }
     )
-    assert_isolated_from_owner_stack(tpl, env_file, allow_private_bind=args.allow_private_bind)
-    env_file.write_text("\n".join(f"{k}={v}" for k, v in tpl.items()) + "\n", encoding="utf-8", newline="\n")
+    assert_isolated_from_owner_stack(
+        tpl, env_file, allow_private_bind=args.allow_private_bind
+    )
+    env_file.write_text(
+        "\n".join(f"{k}={v}" for k, v in tpl.items()) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     if os.name == "posix":
         os.chmod(env_file, 0o600)
 
@@ -3736,14 +4260,29 @@ def _cmd_up(args: argparse.Namespace) -> int:
 
 
 def _cmd_down(args: argparse.Namespace) -> int:
-    env_file = (args.state_dir.resolve() / "staging-dr-https.env") if args.state_dir else args.env_file.resolve()
+    env_file = (
+        (args.state_dir.resolve() / "staging-dr-https.env")
+        if args.state_dir
+        else args.env_file.resolve()
+    )
     env = p403_tool.parse_env_file(env_file)
     assert_isolated_from_owner_stack(env, env_file, allow_private_bind=True)
-    run_sub(compose_cmd(env_file, ["down", "--volumes", "--remove-orphans"], profile_migrate=True))
+    run_sub(
+        compose_cmd(
+            env_file, ["down", "--volumes", "--remove-orphans"], profile_migrate=True
+        )
+    )
     if args.state_dir and args.remove_state_dir:
         shutil.rmtree(args.state_dir.resolve(), ignore_errors=True)
     sys.stdout.write(
-        json.dumps({"timestamp_utc": utc_now_iso(), "status": "TORN_DOWN", "project_name": env["COMPOSE_PROJECT_NAME"]}, indent=2)
+        json.dumps(
+            {
+                "timestamp_utc": utc_now_iso(),
+                "status": "TORN_DOWN",
+                "project_name": env["COMPOSE_PROJECT_NAME"],
+            },
+            indent=2,
+        )
         + "\n"
     )
     return 0
@@ -3758,14 +4297,22 @@ def _load_state_bundle(state_dir: Path) -> tuple[Path, Path, Path, dict[str, Any
     return env_file, ca_crt_path, secret_file, creds
 
 
-def _write_or_print_scrubbed(res: dict[str, Any], secret_list: list[str], out_path: Path | None) -> int:
+def _write_or_print_scrubbed(
+    res: dict[str, Any], secret_list: list[str], out_path: Path | None
+) -> int:
     scrubber = smoke_lib.SmokeLogger()
     for s in secret_list:
         scrubber.register_secret(s, "<REDACTED_SECRET>")
-    txt = health_tool.redact_payload_text(
-        p403_tool.redact_sensitive(scrubber.scrub(json.dumps(res, indent=2, ensure_ascii=False)), extra_secrets=secret_list),
-        extra_secrets=secret_list,
-    ) + "\n"
+    txt = (
+        health_tool.redact_payload_text(
+            p403_tool.redact_sensitive(
+                scrubber.scrub(json.dumps(res, indent=2, ensure_ascii=False)),
+                extra_secrets=secret_list,
+            ),
+            extra_secrets=secret_list,
+        )
+        + "\n"
+    )
     if out_path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(txt, encoding="utf-8", newline="\n")
@@ -3773,49 +4320,35 @@ def _write_or_print_scrubbed(res: dict[str, Any], secret_list: list[str], out_pa
     return 0 if res.get("status") == "PASS" else 2
 
 
-LOCKED_CANDIDATE_DIGEST_V1_4 = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:693a3cdcc758dab64b3ac61d8e6f066581d94b362c9649d709684b72d7d0a2e6"
-)
+LOCKED_CANDIDATE_DIGEST_V1_4 = "ghcr.io/nobita6986/crm-cskh@sha256:693a3cdcc758dab64b3ac61d8e6f066581d94b362c9649d709684b72d7d0a2e6"
 DEFAULT_G18_THRESHOLDS_V1_4_PATH = OPS_DIR / "g18_slo_thresholds_v1_4.json"
 LOCKED_G18_THRESHOLDS_V1_4_SHA256 = (
     "e9fde1a0e796a4f30651689c02384fb07051ab6adcaf368e5c336122f4ec54e7"
 )
 CURRENT_CANDIDATE_SOURCE_SHA = "3c040c85a44c4ad37e9d9152b5630a4596e593ee"
-CURRENT_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:ba68cd229ea3f3dc2566017e13251387b3fe398196acd4880a2a184201a00be8"
-)
+CURRENT_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:ba68cd229ea3f3dc2566017e13251387b3fe398196acd4880a2a184201a00be8"
 CURRENT_CANDIDATE_OCI_CONFIG_DIGEST = (
     "sha256:672a97898574e404b66c7083107bbaac3c626ee658e63ab184fd6248b0aa335d"
 )
 NEXT_CANDIDATE_SOURCE_SHA = "c9050c3d4b8ec34eadbd0fa678fb4d1af43dd5ee"
-NEXT_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:61a370943baf6f85bb8bdd883f724ce831c8c78750af3d00643b5a10e8eb7464"
-)
+NEXT_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:61a370943baf6f85bb8bdd883f724ce831c8c78750af3d00643b5a10e8eb7464"
 REMEDIATED_BG01_CANDIDATE_SOURCE_SHA = "1b4b2dfc45f7b780b22d5864d0bf10ecf209fec6"
-REMEDIATED_BG01_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:f62e95b15382fb70166ff9fd29addc91b56515b6d84714a85a99ffb0fdad649a"
-)
+REMEDIATED_BG01_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:f62e95b15382fb70166ff9fd29addc91b56515b6d84714a85a99ffb0fdad649a"
 REMEDIATED_BG01_CANDIDATE_OCI_CONFIG_DIGEST = (
     "sha256:4893716ef2351898b45c28e902281708f5ede22ed5a613ad759e729bf830731b"
 )
 HISTORICAL_BG02_SLO_20FD981B_SOURCE_SHA = "dbe3fe66e568dce7bbef096c9aa3c56c91234f7b"
-HISTORICAL_BG02_SLO_20FD981B_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:20fd981bc34e665b52536d09fd01ec6405638707a439048c5b6602a887d5607b"
-)
+HISTORICAL_BG02_SLO_20FD981B_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:20fd981bc34e665b52536d09fd01ec6405638707a439048c5b6602a887d5607b"
 HISTORICAL_BG02_SLO_20FD981B_OCI_CONFIG_DIGEST = (
     "sha256:845fb4fdbd963fb326b4cadc7b0d041827274ade6cd51356fd3830513dafd887"
 )
 REMEDIATED_BG02_SLO_CANDIDATE_SOURCE_SHA = "6bd8c66306825a7fdd1a04c2421969d40627b5eb"
-REMEDIATED_BG02_SLO_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:d139f4a8a52cb07a70369acbf3f77e1bc490219c784ed679e2dc96bb0f25d544"
-)
+REMEDIATED_BG02_SLO_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:d139f4a8a52cb07a70369acbf3f77e1bc490219c784ed679e2dc96bb0f25d544"
 REMEDIATED_BG02_SLO_CANDIDATE_OCI_CONFIG_DIGEST = (
     "sha256:119785135d3ab2652b0c026cd4185b8397a619b154509ebad16d63d97127a922"
 )
 POST_602EB0E_CANDIDATE_SOURCE_SHA = "53c0d619a47686b78567b5dad6dc05aa0afd7226"
-POST_602EB0E_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:d3e35f813b7de9b8bcd0ef5b03d2827efe8d8c78d2cdeef9c4aa8ee393096b2e"
-)
+POST_602EB0E_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:d3e35f813b7de9b8bcd0ef5b03d2827efe8d8c78d2cdeef9c4aa8ee393096b2e"
 POST_602EB0E_CANDIDATE_OCI_CONFIG_DIGEST = (
     "sha256:628be65e5074558c52912ff85df5293f7730e0c822054e0d49124eb06399b0e6"
 )
@@ -3853,13 +4386,17 @@ def _is_eligible_s1_slo_v1_candidate_digest(
         return True
     if (
         isinstance(owner_approval_doc, dict)
-        and owner_approval_doc.get("schema_version") == s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
-        and str(owner_approval_doc.get("approved_image_digest") or "").strip() == clean_digest
+        and owner_approval_doc.get("schema_version")
+        == s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
+        and str(owner_approval_doc.get("approved_image_digest") or "").strip()
+        == clean_digest
         and str(owner_approval_doc.get("slo_spec_sha256") or "").strip().lower()
         == LOCKED_P4_S1_SLO_SPEC_SHA256
     ):
         return True
     return False
+
+
 REQUIRED_COVER_INDEX_NAME = "idx_cskh_attempt_ownevt_cover"
 REQUIRED_COVER_INDEX_COLUMNS = (
     "ownership_event",
@@ -3919,7 +4456,9 @@ OWNER_TICKET_V1_4_PROPOSED_SLOS: dict[str, dict[str, Any]] = {
 }
 
 
-def capture_readonly_live_stack_snapshot(live_project_name: str = "crm-cskh-vps-staging") -> dict[str, Any]:
+def capture_readonly_live_stack_snapshot(
+    live_project_name: str = "crm-cskh-vps-staging",
+) -> dict[str, Any]:
     """Read-only `docker ps` + `docker inspect` snapshot of the live serving stack (zero mutation)."""
     ps_proc = run_sub(
         [
@@ -3954,35 +4493,54 @@ def capture_readonly_live_stack_snapshot(live_project_name: str = "crm-cskh-vps-
                     "restart_count": int(item.get("RestartCount") or 0),
                 }
             )
-    containers.sort(key=lambda r: (str(r.get("service") or ""), str(r.get("name") or "")))
-    daemon_containers = [c for c in containers if c.get("service") not in {"configurator", "migrator"}]
+    containers.sort(
+        key=lambda r: (str(r.get("service") or ""), str(r.get("name") or ""))
+    )
+    daemon_containers = [
+        c for c in containers if c.get("service") not in {"configurator", "migrator"}
+    ]
     return {
         "timestamp_utc": utc_now_iso(),
         "live_project_name": live_project_name,
         "container_count": len(containers),
         "daemon_container_count": len(daemon_containers),
-        "all_running": bool(daemon_containers) and all(c.get("status") == "running" for c in daemon_containers),
+        "all_running": bool(daemon_containers)
+        and all(c.get("status") == "running" for c in daemon_containers),
         "containers": containers,
     }
 
 
-def compare_live_stack_preservation(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+def compare_live_stack_preservation(
+    before: dict[str, Any], after: dict[str, Any]
+) -> dict[str, Any]:
     """Verify zero mutation on the live serving stack between pre-drill and post-drill snapshots."""
     before_map = {str(c.get("name")): c for c in (before.get("containers") or [])}
     after_map = {str(c.get("name")): c for c in (after.get("containers") or [])}
     deltas: list[str] = []
     if sorted(before_map) != sorted(after_map):
-        deltas.append(f"container_set_changed: before={sorted(before_map)} after={sorted(after_map)}")
+        deltas.append(
+            f"container_set_changed: before={sorted(before_map)} after={sorted(after_map)}"
+        )
     for cname, b_row in sorted(before_map.items()):
         a_row = after_map.get(cname)
         if not a_row:
             continue
-        for field in ("id", "image", "config_image", "status", "started_at", "restart_count"):
+        for field in (
+            "id",
+            "image",
+            "config_image",
+            "status",
+            "started_at",
+            "restart_count",
+        ):
             if b_row.get(field) != a_row.get(field):
                 deltas.append(
                     f"{cname}.{field}: before={b_row.get(field)!r} after={a_row.get(field)!r}"
                 )
-        if b_row.get("service") not in {"configurator", "migrator"} and a_row.get("status") != "running":
+        if (
+            b_row.get("service") not in {"configurator", "migrator"}
+            and a_row.get("status") != "running"
+        ):
             deltas.append(f"{cname}.status_not_running={a_row.get('status')!r}")
     zero_mutation = bool(before_map) and not deltas
     return {
@@ -4023,8 +4581,14 @@ def verify_staging_candidate_scope_and_key_guard(
 ) -> dict[str, Any]:
     """Enforce Staging candidate verification scope; keep `production_candidate = BLOCKED` on G04 and ban rehearsal keys."""
     clean_img = str(app_image or "").strip()
-    if not clean_img or "BLOCKED" in clean_img.upper() or clean_img.endswith("@sha256:" + ("0" * 64)):
-        raise ValueError(f"Refusing empty, placeholder, or BLOCKED candidate image reference: {app_image!r}")
+    if (
+        not clean_img
+        or "BLOCKED" in clean_img.upper()
+        or clean_img.endswith("@sha256:" + ("0" * 64))
+    ):
+        raise ValueError(
+            f"Refusing empty, placeholder, or BLOCKED candidate image reference: {app_image!r}"
+        )
     if allow_local_image_id_for_drill and LOCAL_IMAGE_ID_RE.match(clean_img):
         pass
     elif not IMMUTABLE_REGISTRY_DIGEST_RE.match(clean_img):
@@ -4043,8 +4607,14 @@ def verify_staging_candidate_scope_and_key_guard(
     if promotion_manifest is not None:
         m_scope = str(promotion_manifest.get("environment_scope") or "").strip()
         m_rel = str(promotion_manifest.get("release_id") or "").strip().lower()
-        m_fp = str(promotion_manifest.get("public_key_fingerprint_sha256") or "").strip().lower()
-        if m_scope == CI_REHEARSAL_SCOPE or m_rel.startswith(("ghcr-rehearsal-", "ci-rehearsal-")):
+        m_fp = (
+            str(promotion_manifest.get("public_key_fingerprint_sha256") or "")
+            .strip()
+            .lower()
+        )
+        if m_scope == CI_REHEARSAL_SCOPE or m_rel.startswith(
+            ("ghcr-rehearsal-", "ci-rehearsal-")
+        ):
             raise ValueError(
                 "Refusing CI rehearsal manifest (environment_scope='ci_ephemeral_rehearsal') "
                 "to approve or promote production_candidate"
@@ -4066,7 +4636,9 @@ def verify_staging_candidate_scope_and_key_guard(
             promotion_public_key_pem = promotion_public_key_path.read_bytes()
 
     if promotion_public_key_pem is not None:
-        checked_key_fp = _normalize_ed25519_public_key_fingerprint(promotion_public_key_pem)
+        checked_key_fp = _normalize_ed25519_public_key_fingerprint(
+            promotion_public_key_pem
+        )
         if checked_key_fp in KNOWN_REHEARSAL_PUBLIC_KEY_FINGERPRINTS:
             raise ValueError(
                 f"Refusing ephemeral CI rehearsal public key (fingerprint={checked_key_fp}) "
@@ -4085,14 +4657,16 @@ def verify_staging_candidate_scope_and_key_guard(
 
     promo_gov = rel_doc.get("promotion_governance") or {}
     prod_promo_status = str(promo_gov.get("production_promotion_status") or "BLOCKED")
-    rel_env_scope = str(rel_doc.get("environment_scope") or "staging_candidate_verified_production_blocked")
+    rel_env_scope = str(
+        rel_doc.get("environment_scope")
+        or "staging_candidate_verified_production_blocked"
+    )
 
     if g04_override_passed is not None:
         g04_passed = bool(g04_override_passed)
     else:
         g04_passed = (
-            prod_promo_status == "PASS"
-            and rel_env_scope == PRODUCTION_CANDIDATE_SCOPE
+            prod_promo_status == "PASS" and rel_env_scope == PRODUCTION_CANDIDATE_SCOPE
         )
 
     g04_status = "PASS" if g04_passed else "FAIL"
@@ -4138,7 +4712,9 @@ def _read_linux_meminfo_mib() -> dict[str, float]:
         if parts and parts[0].isdigit():
             vals_kib[k.strip()] = int(parts[0])
     total_mib = round(vals_kib.get("MemTotal", 0) / 1024.0, 2)
-    avail_mib = round(vals_kib.get("MemAvailable", vals_kib.get("MemFree", 0)) / 1024.0, 2)
+    avail_mib = round(
+        vals_kib.get("MemAvailable", vals_kib.get("MemFree", 0)) / 1024.0, 2
+    )
     swap_total_mib = round(vals_kib.get("SwapTotal", 0) / 1024.0, 2)
     swap_free_mib = round(vals_kib.get("SwapFree", 0) / 1024.0, 2)
     return {
@@ -4252,7 +4828,9 @@ def _resolve_slo_spec_profile_column(profile_or_key: str | None) -> str:
     clean = str(profile_or_key or "").strip()
     if clean in STAGING_VPS_RESOURCE_PROFILES:
         raw = STAGING_VPS_RESOURCE_PROFILES[clean]
-        col = str(raw.get("slo_spec_profile_column") or raw.get("profile_id") or "").strip()
+        col = str(
+            raw.get("slo_spec_profile_column") or raw.get("profile_id") or ""
+        ).strip()
         if col in s1_slo_tool.SUPPORTED_PROFILES:
             return col
     if clean in s1_slo_tool.SUPPORTED_PROFILES:
@@ -4270,7 +4848,9 @@ def get_staging_resource_profile_spec(profile_id: str) -> dict[str, Any]:
         )
     raw = STAGING_VPS_RESOURCE_PROFILES[clean_id]
     envelope = {k: raw[k] for k in STAGING_CONFIG_ENVELOPE_KEYS}
-    canon_bytes = (json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    canon_bytes = (
+        json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
     spec_sha256 = hashlib.sha256(canon_bytes).hexdigest()
     env_overrides = dict(raw["compose_env_overrides"])
     env_overrides_bytes = (
@@ -4280,7 +4860,9 @@ def get_staging_resource_profile_spec(profile_id: str) -> dict[str, Any]:
     out = {
         **envelope,
         "profile_key": clean_id,
-        "slo_spec_profile_column": str(raw.get("slo_spec_profile_column") or envelope["profile_id"]),
+        "slo_spec_profile_column": str(
+            raw.get("slo_spec_profile_column") or envelope["profile_id"]
+        ),
         "description": raw["description"],
         "g03_g05_smoke_capable": raw["g03_g05_smoke_capable"],
         "config_spec_sha256": spec_sha256,
@@ -4290,9 +4872,15 @@ def get_staging_resource_profile_spec(profile_id: str) -> dict[str, Any]:
     }
     if clean_id in g18_prof_tool.RAW_G18_RESOURCE_PROFILES:
         full_g18 = g18_prof_tool.get_g18_resource_profile_spec(clean_id)
-        out["verify_9_service_config_spec_sha256"] = full_g18["verify_9_service_config_spec_sha256"]
-        out["verify_compose_override_yaml_sha256"] = full_g18["verify_compose_override_yaml_sha256"]
-        out["verify_9_to_staging_10_mapping"] = g18_prof_tool.build_verify_9_to_staging_10_mapping(clean_id)
+        out["verify_9_service_config_spec_sha256"] = full_g18[
+            "verify_9_service_config_spec_sha256"
+        ]
+        out["verify_compose_override_yaml_sha256"] = full_g18[
+            "verify_compose_override_yaml_sha256"
+        ]
+        out["verify_9_to_staging_10_mapping"] = (
+            g18_prof_tool.build_verify_9_to_staging_10_mapping(clean_id)
+        )
     return out
 
 
@@ -4328,7 +4916,9 @@ def determine_safe_staging_vps_configuration(
         if cpu_cores < int(reqs["min_host_cpu_cores"]):
             reasons.append(f"cpu_cores={cpu_cores}<{reqs['min_host_cpu_cores']}")
         if mem_available_mib < float(reqs["min_mem_available_mib"]):
-            reasons.append(f"mem_available_mib={mem_available_mib}<{reqs['min_mem_available_mib']}")
+            reasons.append(
+                f"mem_available_mib={mem_available_mib}<{reqs['min_mem_available_mib']}"
+            )
         if load_per_cpu > float(reqs["max_load_per_cpu"]):
             reasons.append(f"load_per_cpu={load_per_cpu}>{reqs['max_load_per_cpu']}")
         if free_disk_gib < float(reqs["min_free_disk_gib"]):
@@ -4363,7 +4953,11 @@ def determine_safe_staging_vps_configuration(
     recommended_g03_g05_profile = (
         recommended_g18_profile
         if recommended_g18_profile is not None
-        else ("staging_dr_smoke_only" if "staging_dr_smoke_only" in safe_profiles_allowed else None)
+        else (
+            "staging_dr_smoke_only"
+            if "staging_dr_smoke_only" in safe_profiles_allowed
+            else None
+        )
     )
     g03_g05_smoke_safe = recommended_g03_g05_profile is not None
     g18_acceptance_safe = recommended_g18_profile is not None
@@ -4390,7 +4984,9 @@ def determine_safe_staging_vps_configuration(
         "g18_acceptance_safe": g18_acceptance_safe,
         "recommended_g03_g05_profile": recommended_g03_g05_profile,
         "recommended_g18_profile": recommended_g18_profile,
-        "recommended_config_spec_sha256": recommended_spec["config_spec_sha256"] if recommended_spec else None,
+        "recommended_config_spec_sha256": recommended_spec["config_spec_sha256"]
+        if recommended_spec
+        else None,
         "recommended_compose_env_overrides": (
             recommended_spec["compose_env_overrides"] if recommended_spec else None
         ),
@@ -4429,7 +5025,11 @@ def verify_t1c_candidate_confirmation(
     doc: Any = None
     if isinstance(t1c_confirmation, Path):
         if not t1c_confirmation.is_file():
-            return False, None, [*errors, f"t1c_confirmation_file_not_found:{t1c_confirmation}"]
+            return (
+                False,
+                None,
+                [*errors, f"t1c_confirmation_file_not_found:{t1c_confirmation}"],
+            )
         try:
             doc = json.loads(t1c_confirmation.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -4437,7 +5037,14 @@ def verify_t1c_candidate_confirmation(
     elif isinstance(t1c_confirmation, dict):
         doc = dict(t1c_confirmation)
     else:
-        return False, None, [*errors, f"unsupported_t1c_confirmation_type:{type(t1c_confirmation).__name__}"]
+        return (
+            False,
+            None,
+            [
+                *errors,
+                f"unsupported_t1c_confirmation_type:{type(t1c_confirmation).__name__}",
+            ],
+        )
 
     if not isinstance(doc, dict):
         return False, None, [*errors, "t1c_confirmation_root_not_dict"]
@@ -4453,7 +5060,9 @@ def verify_t1c_candidate_confirmation(
         or confirmed_by.lower().startswith(("t1a", "t1b", "<"))
         or "placeholder" in confirmed_by.lower()
     ):
-        errors.append(f"t1c_confirmation.forbidden_or_self_confirmed_by:{confirmed_by!r}")
+        errors.append(
+            f"t1c_confirmation.forbidden_or_self_confirmed_by:{confirmed_by!r}"
+        )
 
     confirmed_at = str(doc.get("confirmed_at") or "").strip()
     if not confirmed_at:
@@ -4472,13 +5081,18 @@ def verify_t1c_candidate_confirmation(
         )
 
     v_scope = str(doc.get("verification_scope") or STAGING_CANDIDATE_SCOPE).strip()
-    if v_scope == CI_REHEARSAL_SCOPE or v_scope not in (STAGING_CANDIDATE_SCOPE, PRODUCTION_CANDIDATE_SCOPE):
+    if v_scope == CI_REHEARSAL_SCOPE or v_scope not in (
+        STAGING_CANDIDATE_SCOPE,
+        PRODUCTION_CANDIDATE_SCOPE,
+    ):
         errors.append(f"t1c_confirmation.invalid_verification_scope:{v_scope!r}")
 
     g04_stat = str(doc.get("g04_status") or "FAIL").strip().upper()
     prod_stat = str(doc.get("production_candidate_status") or "BLOCKED").strip().upper()
     if g04_stat != "PASS" and prod_stat != "BLOCKED":
-        errors.append("t1c_confirmation.production_candidate_must_remain_blocked_when_g04_not_pass")
+        errors.append(
+            "t1c_confirmation.production_candidate_must_remain_blocked_when_g04_not_pass"
+        )
 
     normalized = {
         "confirmed": doc.get("confirmed") is True,
@@ -4544,7 +5158,9 @@ def readonly_vps_preflight(
             "mem_total_mib": mem["mem_total_mib"],
             "mem_available_mib": mem["mem_available_mib"],
             "required_avail_ram_mib": required_avail_ram_mib,
-            "ram_headroom_surplus_mib": round(mem["mem_available_mib"] - required_avail_ram_mib, 2),
+            "ram_headroom_surplus_mib": round(
+                mem["mem_available_mib"] - required_avail_ram_mib, 2
+            ),
             "swap_total_mib": mem.get("swap_total_mib", 0.0),
             "swap_free_mib": mem.get("swap_free_mib", 0.0),
             "loadavg_1m": loadavg["loadavg_1m"],
@@ -4554,7 +5170,9 @@ def readonly_vps_preflight(
             "disk_total_gib": total_disk_gib,
             "disk_free_gib": free_disk_gib,
             "required_free_disk_gib": required_free_disk_gib,
-            "disk_headroom_surplus_gib": round(free_disk_gib - required_free_disk_gib, 2),
+            "disk_headroom_surplus_gib": round(
+                free_disk_gib - required_free_disk_gib, 2
+            ),
         },
         "planned_isolated_loopback_ports": {
             "bind_ip": "127.0.0.1",
@@ -4569,7 +5187,11 @@ def readonly_vps_preflight(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return report
 
 
@@ -4629,7 +5251,11 @@ def pull_and_inspect_candidate_digest(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(receipt, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     if receipt["status"] != "PASS":
         raise RuntimeError(f"Candidate digest pull/inspect failed: {receipt}")
     return receipt
@@ -4696,16 +5322,22 @@ def collect_vps_g03_g05_receipts(
             preflight["status"] = "PASS"
             preflight["reuse_existing_stack_port_check_relaxed"] = True
             preflight["checks"] = dict(preflight["checks"])
-            preflight["checks"]["planned_loopback_ports_free"] = True  # ports belong to our own isolated project
+            preflight["checks"]["planned_loopback_ports_free"] = (
+                True  # ports belong to our own isolated project
+            )
             (out_dir / "readonly-vps-preflight.json").write_text(
                 json.dumps(preflight, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
                 newline="\n",
             )
         else:
-            raise RuntimeError(f"Read-only VPS preflight failed (non-port checks); aborting: {preflight}")
+            raise RuntimeError(
+                f"Read-only VPS preflight failed (non-port checks); aborting: {preflight}"
+            )
     elif preflight["status"] != "PASS":
-        raise RuntimeError(f"Read-only VPS preflight failed; aborting before touching Docker: {preflight}")
+        raise RuntimeError(
+            f"Read-only VPS preflight failed; aborting before touching Docker: {preflight}"
+        )
 
     applied_profile_spec: dict[str, Any] | None = None
     if resource_profile is not None and not reuse_existing_stack:
@@ -4713,7 +5345,9 @@ def collect_vps_g03_g05_receipts(
         allowed_profiles = list(safe_alloc.get("safe_profiles_allowed") or [])
         req_prof = str(resource_profile).strip()
         if req_prof == "auto":
-            resolved_prof = safe_alloc.get("recommended_g18_profile") or safe_alloc.get("recommended_g03_g05_profile")
+            resolved_prof = safe_alloc.get("recommended_g18_profile") or safe_alloc.get(
+                "recommended_g03_g05_profile"
+            )
             if not resolved_prof:
                 raise RuntimeError(
                     f"Read-only VPS preflight found no safe Staging profile to allocate: {safe_alloc}"
@@ -4737,7 +5371,10 @@ def collect_vps_g03_g05_receipts(
         t1c_out_path = out_dir / "t1c-candidate-confirmation-receipt.json"
         if isinstance(t1c_confirmation, Path) and t1c_confirmation.is_file():
             raw_t1c_lf = t1c_confirmation.read_bytes().replace(b"\r\n", b"\n")
-            if not t1c_out_path.is_file() or t1c_out_path.read_bytes().replace(b"\r\n", b"\n") != raw_t1c_lf:
+            if (
+                not t1c_out_path.is_file()
+                or t1c_out_path.read_bytes().replace(b"\r\n", b"\n") != raw_t1c_lf
+            ):
                 t1c_out_path.write_bytes(raw_t1c_lf)
         else:
             write_t1c = True
@@ -4851,7 +5488,11 @@ def collect_vps_g03_g05_receipts(
             }
         )
         assert_isolated_from_owner_stack(tpl, env_file)
-        env_file.write_text("\n".join(f"{k}={v}" for k, v in tpl.items()) + "\n", encoding="utf-8", newline="\n")
+        env_file.write_text(
+            "\n".join(f"{k}={v}" for k, v in tpl.items()) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         if os.name == "posix":
             os.chmod(env_file, 0o600)
 
@@ -4870,14 +5511,23 @@ def collect_vps_g03_g05_receipts(
             # Pre-warm Frappe backend by sending a direct HTTP request to the backend
             # container's bench-net IP (bypasses Traefik, avoids 504 on first real request).
             # The backend may take up to 35 seconds to serve the first request after idle.
-            sys.stderr.write("[reuse-mode] Pre-warming Frappe backend via direct HTTP (bypass Traefik)...\n")
+            sys.stderr.write(
+                "[reuse-mode] Pre-warming Frappe backend via direct HTTP (bypass Traefik)...\n"
+            )
             sys.stderr.flush()
             try:
                 _backend_name = f"{project_name}-backend-1"
                 _inspect = subprocess.run(
-                    ["docker", "inspect", _backend_name, "--format",
-                     "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"],
-                    capture_output=True, text=True, timeout=10,
+                    [
+                        "docker",
+                        "inspect",
+                        _backend_name,
+                        "--format",
+                        "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
                 )
                 _backend_ips = _inspect.stdout.strip().split()
                 _warmed = False
@@ -4885,22 +5535,40 @@ def collect_vps_g03_g05_receipts(
                     if not _bip:
                         continue
                     _warmup_res = subprocess.run(
-                        ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
-                         "--max-time", "35", "-H", f"Host: {_reuse_site}",
-                         f"http://{_bip}:8000/login"],
-                        capture_output=True, text=True, timeout=38,
+                        [
+                            "curl",
+                            "-s",
+                            "-o",
+                            "/dev/null",
+                            "-w",
+                            "%{http_code}",
+                            "--max-time",
+                            "35",
+                            "-H",
+                            f"Host: {_reuse_site}",
+                            f"http://{_bip}:8000/login",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=38,
                     )
                     _warmup_code = (_warmup_res.stdout or "0").strip()
-                    sys.stderr.write(f"[reuse-mode] Backend warmup {_bip}:8000/login → {_warmup_code}\n")
+                    sys.stderr.write(
+                        f"[reuse-mode] Backend warmup {_bip}:8000/login → {_warmup_code}\n"
+                    )
                     sys.stderr.flush()
                     if _warmup_code in ("200", "302", "303"):
                         _warmed = True
                         break
                 if not _warmed:
-                    sys.stderr.write("[reuse-mode] Warning: backend warmup did not succeed on any IP; continuing anyway.\n")
+                    sys.stderr.write(
+                        "[reuse-mode] Warning: backend warmup did not succeed on any IP; continuing anyway.\n"
+                    )
                     sys.stderr.flush()
             except Exception as _we:
-                sys.stderr.write(f"[reuse-mode] Warning: backend warmup failed ({_we}); continuing anyway.\n")
+                sys.stderr.write(
+                    f"[reuse-mode] Warning: backend warmup failed ({_we}); continuing anyway.\n"
+                )
                 sys.stderr.flush()
 
             wait_https_ingress_ready(
@@ -4911,14 +5579,22 @@ def collect_vps_g03_g05_receipts(
                 timeout_seconds=120,
             )
             ping_st, _, ping_raw = https_req(
-                site_name=_reuse_site, connect_host=_connect_host,
-                https_port=_reuse_https_port, ca_crt_path=ca_crt_path,
-                path="/api/method/ping", headers={"Accept": "application/json"}, timeout=30.0,
+                site_name=_reuse_site,
+                connect_host=_connect_host,
+                https_port=_reuse_https_port,
+                ca_crt_path=ca_crt_path,
+                path="/api/method/ping",
+                headers={"Accept": "application/json"},
+                timeout=30.0,
             )
             login_st, _, _ = https_req(
-                site_name=_reuse_site, connect_host=_connect_host,
-                https_port=_reuse_https_port, ca_crt_path=ca_crt_path,
-                path="/login", headers={"Accept": "text/html"}, timeout=90.0,
+                site_name=_reuse_site,
+                connect_host=_connect_host,
+                https_port=_reuse_https_port,
+                ca_crt_path=ca_crt_path,
+                path="/login",
+                headers={"Accept": "text/html"},
+                timeout=90.0,
             )
             smoke_doc = {
                 "schema_version": "cskh-p4-https-smoke-reuse-v1",
@@ -4955,7 +5631,8 @@ def collect_vps_g03_g05_receipts(
             if "pre_traffic_migration_and_index" in boot_res:
                 pre_traffic_mig_doc = boot_res["pre_traffic_migration_and_index"]
                 (out_dir / "pre-traffic-migration-and-index-receipt.json").write_text(
-                    json.dumps(pre_traffic_mig_doc, indent=2, ensure_ascii=False) + "\n",
+                    json.dumps(pre_traffic_mig_doc, indent=2, ensure_ascii=False)
+                    + "\n",
                     encoding="utf-8",
                     newline="\n",
                 )
@@ -4982,7 +5659,9 @@ def collect_vps_g03_g05_receipts(
             {
                 "profile_id": applied_profile_spec["profile_id"],
                 "config_spec_sha256": applied_profile_spec["config_spec_sha256"],
-                "g18_s1_benchmark_capable": applied_profile_spec["g18_s1_benchmark_capable"],
+                "g18_s1_benchmark_capable": applied_profile_spec[
+                    "g18_s1_benchmark_capable"
+                ],
                 "backend_cpus": applied_profile_spec["backend_cpus"],
                 "backend_mem_mib": applied_profile_spec["backend_mem_mib"],
                 "gunicorn_workers": applied_profile_spec["gunicorn_workers"],
@@ -5023,12 +5702,18 @@ def collect_vps_g03_g05_receipts(
             "loadavg_1m": load_during["loadavg_1m"],
             "loadavg_5m": load_during["loadavg_5m"],
             "loadavg_15m": load_during["loadavg_15m"],
-            "live_zero_mutation_while_isolated_staging_running": live_during_check["zero_live_mutation"],
+            "live_zero_mutation_while_isolated_staging_running": live_during_check[
+                "zero_live_mutation"
+            ],
         }
     finally:
         if not keep_up and not reuse_existing_stack:
             run_sub(
-                compose_cmd(env_file, ["down", "--volumes", "--remove-orphans"], profile_migrate=True),
+                compose_cmd(
+                    env_file,
+                    ["down", "--volumes", "--remove-orphans"],
+                    profile_migrate=True,
+                ),
                 check=False,
             )
             if managed_tmp:
@@ -5038,7 +5723,9 @@ def collect_vps_g03_g05_receipts(
     du_after = shutil.disk_usage(disk_check_path)
     load_after = _read_linux_loadavg()
     live_after = capture_readonly_live_stack_snapshot(live_project_name)
-    live_preservation = compare_live_stack_preservation(preflight["live_before_snapshot"], live_after)
+    live_preservation = compare_live_stack_preservation(
+        preflight["live_before_snapshot"], live_after
+    )
     (out_dir / "live-preservation-before-after.json").write_text(
         json.dumps(live_preservation, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -5065,7 +5752,9 @@ def collect_vps_g03_g05_receipts(
             "apps_tree_sha": pull_receipt.get("apps_tree_sha"),
             "crm_cskh_tree_sha": pull_receipt.get("crm_cskh_tree_sha"),
             "compose_git_tree_sha": runtime_audit.get("compose_git_tree_sha"),
-            "rendered_compose_config_sha256": runtime_audit.get("rendered_compose_config_sha256"),
+            "rendered_compose_config_sha256": runtime_audit.get(
+                "rendered_compose_config_sha256"
+            ),
         },
         "six_dimension_isolation_vs_live": {
             "live_untouched": {
@@ -5078,9 +5767,19 @@ def collect_vps_g03_g05_receipts(
                 "project_name": project_name,
                 "site_name": site_name,
                 "ingress_bind": f"127.0.0.1:{http_port} / 127.0.0.1:{https_port}",
-                "networks": [n["name"] for n in (runtime_audit.get("networks") or {}).get("inspected_networks", [])],
-                "volumes": (runtime_audit.get("volumes") or {}).get("project_scoped_volumes", []),
-                "secret_mounted_no_plaintext_env": (runtime_audit.get("secrets") or {}).get("pass") is True,
+                "networks": [
+                    n["name"]
+                    for n in (runtime_audit.get("networks") or {}).get(
+                        "inspected_networks", []
+                    )
+                ],
+                "volumes": (runtime_audit.get("volumes") or {}).get(
+                    "project_scoped_volumes", []
+                ),
+                "secret_mounted_no_plaintext_env": (
+                    runtime_audit.get("secrets") or {}
+                ).get("pass")
+                is True,
             },
             "disjoint_verified": runtime_audit.get("status") == "PASS",
         },
@@ -5126,11 +5825,19 @@ def collect_vps_g03_g05_receipts(
     )
     artifacts_map = {
         "readonly_vps_preflight": str(out_dir / "readonly-vps-preflight.json"),
-        "candidate_pull_inspect_receipt": str(out_dir / "candidate-registry-pull-inspect-receipt.json"),
-        "runtime_isolation_audit_g03": str(out_dir / "staging-dr-runtime-isolation-audit.json"),
-        "inventory_and_config_audit": str(out_dir / "staging-inventory-and-config-audit.json"),
+        "candidate_pull_inspect_receipt": str(
+            out_dir / "candidate-registry-pull-inspect-receipt.json"
+        ),
+        "runtime_isolation_audit_g03": str(
+            out_dir / "staging-dr-runtime-isolation-audit.json"
+        ),
+        "inventory_and_config_audit": str(
+            out_dir / "staging-inventory-and-config-audit.json"
+        ),
         "https_wss_smoke_g05": str(out_dir / "https-wss-smoke-receipt.json"),
-        "live_preservation_before_after": str(out_dir / "live-preservation-before-after.json"),
+        "live_preservation_before_after": str(
+            out_dir / "live-preservation-before-after.json"
+        ),
     }
     if pre_traffic_mig_doc is not None:
         artifacts_map["pre_traffic_migration_and_index_receipt"] = str(
@@ -5209,9 +5916,15 @@ def refresh_staging_for_new_candidate_digest(
     existing_env = resolved_state / "staging-dr-https.env"
     if existing_env.is_file():
         parsed_existing = p403_tool.parse_env_file(existing_env)
-        assert_isolated_from_owner_stack(parsed_existing, existing_env, allow_private_bind=True)
+        assert_isolated_from_owner_stack(
+            parsed_existing, existing_env, allow_private_bind=True
+        )
         run_sub(
-            compose_cmd(existing_env, ["down", "--volumes", "--remove-orphans"], profile_migrate=True),
+            compose_cmd(
+                existing_env,
+                ["down", "--volumes", "--remove-orphans"],
+                profile_migrate=True,
+            ),
             check=False,
         )
 
@@ -5254,7 +5967,9 @@ def refresh_staging_for_new_candidate_digest(
         ("https-wss-smoke-receipt.json", "app_image"),
     ]
     if (out_dir / "pre-traffic-migration-and-index-receipt.json").is_file():
-        digest_checked_files.append(("pre-traffic-migration-and-index-receipt.json", "app_image"))
+        digest_checked_files.append(
+            ("pre-traffic-migration-and-index-receipt.json", "app_image")
+        )
     for fname, field in digest_checked_files:
         doc = json.loads((out_dir / fname).read_text(encoding="utf-8"))
         if doc.get(field) != new_app_image:
@@ -5263,11 +5978,19 @@ def refresh_staging_for_new_candidate_digest(
             raw_txt = (out_dir / fname).read_text(encoding="utf-8")
             if previous_digest in raw_txt:
                 stale_refs.append(f"{fname}:contains_previous_digest")
-    inv_doc = json.loads((out_dir / "staging-inventory-and-config-audit.json").read_text(encoding="utf-8"))
+    inv_doc = json.loads(
+        (out_dir / "staging-inventory-and-config-audit.json").read_text(
+            encoding="utf-8"
+        )
+    )
     if ((inv_doc.get("digest_provenance") or {}).get("app_image")) != new_app_image:
-        stale_refs.append("staging-inventory-and-config-audit.json:digest_provenance.app_image_mismatch")
+        stale_refs.append(
+            "staging-inventory-and-config-audit.json:digest_provenance.app_image_mismatch"
+        )
     if stale_refs:
-        raise RuntimeError(f"Digest refresh left mismatched/stale receipt fields: {stale_refs}")
+        raise RuntimeError(
+            f"Digest refresh left mismatched/stale receipt fields: {stale_refs}"
+        )
 
     summary["refreshed_from_previous_digest"] = previous_digest
     summary["stale_digest_references"] = []
@@ -5281,7 +6004,9 @@ def refresh_staging_for_new_candidate_digest(
 
 def serialize_g18_thresholds_spec(spec: dict[str, Any]) -> bytes:
     """Deterministic UTF-8 sorted-key JSON serialization for `g18_slo_thresholds_v1_4.json`."""
-    return (json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    return (
+        json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
 
 
 def compute_g18_thresholds_sha256(spec: dict[str, Any]) -> str:
@@ -5289,33 +6014,50 @@ def compute_g18_thresholds_sha256(spec: dict[str, Any]) -> str:
     return hashlib.sha256(serialize_g18_thresholds_spec(spec)).hexdigest()
 
 
-def _diff_threshold_nodes(expected: Any, candidate: Any, prefix: str, errors: list[str]) -> None:
+def _diff_threshold_nodes(
+    expected: Any, candidate: Any, prefix: str, errors: list[str]
+) -> None:
     if isinstance(expected, dict):
         if not isinstance(candidate, dict):
-            errors.append(f"threshold_type_mismatch:{prefix}:expected_dict_got_{type(candidate).__name__}")
+            errors.append(
+                f"threshold_type_mismatch:{prefix}:expected_dict_got_{type(candidate).__name__}"
+            )
             return
         for k in sorted(expected):
             if k not in candidate:
                 errors.append(f"missing_threshold_spec_key:{prefix}.{k}")
             else:
-                _diff_threshold_nodes(expected[k], candidate[k], f"{prefix}.{k}", errors)
+                _diff_threshold_nodes(
+                    expected[k], candidate[k], f"{prefix}.{k}", errors
+                )
         for k in sorted(candidate):
             if k not in expected:
                 errors.append(f"unexpected_threshold_spec_key:{prefix}.{k}")
         return
     if isinstance(expected, bool):
         if not isinstance(candidate, bool) or candidate != expected:
-            errors.append(f"threshold_mismatch:{prefix}:expected={expected!r}:got={candidate!r}")
+            errors.append(
+                f"threshold_mismatch:{prefix}:expected={expected!r}:got={candidate!r}"
+            )
         return
     if isinstance(expected, (int, float)):
         if isinstance(candidate, bool) or not isinstance(candidate, (int, float)):
-            errors.append(f"threshold_type_mismatch:{prefix}:expected_number_got_{type(candidate).__name__}")
+            errors.append(
+                f"threshold_type_mismatch:{prefix}:expected_number_got_{type(candidate).__name__}"
+            )
             return
-        if not math.isfinite(float(candidate)) or abs(float(candidate) - float(expected)) > 1e-6:
-            errors.append(f"threshold_mismatch:{prefix}:expected={expected}:got={candidate}")
+        if (
+            not math.isfinite(float(candidate))
+            or abs(float(candidate) - float(expected)) > 1e-6
+        ):
+            errors.append(
+                f"threshold_mismatch:{prefix}:expected={expected}:got={candidate}"
+            )
         return
     if candidate != expected:
-        errors.append(f"threshold_mismatch:{prefix}:expected={expected!r}:got={candidate!r}")
+        errors.append(
+            f"threshold_mismatch:{prefix}:expected={expected!r}:got={candidate!r}"
+        )
 
 
 def load_and_validate_g18_thresholds_v1_4(
@@ -5329,7 +6071,10 @@ def load_and_validate_g18_thresholds_v1_4(
     canonical_file_sha = hashlib.sha256(canonical_bytes).hexdigest()
     canonical_spec = json.loads(canonical_bytes.decode("utf-8"))
     canonical_sha = compute_g18_thresholds_sha256(canonical_spec)
-    if canonical_file_sha != LOCKED_G18_THRESHOLDS_V1_4_SHA256 or canonical_sha != LOCKED_G18_THRESHOLDS_V1_4_SHA256:
+    if (
+        canonical_file_sha != LOCKED_G18_THRESHOLDS_V1_4_SHA256
+        or canonical_sha != LOCKED_G18_THRESHOLDS_V1_4_SHA256
+    ):
         raise RuntimeError(
             f"Canonical {DEFAULT_G18_THRESHOLDS_V1_4_PATH} SHA-256 drift: "
             f"file={canonical_file_sha} canon={canonical_sha} expected={LOCKED_G18_THRESHOLDS_V1_4_SHA256}"
@@ -5443,11 +6188,15 @@ def build_config_bound_g18_thresholds_spec(
             cur: Any = src
             for p in parts[:-1]:
                 if not isinstance(cur, dict) or p not in cur:
-                    raise KeyError(f"Unknown threshold override path {dotted_key!r} (missing {p!r})")
+                    raise KeyError(
+                        f"Unknown threshold override path {dotted_key!r} (missing {p!r})"
+                    )
                 cur = cur[p]
             leaf = parts[-1]
             if not isinstance(cur, dict) or leaf not in cur:
-                raise KeyError(f"Unknown threshold override leaf {dotted_key!r} (missing {leaf!r})")
+                raise KeyError(
+                    f"Unknown threshold override leaf {dotted_key!r} (missing {leaf!r})"
+                )
             cur[leaf] = new_val
     return src
 
@@ -5480,13 +6229,17 @@ def _validate_config_bound_subtree(
 ) -> None:
     if isinstance(canonical_node, dict):
         if not isinstance(candidate_node, dict):
-            errors.append(f"threshold_type_mismatch:{prefix}:expected_dict_got_{type(candidate_node).__name__}")
+            errors.append(
+                f"threshold_type_mismatch:{prefix}:expected_dict_got_{type(candidate_node).__name__}"
+            )
             return
         for k in sorted(canonical_node):
             if k not in candidate_node:
                 errors.append(f"missing_threshold_spec_key:{prefix}.{k}")
             else:
-                _validate_config_bound_subtree(canonical_node[k], candidate_node[k], f"{prefix}.{k}", errors)
+                _validate_config_bound_subtree(
+                    canonical_node[k], candidate_node[k], f"{prefix}.{k}", errors
+                )
         for k in sorted(candidate_node):
             if k not in canonical_node:
                 errors.append(f"unexpected_threshold_spec_key:{prefix}.{k}")
@@ -5498,7 +6251,9 @@ def _validate_config_bound_subtree(
             and isinstance(candidate_node["max_p95_ms"], (int, float))
             and isinstance(candidate_node["max_p99_ms"], (int, float))
         ):
-            if float(candidate_node["max_p99_ms"]) + 1e-6 < float(candidate_node["max_p95_ms"]):
+            if float(candidate_node["max_p99_ms"]) + 1e-6 < float(
+                candidate_node["max_p95_ms"]
+            ):
                 errors.append(
                     f"p99_threshold_lt_p95_threshold:{prefix}:max_p99_ms={candidate_node['max_p99_ms']}<max_p95_ms={candidate_node['max_p95_ms']}"
                 )
@@ -5510,13 +6265,15 @@ def _validate_config_bound_subtree(
             and isinstance(candidate_node["max_overall_p95_ms"], (int, float))
             and isinstance(candidate_node["max_overall_p99_ms"], (int, float))
         ):
-            if float(candidate_node["max_overall_p99_ms"]) + 1e-6 < float(candidate_node["max_overall_p95_ms"]):
+            if float(candidate_node["max_overall_p99_ms"]) + 1e-6 < float(
+                candidate_node["max_overall_p95_ms"]
+            ):
                 errors.append(
                     f"overall_p99_threshold_lt_p95_threshold:{prefix}:max_overall_p99_ms={candidate_node['max_overall_p99_ms']}<max_overall_p95_ms={candidate_node['max_overall_p95_ms']}"
                 )
-        if isinstance(candidate_node.get("by_workload_max_p95_ms"), dict) and isinstance(
-            candidate_node.get("by_workload_max_p99_ms"), dict
-        ):
+        if isinstance(
+            candidate_node.get("by_workload_max_p95_ms"), dict
+        ) and isinstance(candidate_node.get("by_workload_max_p99_ms"), dict):
             p95_map = candidate_node["by_workload_max_p95_ms"]
             p99_map = candidate_node["by_workload_max_p99_ms"]
             for wk in sorted(set(p95_map) & set(p99_map)):
@@ -5528,17 +6285,23 @@ def _validate_config_bound_subtree(
                     and isinstance(v99, (int, float))
                     and float(v99) + 1e-6 < float(v95)
                 ):
-                    errors.append(f"workload_p99_threshold_lt_p95_threshold:{prefix}.{wk}:p99={v99}<p95={v95}")
+                    errors.append(
+                        f"workload_p99_threshold_lt_p95_threshold:{prefix}.{wk}:p99={v99}<p95={v95}"
+                    )
         return
 
     if isinstance(canonical_node, list):
         if not isinstance(candidate_node, list) or candidate_node != canonical_node:
-            errors.append(f"threshold_list_mismatch:{prefix}:expected={canonical_node!r}:got={candidate_node!r}")
+            errors.append(
+                f"threshold_list_mismatch:{prefix}:expected={canonical_node!r}:got={candidate_node!r}"
+            )
         return
 
     if isinstance(canonical_node, bool):
         if not isinstance(candidate_node, bool) or candidate_node != canonical_node:
-            errors.append(f"threshold_mismatch:{prefix}:expected={canonical_node!r}:got={candidate_node!r}")
+            errors.append(
+                f"threshold_mismatch:{prefix}:expected={canonical_node!r}:got={candidate_node!r}"
+            )
         return
 
     leaf_key = prefix.rsplit(".", 1)[-1]
@@ -5547,12 +6310,18 @@ def _validate_config_bound_subtree(
             errors.append(f"threshold_invalid_string:{prefix}:{candidate_node!r}")
             return
         if leaf_key != "description" and candidate_node != canonical_node:
-            errors.append(f"threshold_mismatch:{prefix}:expected={canonical_node!r}:got={candidate_node!r}")
+            errors.append(
+                f"threshold_mismatch:{prefix}:expected={canonical_node!r}:got={candidate_node!r}"
+            )
         return
 
     if isinstance(canonical_node, (int, float)):
-        if isinstance(candidate_node, bool) or not isinstance(candidate_node, (int, float)):
-            errors.append(f"threshold_type_mismatch:{prefix}:expected_number_got_{type(candidate_node).__name__}")
+        if isinstance(candidate_node, bool) or not isinstance(
+            candidate_node, (int, float)
+        ):
+            errors.append(
+                f"threshold_type_mismatch:{prefix}:expected_number_got_{type(candidate_node).__name__}"
+            )
             return
         fval = float(candidate_node)
         if not math.isfinite(fval):
@@ -5564,23 +6333,37 @@ def _validate_config_bound_subtree(
             or leaf_key in _INVARIANT_NUMERIC_LEAF_KEYS
         ):
             if abs(fval - float(canonical_node)) > 1e-6:
-                errors.append(f"invariant_threshold_modified:{prefix}:expected={canonical_node}:got={candidate_node}")
+                errors.append(
+                    f"invariant_threshold_modified:{prefix}:expected={canonical_node}:got={candidate_node}"
+                )
             return
         if leaf_key in ("max_error_count", "max_timeout_count"):
             if not isinstance(candidate_node, int) or candidate_node < 0:
-                errors.append(f"invalid_int_error_threshold:{prefix}:{candidate_node!r}")
+                errors.append(
+                    f"invalid_int_error_threshold:{prefix}:{candidate_node!r}"
+                )
             elif int(canonical_node) == 0 and candidate_node != 0:
-                errors.append(f"zero_error_budget_loosened:{prefix}:expected=0:got={candidate_node}")
+                errors.append(
+                    f"zero_error_budget_loosened:{prefix}:expected=0:got={candidate_node}"
+                )
             return
         if leaf_key in _NONNEG_INT_THRESHOLD_KEYS:
             if not isinstance(candidate_node, int) or candidate_node < 0:
-                errors.append(f"invalid_nonneg_int_threshold:{prefix}:{candidate_node!r}")
+                errors.append(
+                    f"invalid_nonneg_int_threshold:{prefix}:{candidate_node!r}"
+                )
             return
-        if leaf_key == "max_error_rate_pct" or prefix.endswith(".http_5xx_error_rate_pct.threshold"):
+        if leaf_key == "max_error_rate_pct" or prefix.endswith(
+            ".http_5xx_error_rate_pct.threshold"
+        ):
             if fval < 0.0 or fval > 5.0:
-                errors.append(f"error_rate_threshold_out_of_bounds:{prefix}:{candidate_node}")
+                errors.append(
+                    f"error_rate_threshold_out_of_bounds:{prefix}:{candidate_node}"
+                )
             elif abs(float(canonical_node)) <= 1e-9 and fval > 1e-9:
-                errors.append(f"zero_error_rate_budget_loosened:{prefix}:expected=0.0:got={candidate_node}")
+                errors.append(
+                    f"zero_error_rate_budget_loosened:{prefix}:expected=0.0:got={candidate_node}"
+                )
             return
         if fval <= 0.0:
             errors.append(f"non_positive_threshold:{prefix}:{candidate_node}")
@@ -5605,11 +6388,16 @@ def is_p4_s1_slo_spec_v1(
 ) -> bool:
     """Return True when the threshold specification uses T1B's `cskh-p4-s1-slo-spec-v1` bundle schema."""
     if isinstance(thresholds_spec, dict):
-        return thresholds_spec.get("schema_version") == s1_slo_tool.EXPECTED_SCHEMA_VERSION
+        return (
+            thresholds_spec.get("schema_version") == s1_slo_tool.EXPECTED_SCHEMA_VERSION
+        )
     if thresholds_path is not None and thresholds_path.is_file():
         try:
             loaded = json.loads(thresholds_path.read_text(encoding="utf-8"))
-            return isinstance(loaded, dict) and loaded.get("schema_version") == s1_slo_tool.EXPECTED_SCHEMA_VERSION
+            return (
+                isinstance(loaded, dict)
+                and loaded.get("schema_version") == s1_slo_tool.EXPECTED_SCHEMA_VERSION
+            )
         except Exception:
             return False
     return False
@@ -5621,7 +6409,11 @@ def derive_precheck_7_metrics_from_p4_s1_slo_spec(
 ) -> dict[str, dict[str, Any]]:
     """Derive the 7-metric pre-check table thresholds for `profile` directly from `p4-s1-slo-spec.json`."""
     resolved_col = _resolve_slo_spec_profile_column(profile)
-    eff_prof = resolved_col if resolved_col in s1_slo_tool.SUPPORTED_PROFILES else "s1_canonical_4x4"
+    eff_prof = (
+        resolved_col
+        if resolved_col in s1_slo_tool.SUPPORTED_PROFILES
+        else "s1_canonical_4x4"
+    )
     by_id: dict[str, dict[str, Any]] = {}
     for rule in spec.get("rules") or []:
         if isinstance(rule, dict) and rule.get("slo_id"):
@@ -5643,7 +6435,8 @@ def derive_precheck_7_metrics_from_p4_s1_slo_spec(
     for inv in bg03_pt.get("invariants") or []:
         if (
             isinstance(inv, dict)
-            and inv.get("report_json_path") == "s1_domain_and_database_benchmark.kpi_recompute_s1.daily_incremental_ms"
+            and inv.get("report_json_path")
+            == "s1_domain_and_database_benchmark.kpi_recompute_s1.daily_incremental_ms"
             and inv.get("op") == "le"
             and isinstance(inv.get("expected"), (int, float))
         ):
@@ -5728,11 +6521,17 @@ def validate_p4_s1_slo_spec_for_configuration(
 
     expected_cfg: dict[str, Any] | None = None
     try:
-        expected_cfg = build_target_staging_configuration_block(target_configuration_profile)
+        expected_cfg = build_target_staging_configuration_block(
+            target_configuration_profile
+        )
         if expected_cfg.get("g18_s1_benchmark_capable") is not True:
-            errors.append(f"target_configuration_profile_not_g18_s1_capable:{target_configuration_profile!r}")
+            errors.append(
+                f"target_configuration_profile_not_g18_s1_capable:{target_configuration_profile!r}"
+            )
     except ValueError as exc:
-        errors.append(f"invalid_target_configuration_profile:{target_configuration_profile!r}:{exc}")
+        errors.append(
+            f"invalid_target_configuration_profile:{target_configuration_profile!r}:{exc}"
+        )
 
     clean_expected_digest = str(expected_digest or "").strip()
     if not IMMUTABLE_REGISTRY_DIGEST_RE.match(clean_expected_digest):
@@ -5780,11 +6579,15 @@ def validate_p4_s1_slo_spec_for_configuration(
     )
     errors.extend(gov_errs)
 
-    if str(candidate_spec.get("slo_bundle_id") or "").strip() != str(canonical_spec.get("slo_bundle_id") or ""):
+    if str(candidate_spec.get("slo_bundle_id") or "").strip() != str(
+        canonical_spec.get("slo_bundle_id") or ""
+    ):
         errors.append(
             f"slo_bundle_id_mismatch:expected={canonical_spec.get('slo_bundle_id')!r}:got={candidate_spec.get('slo_bundle_id')!r}"
         )
-    if str(candidate_spec.get("slo_version") or "").strip() != str(canonical_spec.get("slo_version") or ""):
+    if str(candidate_spec.get("slo_version") or "").strip() != str(
+        canonical_spec.get("slo_version") or ""
+    ):
         errors.append(
             f"slo_version_mismatch:expected={canonical_spec.get('slo_version')!r}:got={candidate_spec.get('slo_version')!r}"
         )
@@ -5793,7 +6596,9 @@ def validate_p4_s1_slo_spec_for_configuration(
         not isinstance(cand_signoff, dict)
         or any(v is not None for v in cand_signoff.values())
     ):
-        errors.append("s1_slo_spec_embedded_signoff_mutation_forbidden_use_separate_approval_json")
+        errors.append(
+            "s1_slo_spec_embedded_signoff_mutation_forbidden_use_separate_approval_json"
+        )
 
     cand_binding = candidate_spec.get("candidate_binding")
     if not isinstance(cand_binding, dict):
@@ -5811,11 +6616,24 @@ def validate_p4_s1_slo_spec_for_configuration(
             errors.append(
                 f"thresholds_locked_candidate_digest_mismatch:expected={clean_expected_digest!r}:got={bound_digest!r}"
             )
-        for sha_field in ("image_source_commit_sha", "apps_tree_sha", "crm_cskh_tree_sha"):
-            if not re.fullmatch(r"[0-9a-f]{40}", str(cand_binding.get(sha_field) or "").strip()):
-                errors.append(f"invalid_candidate_binding_{sha_field}:{cand_binding.get(sha_field)!r}")
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(cand_binding.get("oci_config_digest") or "").strip()):
-            errors.append(f"invalid_candidate_binding_oci_config_digest:{cand_binding.get('oci_config_digest')!r}")
+        for sha_field in (
+            "image_source_commit_sha",
+            "apps_tree_sha",
+            "crm_cskh_tree_sha",
+        ):
+            if not re.fullmatch(
+                r"[0-9a-f]{40}", str(cand_binding.get(sha_field) or "").strip()
+            ):
+                errors.append(
+                    f"invalid_candidate_binding_{sha_field}:{cand_binding.get(sha_field)!r}"
+                )
+        if not re.fullmatch(
+            r"sha256:[0-9a-f]{64}",
+            str(cand_binding.get("oci_config_digest") or "").strip(),
+        ):
+            errors.append(
+                f"invalid_candidate_binding_oci_config_digest:{cand_binding.get('oci_config_digest')!r}"
+            )
 
     res_profs = candidate_spec.get("resource_profiles")
     canon_res_profs = canonical_spec.get("resource_profiles") or {}
@@ -5823,11 +6641,15 @@ def validate_p4_s1_slo_spec_for_configuration(
         errors.append(f"missing_resource_profile_in_s1_slo_spec:{slo_col!r}")
     elif expected_cfg is not None:
         rp_entry = res_profs[slo_col]
-        canon_rp = canon_res_profs.get(slo_col) if isinstance(canon_res_profs, dict) else {}
+        canon_rp = (
+            canon_res_profs.get(slo_col) if isinstance(canon_res_profs, dict) else {}
+        )
         if not isinstance(rp_entry, dict):
             errors.append(f"invalid_resource_profile_entry:{slo_col!r}")
         else:
-            if isinstance(canon_rp, dict) and rp_entry.get("gunicorn_workers") != canon_rp.get("gunicorn_workers"):
+            if isinstance(canon_rp, dict) and rp_entry.get(
+                "gunicorn_workers"
+            ) != canon_rp.get("gunicorn_workers"):
                 errors.append(
                     f"s1_slo_gunicorn_workers_mismatch:{slo_col}:"
                     f"expected={canon_rp.get('gunicorn_workers')}:got={rp_entry.get('gunicorn_workers')!r}"
@@ -5841,7 +6663,9 @@ def validate_p4_s1_slo_spec_for_configuration(
                 slo_col == "staging_vps_capped"
                 and rp_entry.get("require_live_headroom_precheck") is not True
             ):
-                errors.append("s1_slo_staging_vps_capped_must_require_live_headroom_precheck")
+                errors.append(
+                    "s1_slo_staging_vps_capped_must_require_live_headroom_precheck"
+                )
 
     def _validate_rule_list(
         canon_rules: list[dict[str, Any]],
@@ -5868,7 +6692,12 @@ def validate_p4_s1_slo_spec_for_configuration(
         for slo_id in sorted(set(canon_by_id) & set(cand_by_id)):
             c_rule = canon_by_id[slo_id]
             x_rule = cand_by_id[slo_id]
-            for exact_k in ("category", "rule_type", path_field, "p4_9_2_ceiling_p95_ms"):
+            for exact_k in (
+                "category",
+                "rule_type",
+                path_field,
+                "p4_9_2_ceiling_p95_ms",
+            ):
                 if c_rule.get(exact_k) != x_rule.get(exact_k):
                     errors.append(
                         f"slo_rule_metadata_mismatch:{section_label}.{slo_id}.{exact_k}:"
@@ -5877,14 +6706,22 @@ def validate_p4_s1_slo_spec_for_configuration(
             c_pt = ((c_rule.get("proposed_thresholds") or {}).get(slo_col)) or {}
             x_pt = ((x_rule.get("proposed_thresholds") or {}).get(slo_col)) or {}
             if not isinstance(x_pt, dict) or not x_pt:
-                errors.append(f"missing_profile_thresholds:{section_label}.{slo_id}.{slo_col}")
+                errors.append(
+                    f"missing_profile_thresholds:{section_label}.{slo_id}.{slo_col}"
+                )
                 continue
             rtype = str(c_rule.get("rule_type") or "http_summary")
             if rtype == "http_summary":
                 for num_k in ("max_p95_ms", "max_p99_ms", "max_error_rate_pct"):
                     val = x_pt.get(num_k)
-                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
-                        errors.append(f"invalid_numeric_threshold:{section_label}.{slo_id}.{num_k}:{val!r}")
+                    if (
+                        isinstance(val, bool)
+                        or not isinstance(val, (int, float))
+                        or not math.isfinite(float(val))
+                    ):
+                        errors.append(
+                            f"invalid_numeric_threshold:{section_label}.{slo_id}.{num_k}:{val!r}"
+                        )
                 p95_v = x_pt.get("max_p95_ms")
                 p99_v = x_pt.get("max_p99_ms")
                 if (
@@ -5894,7 +6731,9 @@ def validate_p4_s1_slo_spec_for_configuration(
                     and not isinstance(p99_v, bool)
                 ):
                     if float(p95_v) <= 0.0:
-                        errors.append(f"non_positive_threshold:{section_label}.{slo_id}.max_p95_ms:{p95_v}")
+                        errors.append(
+                            f"non_positive_threshold:{section_label}.{slo_id}.max_p95_ms:{p95_v}"
+                        )
                     if float(p99_v) + 1e-6 < float(p95_v):
                         errors.append(
                             f"p99_threshold_lt_p95_threshold:{section_label}.{slo_id}:max_p99_ms={p99_v}<max_p95_ms={p95_v}"
@@ -5902,8 +6741,13 @@ def validate_p4_s1_slo_spec_for_configuration(
                 err_v = x_pt.get("max_error_rate_pct")
                 if isinstance(err_v, (int, float)) and not isinstance(err_v, bool):
                     if float(err_v) < 0.0 or float(err_v) > 5.0:
-                        errors.append(f"error_rate_threshold_out_of_bounds:{section_label}.{slo_id}:{err_v}")
-                    elif abs(float(c_pt.get("max_error_rate_pct", 0.0))) <= 1e-9 and float(err_v) > 1e-9:
+                        errors.append(
+                            f"error_rate_threshold_out_of_bounds:{section_label}.{slo_id}:{err_v}"
+                        )
+                    elif (
+                        abs(float(c_pt.get("max_error_rate_pct", 0.0))) <= 1e-9
+                        and float(err_v) > 1e-9
+                    ):
                         errors.append(
                             f"zero_error_rate_budget_loosened:{section_label}.{slo_id}:expected=0.0:got={err_v}"
                         )
@@ -5915,7 +6759,9 @@ def validate_p4_s1_slo_spec_for_configuration(
                 ):
                     cv = x_pt.get(cnt_k)
                     if isinstance(cv, bool) or not isinstance(cv, int) or cv < 0:
-                        errors.append(f"invalid_int_error_threshold:{section_label}.{slo_id}.{cnt_k}:{cv!r}")
+                        errors.append(
+                            f"invalid_int_error_threshold:{section_label}.{slo_id}.{cnt_k}:{cv!r}"
+                        )
                     elif int(c_pt.get(cnt_k, 0)) == 0 and cv != 0:
                         errors.append(
                             f"zero_error_budget_loosened:{section_label}.{slo_id}.{cnt_k}:expected=0:got={cv}"
@@ -5930,11 +6776,19 @@ def validate_p4_s1_slo_spec_for_configuration(
             else:
                 for idx_inv, (c_inv, x_inv) in enumerate(zip(c_invs, x_invs)):
                     if not isinstance(x_inv, dict):
-                        errors.append(f"invalid_invariant_entry:{section_label}.{slo_id}[{idx_inv}]")
+                        errors.append(
+                            f"invalid_invariant_entry:{section_label}.{slo_id}[{idx_inv}]"
+                        )
                         continue
-                    if x_inv.get("report_json_path") != c_inv.get("report_json_path") or x_inv.get("op") != c_inv.get("op"):
-                        errors.append(f"invariant_target_modified:{section_label}.{slo_id}[{idx_inv}]")
-                    elif c_inv.get("op") == "eq" and x_inv.get("expected") != c_inv.get("expected"):
+                    if x_inv.get("report_json_path") != c_inv.get(
+                        "report_json_path"
+                    ) or x_inv.get("op") != c_inv.get("op"):
+                        errors.append(
+                            f"invariant_target_modified:{section_label}.{slo_id}[{idx_inv}]"
+                        )
+                    elif c_inv.get("op") == "eq" and x_inv.get("expected") != c_inv.get(
+                        "expected"
+                    ):
                         errors.append(
                             f"invariant_threshold_modified:{section_label}.{slo_id}[{idx_inv}]:"
                             f"expected={c_inv.get('expected')!r}:got={x_inv.get('expected')!r}"
@@ -5976,18 +6830,26 @@ def validate_g18_thresholds_for_configuration(
             owner_approval_doc=owner_approval_doc,
         )
     errors: list[str] = []
-    canonical_spec = json.loads(DEFAULT_G18_THRESHOLDS_V1_4_PATH.read_text(encoding="utf-8"))
+    canonical_spec = json.loads(
+        DEFAULT_G18_THRESHOLDS_V1_4_PATH.read_text(encoding="utf-8")
+    )
 
     if thresholds_spec is not None and thresholds_path is not None:
         errors.append("cannot_specify_both_thresholds_spec_and_thresholds_path")
 
     expected_cfg: dict[str, Any] | None = None
     try:
-        expected_cfg = build_target_staging_configuration_block(target_configuration_profile)
+        expected_cfg = build_target_staging_configuration_block(
+            target_configuration_profile
+        )
         if expected_cfg.get("g18_s1_benchmark_capable") is not True:
-            errors.append(f"target_configuration_profile_not_g18_s1_capable:{target_configuration_profile!r}")
+            errors.append(
+                f"target_configuration_profile_not_g18_s1_capable:{target_configuration_profile!r}"
+            )
     except ValueError as exc:
-        errors.append(f"invalid_target_configuration_profile:{target_configuration_profile!r}:{exc}")
+        errors.append(
+            f"invalid_target_configuration_profile:{target_configuration_profile!r}:{exc}"
+        )
 
     if not IMMUTABLE_REGISTRY_DIGEST_RE.match(str(expected_digest or "").strip()):
         errors.append(f"invalid_expected_candidate_digest:{expected_digest!r}")
@@ -6036,7 +6898,11 @@ def validate_g18_thresholds_for_configuration(
     for extra_rk in sorted(set(candidate_spec.keys()) - expected_root_keys):
         errors.append(f"unexpected_threshold_spec_key:root.{extra_rk}")
 
-    for exact_str_key in ("gate", "coordinated_benchmark_harness", "coordinated_benchmark_schema_version"):
+    for exact_str_key in (
+        "gate",
+        "coordinated_benchmark_harness",
+        "coordinated_benchmark_schema_version",
+    ):
         if candidate_spec.get(exact_str_key) != canonical_spec[exact_str_key]:
             errors.append(
                 f"threshold_mismatch:root.{exact_str_key}:expected={canonical_spec[exact_str_key]!r}:got={candidate_spec.get(exact_str_key)!r}"
@@ -6047,7 +6913,10 @@ def validate_g18_thresholds_for_configuration(
         "target_sizing_assumption",
         "ticket_version",
     ):
-        if not isinstance(candidate_spec.get(req_str_key), str) or not str(candidate_spec.get(req_str_key)).strip():
+        if (
+            not isinstance(candidate_spec.get(req_str_key), str)
+            or not str(candidate_spec.get(req_str_key)).strip()
+        ):
             errors.append(f"invalid_or_empty_root_field:{req_str_key}")
 
     cand_dig = str(candidate_spec.get("locked_candidate_digest") or "").strip()
@@ -6061,7 +6930,9 @@ def validate_g18_thresholds_for_configuration(
 
     cand_target_cfg = candidate_spec.get("target_staging_configuration")
     if expected_cfg is not None and isinstance(cand_target_cfg, dict):
-        _diff_threshold_nodes(expected_cfg, cand_target_cfg, "root.target_staging_configuration", errors)
+        _diff_threshold_nodes(
+            expected_cfg, cand_target_cfg, "root.target_staging_configuration", errors
+        )
     elif cand_target_cfg is not None and not isinstance(cand_target_cfg, dict):
         errors.append(
             f"threshold_type_mismatch:root.target_staging_configuration:expected_dict_got_{type(cand_target_cfg).__name__}"
@@ -6150,15 +7021,24 @@ def _req_int(
     return ival
 
 
-def _req_bool(obj: dict[str, Any] | None, key: str, full_path: str, missing: list[str]) -> bool | None:
+def _req_bool(
+    obj: dict[str, Any] | None, key: str, full_path: str, missing: list[str]
+) -> bool | None:
     if not isinstance(obj, dict) or key not in obj or not isinstance(obj[key], bool):
         missing.append(full_path)
         return None
     return obj[key]
 
 
-def _req_str(obj: dict[str, Any] | None, key: str, full_path: str, missing: list[str]) -> str | None:
-    if not isinstance(obj, dict) or key not in obj or not isinstance(obj[key], str) or not obj[key].strip():
+def _req_str(
+    obj: dict[str, Any] | None, key: str, full_path: str, missing: list[str]
+) -> str | None:
+    if (
+        not isinstance(obj, dict)
+        or key not in obj
+        or not isinstance(obj[key], str)
+        or not obj[key].strip()
+    ):
         missing.append(full_path)
         return None
     return obj[key].strip()
@@ -6173,7 +7053,9 @@ def evaluate_precheck_7_metrics(
     breaches: list[str],
 ) -> dict[str, Any]:
     """Evaluate the 7-metric table strictly for the G18 pre-check step (zero silent 0.0 defaults)."""
-    http_root = _nav_dict(benchmark_report, "s1_http_acceptance_and_mixed_waves", missing)
+    http_root = _nav_dict(
+        benchmark_report, "s1_http_acceptance_and_mixed_waves", missing
+    )
     bod_root = (
         _nav_dict(http_root, "bod_overview_and_drilldown_http", missing)
         if http_root is not None
@@ -6185,18 +7067,34 @@ def evaluate_precheck_7_metrics(
         else None
     )
     dom_root = _nav_dict(benchmark_report, "s1_domain_and_database_benchmark", missing)
-    kpi_recompute = _nav_dict(dom_root, "kpi_recompute_s1", missing) if dom_root is not None else None
+    kpi_recompute = (
+        _nav_dict(dom_root, "kpi_recompute_s1", missing)
+        if dom_root is not None
+        else None
+    )
     overall_sum = _nav_dict(benchmark_report, "overall_summary", missing)
-    p4_9_2_items = _nav_dict(benchmark_report, "p4_9_2_acceptance_matrix.items", missing)
+    p4_9_2_items = _nav_dict(
+        benchmark_report, "p4_9_2_acceptance_matrix.items", missing
+    )
 
-    def _p95_from_http_node(parent: dict[str, Any] | None, key: str, prefix: str) -> float | None:
+    def _p95_from_http_node(
+        parent: dict[str, Any] | None, key: str, prefix: str
+    ) -> float | None:
         if parent is None:
             return None
         node = _nav_dict(parent, key, missing)
         if node is None:
             return None
-        _req_int(node, "requests_total", f"{prefix}.requests_total", missing, require_positive=True)
-        return _req_float(node, "p95_ms", f"{prefix}.p95_ms", missing, require_positive=True)
+        _req_int(
+            node,
+            "requests_total",
+            f"{prefix}.requests_total",
+            missing,
+            require_positive=True,
+        )
+        return _req_float(
+            node, "p95_ms", f"{prefix}.p95_ms", missing, require_positive=True
+        )
 
     mc_primary = _p95_from_http_node(
         http_root,
@@ -6204,7 +7102,9 @@ def evaluate_precheck_7_metrics(
         "s1_http_acceptance_and_mixed_waves.staff_my_customers_http",
     )
     mc_matrix = _req_float(
-        _nav_dict(p4_9_2_items, "staff_my_customers_p95_le_1500ms", missing) if p4_9_2_items is not None else None,
+        _nav_dict(p4_9_2_items, "staff_my_customers_p95_le_1500ms", missing)
+        if p4_9_2_items is not None
+        else None,
         "measured_http_p95_ms",
         "p4_9_2_acceptance_matrix.items.staff_my_customers_p95_le_1500ms.measured_http_p95_ms",
         missing,
@@ -6217,7 +7117,9 @@ def evaluate_precheck_7_metrics(
         "s1_http_acceptance_and_mixed_waves.lead_detail_and_history_http",
     )
     lead_matrix = _req_float(
-        _nav_dict(p4_9_2_items, "open_lead_and_history_p95_le_2000ms", missing) if p4_9_2_items is not None else None,
+        _nav_dict(p4_9_2_items, "open_lead_and_history_p95_le_2000ms", missing)
+        if p4_9_2_items is not None
+        else None,
         "measured_http_p95_ms",
         "p4_9_2_acceptance_matrix.items.open_lead_and_history_p95_le_2000ms.measured_http_p95_ms",
         missing,
@@ -6231,7 +7133,11 @@ def evaluate_precheck_7_metrics(
     )
     att_matrix = _req_float(
         (
-            _nav_dict(p4_9_2_items, "record_attempt_and_callback_p95_le_2000ms_zero_dup", missing)
+            _nav_dict(
+                p4_9_2_items,
+                "record_attempt_and_callback_p95_le_2000ms_zero_dup",
+                missing,
+            )
             if p4_9_2_items is not None
             else None
         ),
@@ -6247,7 +7153,9 @@ def evaluate_precheck_7_metrics(
         "s1_http_acceptance_and_mixed_waves.bod_overview_and_drilldown_http.bod_executive_overview_role_api",
     )
     bod_matrix = _req_float(
-        _nav_dict(p4_9_2_items, "bod_overview_snapshot_p95_le_3000ms", missing) if p4_9_2_items is not None else None,
+        _nav_dict(p4_9_2_items, "bod_overview_snapshot_p95_le_3000ms", missing)
+        if p4_9_2_items is not None
+        else None,
         "measured_http_p95_ms",
         "p4_9_2_acceptance_matrix.items.bod_overview_snapshot_p95_le_3000ms.measured_http_p95_ms",
         missing,
@@ -6286,8 +7194,16 @@ def evaluate_precheck_7_metrics(
 
     overall_err: float | None = None
     if overall_sum is not None:
-        _req_int(overall_sum, "requests_total", "overall_summary.requests_total", missing, require_positive=True)
-        overall_err = _req_float(overall_sum, "error_rate_pct", "overall_summary.error_rate_pct", missing)
+        _req_int(
+            overall_sum,
+            "requests_total",
+            "overall_summary.requests_total",
+            missing,
+            require_positive=True,
+        )
+        overall_err = _req_float(
+            overall_sum, "error_rate_pct", "overall_summary.error_rate_pct", missing
+        )
 
     wave_errs: list[float | None] = []
     for wname in ("sessions_20", "sessions_40", "sessions_80"):
@@ -6298,8 +7214,16 @@ def evaluate_precheck_7_metrics(
         )
         p_base = f"s1_http_acceptance_and_mixed_waves.concurrent_mixed_session_waves_20_40_80.{wname}.overall_summary"
         if wsum is not None:
-            _req_int(wsum, "requests_total", f"{p_base}.requests_total", missing, require_positive=True)
-            wave_errs.append(_req_float(wsum, "error_rate_pct", f"{p_base}.error_rate_pct", missing))
+            _req_int(
+                wsum,
+                "requests_total",
+                f"{p_base}.requests_total",
+                missing,
+                require_positive=True,
+            )
+            wave_errs.append(
+                _req_float(wsum, "error_rate_pct", f"{p_base}.error_rate_pct", missing)
+            )
         else:
             wave_errs.append(None)
 
@@ -6315,7 +7239,9 @@ def evaluate_precheck_7_metrics(
         else None
     )
 
-    def _reconcile_pair(primary: float | None, matrix_val: float | None, label: str) -> float | None:
+    def _reconcile_pair(
+        primary: float | None, matrix_val: float | None, label: str
+    ) -> float | None:
         if primary is None or matrix_val is None:
             return None
         if abs(primary - matrix_val) > 1e-2:
@@ -6325,8 +7251,12 @@ def evaluate_precheck_7_metrics(
             return max(primary, matrix_val)
         return primary
 
-    drill_daily = _reconcile_pair(drill_daily_primary, drill_daily_matrix, "kpi_drilldown_daily")
-    drill_monthly = _reconcile_pair(drill_monthly_primary, drill_monthly_matrix, "kpi_drilldown_monthly_250k")
+    drill_daily = _reconcile_pair(
+        drill_daily_primary, drill_daily_matrix, "kpi_drilldown_daily"
+    )
+    drill_monthly = _reconcile_pair(
+        drill_monthly_primary, drill_monthly_matrix, "kpi_drilldown_monthly_250k"
+    )
 
     err_candidates = [overall_err, *wave_errs]
     worst_err = (
@@ -6443,16 +7373,32 @@ def evaluate_section_3_2_a_b_c(
         case_missing_before = len(missing)
         case_breaches: list[str] = []
 
-        req_total = _req_int(node, "requests_total", f"{cpath}.requests_total", missing, require_positive=True)
+        req_total = _req_int(
+            node,
+            "requests_total",
+            f"{cpath}.requests_total",
+            missing,
+            require_positive=True,
+        )
         ok_cnt = _req_int(node, "ok_count", f"{cpath}.ok_count", missing)
         err_cnt = _req_int(node, "error_count", f"{cpath}.error_count", missing)
         err_pct = _req_float(node, "error_rate_pct", f"{cpath}.error_rate_pct", missing)
-        p95_ms = _req_float(node, "p95_ms", f"{cpath}.p95_ms", missing, require_positive=True)
-        p99_ms = _req_float(node, "p99_ms", f"{cpath}.p99_ms", missing, require_positive=True)
+        p95_ms = _req_float(
+            node, "p95_ms", f"{cpath}.p95_ms", missing, require_positive=True
+        )
+        p99_ms = _req_float(
+            node, "p99_ms", f"{cpath}.p99_ms", missing, require_positive=True
+        )
 
         conc_val: int | None = None
         if "concurrency" in cspec:
-            conc_val = _req_int(node, "concurrency", f"{cpath}.concurrency", missing, require_positive=True)
+            conc_val = _req_int(
+                node,
+                "concurrency",
+                f"{cpath}.concurrency",
+                missing,
+                require_positive=True,
+            )
             if conc_val is not None and conc_val != int(cspec["concurrency"]):
                 case_breaches.append(
                     f"{case_name}.concurrency:expected={cspec['concurrency']}:got={conc_val}"
@@ -6461,27 +7407,50 @@ def evaluate_section_3_2_a_b_c(
         dist_sess_val: int | None = None
         if "distinct_sessions_used" in cspec:
             dist_sess_val = _req_int(
-                node, "distinct_sessions_used", f"{cpath}.distinct_sessions_used", missing, require_positive=True
+                node,
+                "distinct_sessions_used",
+                f"{cpath}.distinct_sessions_used",
+                missing,
+                require_positive=True,
             )
-            if dist_sess_val is not None and dist_sess_val != int(cspec["distinct_sessions_used"]):
+            if dist_sess_val is not None and dist_sess_val != int(
+                cspec["distinct_sessions_used"]
+            ):
                 case_breaches.append(
                     f"{case_name}.distinct_sessions_used:expected={cspec['distinct_sessions_used']}:got={dist_sess_val}"
                 )
 
         timeout_cnt: int | None = None
         if "max_timeout_count" in cspec:
-            timeout_cnt = _req_int(node, "timeout_count", f"{cpath}.timeout_count", missing)
-            if timeout_cnt is not None and timeout_cnt > int(cspec["max_timeout_count"]):
+            timeout_cnt = _req_int(
+                node, "timeout_count", f"{cpath}.timeout_count", missing
+            )
+            if timeout_cnt is not None and timeout_cnt > int(
+                cspec["max_timeout_count"]
+            ):
                 case_breaches.append(
                     f"{case_name}.timeout_count:{timeout_cnt}>{cspec['max_timeout_count']}"
                 )
 
-        if "max_error_count" in cspec and err_cnt is not None and err_cnt > int(cspec["max_error_count"]):
-            case_breaches.append(f"{case_name}.error_count:{err_cnt}>{cspec['max_error_count']}")
+        if (
+            "max_error_count" in cspec
+            and err_cnt is not None
+            and err_cnt > int(cspec["max_error_count"])
+        ):
+            case_breaches.append(
+                f"{case_name}.error_count:{err_cnt}>{cspec['max_error_count']}"
+            )
 
         if req_total is not None and req_total < int(cspec["min_requests"]):
-            case_breaches.append(f"{case_name}.requests_total:{req_total}<{cspec['min_requests']}")
-        if req_total is not None and ok_cnt is not None and err_cnt is not None and (ok_cnt + err_cnt) != req_total:
+            case_breaches.append(
+                f"{case_name}.requests_total:{req_total}<{cspec['min_requests']}"
+            )
+        if (
+            req_total is not None
+            and ok_cnt is not None
+            and err_cnt is not None
+            and (ok_cnt + err_cnt) != req_total
+        ):
             case_breaches.append(
                 f"{case_name}.count_accounting_mismatch:ok={ok_cnt}+err={err_cnt}!=total={req_total}"
             )
@@ -6496,9 +7465,17 @@ def evaluate_section_3_2_a_b_c(
         if p95_ms is not None and p99_ms is not None and p99_ms + 1e-6 < p95_ms:
             case_breaches.append(f"{case_name}.p99_lt_p95:{p99_ms}<{p95_ms}")
 
-        if "fallback_max_p95_ms" in cspec and isinstance(node, dict) and "fallback_p95_ms" in node:
+        if (
+            "fallback_max_p95_ms" in cspec
+            and isinstance(node, dict)
+            and "fallback_p95_ms" in node
+        ):
             fb_p95 = _req_float(
-                node, "fallback_p95_ms", f"{cpath}.fallback_p95_ms", missing, require_positive=True
+                node,
+                "fallback_p95_ms",
+                f"{cpath}.fallback_p95_ms",
+                missing,
+                require_positive=True,
             )
             if fb_p95 is not None and fb_p95 > float(cspec["fallback_max_p95_ms"]):
                 case_breaches.append(
@@ -6507,7 +7484,11 @@ def evaluate_section_3_2_a_b_c(
 
         if "max_get_work_item_p95_ms" in cspec:
             gw_p95 = _req_float(
-                node, "get_work_item_p95_ms", f"{cpath}.get_work_item_p95_ms", missing, require_positive=True
+                node,
+                "get_work_item_p95_ms",
+                f"{cpath}.get_work_item_p95_ms",
+                missing,
+                require_positive=True,
             )
             if gw_p95 is not None and gw_p95 > float(cspec["max_get_work_item_p95_ms"]):
                 case_breaches.append(
@@ -6515,7 +7496,11 @@ def evaluate_section_3_2_a_b_c(
                 )
         if "max_list_attempts_p95_ms" in cspec:
             la_p95 = _req_float(
-                node, "list_attempts_p95_ms", f"{cpath}.list_attempts_p95_ms", missing, require_positive=True
+                node,
+                "list_attempts_p95_ms",
+                f"{cpath}.list_attempts_p95_ms",
+                missing,
+                require_positive=True,
             )
             if la_p95 is not None and la_p95 > float(cspec["max_list_attempts_p95_ms"]):
                 case_breaches.append(
@@ -6530,13 +7515,22 @@ def evaluate_section_3_2_a_b_c(
                 missing,
                 require_positive=True,
             )
-            if replays is not None and replays < int(cspec["min_idempotent_replays_verified"]):
+            if replays is not None and replays < int(
+                cspec["min_idempotent_replays_verified"]
+            ):
                 case_breaches.append(
                     f"{case_name}.http_idempotent_replays_verified:{replays}<{cspec['min_idempotent_replays_verified']}"
                 )
-            dbrec = _nav_dict(node, "db_reconciliation", missing) if node is not None else None
+            dbrec = (
+                _nav_dict(node, "db_reconciliation", missing)
+                if node is not None
+                else None
+            )
             att_created = _req_int(
-                dbrec, "attempts_created", f"{cpath}.db_reconciliation.attempts_created", missing
+                dbrec,
+                "attempts_created",
+                f"{cpath}.db_reconciliation.attempts_created",
+                missing,
             )
             dup_idem = _req_int(
                 dbrec,
@@ -6550,15 +7544,21 @@ def evaluate_section_3_2_a_b_c(
                 f"{cpath}.db_reconciliation.work_items_with_open_callback_task",
                 missing,
             )
-            if att_created is not None and att_created != int(cspec["expected_attempts_created"]):
+            if att_created is not None and att_created != int(
+                cspec["expected_attempts_created"]
+            ):
                 case_breaches.append(
                     f"{case_name}.attempts_created:{att_created}!={cspec['expected_attempts_created']}"
                 )
-            if dup_idem is not None and dup_idem != int(cspec["expected_duplicate_idempotency_keys"]):
+            if dup_idem is not None and dup_idem != int(
+                cspec["expected_duplicate_idempotency_keys"]
+            ):
                 case_breaches.append(
                     f"{case_name}.duplicate_idempotency_keys:{dup_idem}!={cspec['expected_duplicate_idempotency_keys']}"
                 )
-            if cb_open is not None and cb_open != int(cspec["expected_open_callback_tasks"]):
+            if cb_open is not None and cb_open != int(
+                cspec["expected_open_callback_tasks"]
+            ):
                 case_breaches.append(
                     f"{case_name}.work_items_with_open_callback_task:{cb_open}!={cspec['expected_open_callback_tasks']}"
                 )
@@ -6575,16 +7575,24 @@ def evaluate_section_3_2_a_b_c(
                 "s1_domain_and_database_benchmark.domain_workloads_s1.bod_executive_overview.contact_attempt_table_scans_during_read",
                 missing,
             )
-            if scans is not None and scans != int(cspec["expected_contact_attempt_table_scans"]):
+            if scans is not None and scans != int(
+                cspec["expected_contact_attempt_table_scans"]
+            ):
                 case_breaches.append(
                     f"{case_name}.contact_attempt_table_scans_during_read:{scans}!={cspec['expected_contact_attempt_table_scans']}"
                 )
             exp_plans = _nav_dict(
-                benchmark_report, "s1_domain_and_database_benchmark.mariadb_explain_plans", missing
+                benchmark_report,
+                "s1_domain_and_database_benchmark.mariadb_explain_plans",
+                missing,
             )
             if exp_plans is not None:
                 snap_plan = exp_plans.get("kpi_snapshot_lookup")
-                if not isinstance(snap_plan, list) or not snap_plan or not isinstance(snap_plan[0], dict):
+                if (
+                    not isinstance(snap_plan, list)
+                    or not snap_plan
+                    or not isinstance(snap_plan[0], dict)
+                ):
                     missing.append(
                         "s1_domain_and_database_benchmark.mariadb_explain_plans.kpi_snapshot_lookup[0].key"
                     )
@@ -6595,7 +7603,9 @@ def evaluate_section_3_2_a_b_c(
                         "s1_domain_and_database_benchmark.mariadb_explain_plans.kpi_snapshot_lookup[0].key",
                         missing,
                     )
-                    if snap_key is not None and snap_key != str(cspec["expected_explain_index_key"]):
+                    if snap_key is not None and snap_key != str(
+                        cspec["expected_explain_index_key"]
+                    ):
                         case_breaches.append(
                             f"{case_name}.explain_key:{snap_key}!={cspec['expected_explain_index_key']}"
                         )
@@ -6613,7 +7623,9 @@ def evaluate_section_3_2_a_b_c(
                 missing,
                 require_positive=True,
             )
-            if unauth_code is not None and unauth_code != int(cspec["expected_unauthorized_staff_http_status"]):
+            if unauth_code is not None and unauth_code != int(
+                cspec["expected_unauthorized_staff_http_status"]
+            ):
                 case_breaches.append(
                     f"{case_name}.staff_unauthorized_company_drilldown_http_status:{unauth_code}!={cspec['expected_unauthorized_staff_http_status']}"
                 )
@@ -6621,15 +7633,31 @@ def evaluate_section_3_2_a_b_c(
         for mirror_path in cspec.get("mirror_paths", []):
             mirror_node = _nav_dict(benchmark_report, mirror_path, missing)
             mirror_req = _req_int(
-                mirror_node, "requests_total", f"{mirror_path}.requests_total", missing, require_positive=True
+                mirror_node,
+                "requests_total",
+                f"{mirror_path}.requests_total",
+                missing,
+                require_positive=True,
             )
-            mirror_err = _req_int(mirror_node, "error_count", f"{mirror_path}.error_count", missing)
-            mirror_to = _req_int(mirror_node, "timeout_count", f"{mirror_path}.timeout_count", missing)
+            mirror_err = _req_int(
+                mirror_node, "error_count", f"{mirror_path}.error_count", missing
+            )
+            mirror_to = _req_int(
+                mirror_node, "timeout_count", f"{mirror_path}.timeout_count", missing
+            )
             mirror_p95 = _req_float(
-                mirror_node, "p95_ms", f"{mirror_path}.p95_ms", missing, require_positive=True
+                mirror_node,
+                "p95_ms",
+                f"{mirror_path}.p95_ms",
+                missing,
+                require_positive=True,
             )
             mirror_p99 = _req_float(
-                mirror_node, "p99_ms", f"{mirror_path}.p99_ms", missing, require_positive=True
+                mirror_node,
+                "p99_ms",
+                f"{mirror_path}.p99_ms",
+                missing,
+                require_positive=True,
             )
             if mirror_p95 is not None and mirror_p95 > float(cspec["max_p95_ms"]):
                 case_breaches.append(
@@ -6639,23 +7667,43 @@ def evaluate_section_3_2_a_b_c(
                 case_breaches.append(
                     f"{case_name}.mirror({mirror_path}).p99_ms:{mirror_p99}>{cspec['max_p99_ms']}"
                 )
-            if p95_ms is not None and mirror_p95 is not None and abs(p95_ms - mirror_p95) > 1e-2:
+            if (
+                p95_ms is not None
+                and mirror_p95 is not None
+                and abs(p95_ms - mirror_p95) > 1e-2
+            ):
                 case_breaches.append(
                     f"{case_name}.ssr_mirror_p95_mismatch:{mirror_path}:{p95_ms}!={mirror_p95}"
                 )
-            if p99_ms is not None and mirror_p99 is not None and abs(p99_ms - mirror_p99) > 1e-2:
+            if (
+                p99_ms is not None
+                and mirror_p99 is not None
+                and abs(p99_ms - mirror_p99) > 1e-2
+            ):
                 case_breaches.append(
                     f"{case_name}.ssr_mirror_p99_mismatch:{mirror_path}:{p99_ms}!={mirror_p99}"
                 )
-            if req_total is not None and mirror_req is not None and req_total != mirror_req:
+            if (
+                req_total is not None
+                and mirror_req is not None
+                and req_total != mirror_req
+            ):
                 case_breaches.append(
                     f"{case_name}.ssr_mirror_requests_mismatch:{mirror_path}:{req_total}!={mirror_req}"
                 )
-            if "max_error_count" in cspec and mirror_err is not None and mirror_err > int(cspec["max_error_count"]):
+            if (
+                "max_error_count" in cspec
+                and mirror_err is not None
+                and mirror_err > int(cspec["max_error_count"])
+            ):
                 case_breaches.append(
                     f"{case_name}.mirror({mirror_path}).error_count:{mirror_err}>{cspec['max_error_count']}"
                 )
-            if "max_timeout_count" in cspec and mirror_to is not None and mirror_to > int(cspec["max_timeout_count"]):
+            if (
+                "max_timeout_count" in cspec
+                and mirror_to is not None
+                and mirror_to > int(cspec["max_timeout_count"])
+            ):
                 case_breaches.append(
                     f"{case_name}.mirror({mirror_path}).timeout_count:{mirror_to}>{cspec['max_timeout_count']}"
                 )
@@ -6671,7 +7719,11 @@ def evaluate_section_3_2_a_b_c(
                     missing,
                     require_positive=True,
                 )
-                if dist_sess_val is not None and mirror_sess is not None and dist_sess_val != mirror_sess:
+                if (
+                    dist_sess_val is not None
+                    and mirror_sess is not None
+                    and dist_sess_val != mirror_sess
+                ):
                     case_breaches.append(
                         f"{case_name}.ssr_mirror_sessions_mismatch:{mirror_path}:{dist_sess_val}!={mirror_sess}"
                     )
@@ -6713,7 +7765,9 @@ def evaluate_section_3_2_a_b_c(
         sm_bucket["case_names"].append(case_name)
 
     # Verify SSR separation telemetry exists so SSR p95/p99 is never conflated with aggregate API p95/p99
-    sep_root = _nav_dict(benchmark_report, "worklist_ssr_acceptance_and_separation", missing)
+    sep_root = _nav_dict(
+        benchmark_report, "worklist_ssr_acceptance_and_separation", missing
+    )
     exec_mode = (
         _req_str(
             sep_root,
@@ -6724,15 +7778,19 @@ def evaluate_section_3_2_a_b_c(
         if sep_root is not None
         else None
     )
-    if exec_mode is not None and exec_mode != "BUILT_INTO_OFFICIAL_COMMIT_AND_IMAGE_DIGEST_NO_IN_CONTAINER_PATCHING":
+    if (
+        exec_mode is not None
+        and exec_mode
+        != "BUILT_INTO_OFFICIAL_COMMIT_AND_IMAGE_DIGEST_NO_IN_CONTAINER_PATCHING"
+    ):
         sec_3_2a_passed = False
-        breaches.append(
-            f"section_3_2A.worklist_ssr_execution_mode_invalid:{exec_mode}"
-        )
+        breaches.append(f"section_3_2A.worklist_ssr_execution_mode_invalid:{exec_mode}")
 
     # --- §3.2B: Concurrent mixed authenticated session waves (20 / 40 / 80 from pool of 80, p95 + p99) ---
     spec_3_2b = thresholds_spec["section_3_2B_mixed_session_waves"]
-    http_root = _nav_dict(benchmark_report, "s1_http_acceptance_and_mixed_waves", missing)
+    http_root = _nav_dict(
+        benchmark_report, "s1_http_acceptance_and_mixed_waves", missing
+    )
     pool_sessions = _req_int(
         http_root,
         "distinct_authenticated_sessions_created",
@@ -6757,49 +7815,98 @@ def evaluate_section_3_2_a_b_c(
     waves_eval: dict[str, dict[str, Any]] = {}
     for wname, wspec in sorted(spec_3_2b["waves"].items()):
         wpath = f"s1_http_acceptance_and_mixed_waves.concurrent_mixed_session_waves_20_40_80.{wname}"
-        wnode = _nav_dict(waves_root, wname, missing) if waves_root is not None else None
+        wnode = (
+            _nav_dict(waves_root, wname, missing) if waves_root is not None else None
+        )
         w_missing_before = len(missing)
         w_breaches: list[str] = []
 
         conc_users = _req_int(
-            wnode, "concurrent_user_sessions", f"{wpath}.concurrent_user_sessions", missing, require_positive=True
+            wnode,
+            "concurrent_user_sessions",
+            f"{wpath}.concurrent_user_sessions",
+            missing,
+            require_positive=True,
         )
-        if conc_users is not None and conc_users != int(wspec["concurrent_user_sessions"]):
+        if conc_users is not None and conc_users != int(
+            wspec["concurrent_user_sessions"]
+        ):
             w_breaches.append(
                 f"{wname}.concurrent_user_sessions:{conc_users}!={wspec['concurrent_user_sessions']}"
             )
 
-        w_sum = _nav_dict(wnode, "overall_summary", missing) if wnode is not None else None
+        w_sum = (
+            _nav_dict(wnode, "overall_summary", missing) if wnode is not None else None
+        )
         w_req = _req_int(
-            w_sum, "requests_total", f"{wpath}.overall_summary.requests_total", missing, require_positive=True
+            w_sum,
+            "requests_total",
+            f"{wpath}.overall_summary.requests_total",
+            missing,
+            require_positive=True,
         )
         w_ok = _req_int(w_sum, "ok_count", f"{wpath}.overall_summary.ok_count", missing)
-        w_err = _req_int(w_sum, "error_count", f"{wpath}.overall_summary.error_count", missing)
-        w_err_pct = _req_float(w_sum, "error_rate_pct", f"{wpath}.overall_summary.error_rate_pct", missing)
+        w_err = _req_int(
+            w_sum, "error_count", f"{wpath}.overall_summary.error_count", missing
+        )
+        w_err_pct = _req_float(
+            w_sum, "error_rate_pct", f"{wpath}.overall_summary.error_rate_pct", missing
+        )
         w_p95 = _req_float(
-            w_sum, "p95_ms", f"{wpath}.overall_summary.p95_ms", missing, require_positive=True
+            w_sum,
+            "p95_ms",
+            f"{wpath}.overall_summary.p95_ms",
+            missing,
+            require_positive=True,
         )
         w_p99 = _req_float(
-            w_sum, "p99_ms", f"{wpath}.overall_summary.p99_ms", missing, require_positive=True
+            w_sum,
+            "p99_ms",
+            f"{wpath}.overall_summary.p99_ms",
+            missing,
+            require_positive=True,
         )
 
         if w_req is not None and w_req < int(wspec["min_requests"]):
-            w_breaches.append(f"{wname}.overall_summary.requests_total:{w_req}<{wspec['min_requests']}")
-        if w_req is not None and w_ok is not None and w_err is not None and (w_ok + w_err) != w_req:
+            w_breaches.append(
+                f"{wname}.overall_summary.requests_total:{w_req}<{wspec['min_requests']}"
+            )
+        if (
+            w_req is not None
+            and w_ok is not None
+            and w_err is not None
+            and (w_ok + w_err) != w_req
+        ):
             w_breaches.append(
                 f"{wname}.overall_summary.count_mismatch:ok={w_ok}+err={w_err}!=total={w_req}"
             )
-        if "max_error_count" in wspec and w_err is not None and w_err > int(wspec["max_error_count"]):
+        if (
+            "max_error_count" in wspec
+            and w_err is not None
+            and w_err > int(wspec["max_error_count"])
+        ):
             w_breaches.append(
                 f"{wname}.overall_summary.error_count:{w_err}>{wspec['max_error_count']}"
             )
-        if "max_timeout_count" in wspec and isinstance(w_sum, dict) and "timeout_count" in w_sum:
-            w_to = _req_int(w_sum, "timeout_count", f"{wpath}.overall_summary.timeout_count", missing)
+        if (
+            "max_timeout_count" in wspec
+            and isinstance(w_sum, dict)
+            and "timeout_count" in w_sum
+        ):
+            w_to = _req_int(
+                w_sum,
+                "timeout_count",
+                f"{wpath}.overall_summary.timeout_count",
+                missing,
+            )
             if w_to is not None and w_to > int(wspec["max_timeout_count"]):
                 w_breaches.append(
                     f"{wname}.overall_summary.timeout_count:{w_to}>{wspec['max_timeout_count']}"
                 )
-        if w_err_pct is not None and w_err_pct > float(wspec["max_error_rate_pct"]) + 1e-6:
+        if (
+            w_err_pct is not None
+            and w_err_pct > float(wspec["max_error_rate_pct"]) + 1e-6
+        ):
             w_breaches.append(
                 f"{wname}.overall_summary.error_rate_pct:{w_err_pct}>{wspec['max_error_rate_pct']}"
             )
@@ -6812,14 +7919,16 @@ def evaluate_section_3_2_a_b_c(
                 f"{wname}.overall_summary.p99_ms:{w_p99}>{wspec['max_overall_p99_ms']}"
             )
         if w_p95 is not None and w_p99 is not None and w_p99 + 1e-6 < w_p95:
-            w_breaches.append(
-                f"{wname}.overall_summary.p99_lt_p95:{w_p99}<{w_p95}"
-            )
+            w_breaches.append(f"{wname}.overall_summary.p99_lt_p95:{w_p99}<{w_p95}")
 
         for wm_path in wspec.get("mirror_paths", []):
             wm_node = _nav_dict(benchmark_report, wm_path, missing)
             wm_req = _req_int(
-                wm_node, "requests_total", f"{wm_path}.requests_total", missing, require_positive=True
+                wm_node,
+                "requests_total",
+                f"{wm_path}.requests_total",
+                missing,
+                require_positive=True,
             )
             wm_err = _req_int(wm_node, "error_count", f"{wm_path}.error_count", missing)
             wm_p95 = _req_float(
@@ -6853,19 +7962,37 @@ def evaluate_section_3_2_a_b_c(
                     f"{wname}.wave_mirror_error_count_mismatch:{wm_path}:{w_err}!={wm_err}"
                 )
 
-        by_wl_node = _nav_dict(wnode, "by_workload", missing) if wnode is not None else None
+        by_wl_node = (
+            _nav_dict(wnode, "by_workload", missing) if wnode is not None else None
+        )
         wl_p99_map = wspec["by_workload_max_p99_ms"]
         wl_eval: dict[str, dict[str, Any]] = {}
         for wlname, wl_max_p95 in sorted(wspec["by_workload_max_p95_ms"].items()):
             wl_max_p99 = float(wl_p99_map[wlname])
             wl_path = f"{wpath}.by_workload.{wlname}"
-            wln = _nav_dict(by_wl_node, wlname, missing) if by_wl_node is not None else None
-            wl_req = _req_int(wln, "requests_total", f"{wl_path}.requests_total", missing, require_positive=True)
+            wln = (
+                _nav_dict(by_wl_node, wlname, missing)
+                if by_wl_node is not None
+                else None
+            )
+            wl_req = _req_int(
+                wln,
+                "requests_total",
+                f"{wl_path}.requests_total",
+                missing,
+                require_positive=True,
+            )
             wl_ok = _req_int(wln, "ok_count", f"{wl_path}.ok_count", missing)
             wl_err = _req_int(wln, "error_count", f"{wl_path}.error_count", missing)
-            wl_err_pct = _req_float(wln, "error_rate_pct", f"{wl_path}.error_rate_pct", missing)
-            wl_p95 = _req_float(wln, "p95_ms", f"{wl_path}.p95_ms", missing, require_positive=True)
-            wl_p99 = _req_float(wln, "p99_ms", f"{wl_path}.p99_ms", missing, require_positive=True)
+            wl_err_pct = _req_float(
+                wln, "error_rate_pct", f"{wl_path}.error_rate_pct", missing
+            )
+            wl_p95 = _req_float(
+                wln, "p95_ms", f"{wl_path}.p95_ms", missing, require_positive=True
+            )
+            wl_p99 = _req_float(
+                wln, "p99_ms", f"{wl_path}.p99_ms", missing, require_positive=True
+            )
             wl_ok_flag = (
                 wl_req is not None
                 and wl_ok is not None
@@ -6874,10 +8001,18 @@ def evaluate_section_3_2_a_b_c(
                 and wl_p95 is not None
                 and wl_p99 is not None
             )
-            if wl_req is not None and wl_ok is not None and wl_err is not None and (wl_ok + wl_err) != wl_req:
+            if (
+                wl_req is not None
+                and wl_ok is not None
+                and wl_err is not None
+                and (wl_ok + wl_err) != wl_req
+            ):
                 w_breaches.append(f"{wname}.{wlname}.count_mismatch")
                 wl_ok_flag = False
-            if wl_err_pct is not None and wl_err_pct > float(wspec["max_error_rate_pct"]) + 1e-6:
+            if (
+                wl_err_pct is not None
+                and wl_err_pct > float(wspec["max_error_rate_pct"]) + 1e-6
+            ):
                 w_breaches.append(
                     f"{wname}.by_workload.{wlname}.error_rate_pct:{wl_err_pct}>{wspec['max_error_rate_pct']}"
                 )
@@ -6907,11 +8042,22 @@ def evaluate_section_3_2_a_b_c(
                 "passed": wl_ok_flag,
             }
 
-        qdb = _nav_dict(wnode, "queue_and_db_after_wave", missing) if wnode is not None else None
-        q_backlog = _req_int(
-            qdb, "queue_backlog_total", f"{wpath}.queue_and_db_after_wave.queue_backlog_total", missing
+        qdb = (
+            _nav_dict(wnode, "queue_and_db_after_wave", missing)
+            if wnode is not None
+            else None
         )
-        mdb = _nav_dict(qdb, "mariadb_global_status", missing) if qdb is not None else None
+        q_backlog = _req_int(
+            qdb,
+            "queue_backlog_total",
+            f"{wpath}.queue_and_db_after_wave.queue_backlog_total",
+            missing,
+        )
+        mdb = (
+            _nav_dict(qdb, "mariadb_global_status", missing)
+            if qdb is not None
+            else None
+        )
         slow_q = _req_int(
             mdb,
             "Slow_queries",
@@ -6969,16 +8115,30 @@ def evaluate_section_3_2_a_b_c(
         agg_missing_before = len(missing)
         agg_item_breaches: list[str] = []
         anode = _nav_dict(benchmark_report, apath, missing)
-        a_req = _req_int(anode, "requests_total", f"{apath}.requests_total", missing, require_positive=True)
+        a_req = _req_int(
+            anode,
+            "requests_total",
+            f"{apath}.requests_total",
+            missing,
+            require_positive=True,
+        )
         a_ok = _req_int(anode, "ok_count", f"{apath}.ok_count", missing)
         a_err = _req_int(anode, "error_count", f"{apath}.error_count", missing)
-        a_err_pct = _req_float(anode, "error_rate_pct", f"{apath}.error_rate_pct", missing)
+        a_err_pct = _req_float(
+            anode, "error_rate_pct", f"{apath}.error_rate_pct", missing
+        )
         a_to = _req_int(anode, "timeout_count", f"{apath}.timeout_count", missing)
-        a_p95 = _req_float(anode, "p95_ms", f"{apath}.p95_ms", missing, require_positive=True)
-        a_p99 = _req_float(anode, "p99_ms", f"{apath}.p99_ms", missing, require_positive=True)
+        a_p95 = _req_float(
+            anode, "p95_ms", f"{apath}.p95_ms", missing, require_positive=True
+        )
+        a_p99 = _req_float(
+            anode, "p99_ms", f"{apath}.p99_ms", missing, require_positive=True
+        )
 
         if "expected_wave_concurrency" in aspec:
-            peak_parent = _nav_dict(benchmark_report, "peak_40_staff_concurrent_wave", missing)
+            peak_parent = _nav_dict(
+                benchmark_report, "peak_40_staff_concurrent_wave", missing
+            )
             peak_conc = _req_int(
                 peak_parent,
                 "concurrency",
@@ -6986,7 +8146,9 @@ def evaluate_section_3_2_a_b_c(
                 missing,
                 require_positive=True,
             )
-            if peak_conc is not None and peak_conc != int(aspec["expected_wave_concurrency"]):
+            if peak_conc is not None and peak_conc != int(
+                aspec["expected_wave_concurrency"]
+            ):
                 agg_item_breaches.append(
                     f"aggregate_load_summaries.{agg_name}.concurrency:{peak_conc}!={aspec['expected_wave_concurrency']}"
                 )
@@ -6995,7 +8157,12 @@ def evaluate_section_3_2_a_b_c(
             agg_item_breaches.append(
                 f"aggregate_load_summaries.{agg_name}.requests_total:{a_req}<{aspec['min_requests']}"
             )
-        if a_req is not None and a_ok is not None and a_err is not None and (a_ok + a_err) != a_req:
+        if (
+            a_req is not None
+            and a_ok is not None
+            and a_err is not None
+            and (a_ok + a_err) != a_req
+        ):
             agg_item_breaches.append(
                 f"aggregate_load_summaries.{agg_name}.count_mismatch:ok={a_ok}+err={a_err}!=total={a_req}"
             )
@@ -7003,7 +8170,10 @@ def evaluate_section_3_2_a_b_c(
             agg_item_breaches.append(
                 f"aggregate_load_summaries.{agg_name}.error_count:{a_err}>{aspec['max_error_count']}"
             )
-        if a_err_pct is not None and a_err_pct > float(aspec["max_error_rate_pct"]) + 1e-6:
+        if (
+            a_err_pct is not None
+            and a_err_pct > float(aspec["max_error_rate_pct"]) + 1e-6
+        ):
             agg_item_breaches.append(
                 f"aggregate_load_summaries.{agg_name}.error_rate_pct:{a_err_pct}>{aspec['max_error_rate_pct']}"
             )
@@ -7027,10 +8197,16 @@ def evaluate_section_3_2_a_b_c(
         for am_path in aspec.get("mirror_paths", []):
             am_node = _nav_dict(benchmark_report, am_path, missing)
             am_req = _req_int(
-                am_node, "requests_total", f"{am_path}.requests_total", missing, require_positive=True
+                am_node,
+                "requests_total",
+                f"{am_path}.requests_total",
+                missing,
+                require_positive=True,
             )
             am_err = _req_int(am_node, "error_count", f"{am_path}.error_count", missing)
-            am_to = _req_int(am_node, "timeout_count", f"{am_path}.timeout_count", missing)
+            am_to = _req_int(
+                am_node, "timeout_count", f"{am_path}.timeout_count", missing
+            )
             am_p95 = _req_float(
                 am_node, "p95_ms", f"{am_path}.p95_ms", missing, require_positive=True
             )
@@ -7090,7 +8266,11 @@ def evaluate_section_3_2_a_b_c(
 
     # 3.2C.1 S1 dataset counts, PII policy & MariaDB EXPLAIN index keys
     seed_spec = spec_3_2c["s1_dataset_and_explain_plans"]
-    seeded = _nav_dict(dom_root, "s1_seeded_counts", missing) if dom_root is not None else None
+    seeded = (
+        _nav_dict(dom_root, "s1_seeded_counts", missing)
+        if dom_root is not None
+        else None
+    )
     for ckey, exp_cnt in sorted(seed_spec["expected_counts"].items()):
         got_cnt = _req_int(
             seeded,
@@ -7103,11 +8283,17 @@ def evaluate_section_3_2_a_b_c(
             sec_3_2c_breaches.append(f"s1_seeded_counts.{ckey}:{got_cnt}!={exp_cnt}")
 
     pub_ds = _nav_dict(benchmark_report, "published_dataset_and_load", missing)
-    pii_pol = _req_str(pub_ds, "pii_policy", "published_dataset_and_load.pii_policy", missing)
+    pii_pol = _req_str(
+        pub_ds, "pii_policy", "published_dataset_and_load.pii_policy", missing
+    )
     if pii_pol is not None and pii_pol != "ZERO_REAL_PII_SYNTHETIC_ONLY":
         sec_3_2c_breaches.append(f"published_dataset_and_load.pii_policy:{pii_pol}")
 
-    exp_plans = _nav_dict(dom_root, "mariadb_explain_plans", missing) if dom_root is not None else None
+    exp_plans = (
+        _nav_dict(dom_root, "mariadb_explain_plans", missing)
+        if dom_root is not None
+        else None
+    )
     for pkey, exp_idx in sorted(seed_spec["expected_explain_keys"].items()):
         p_full = f"s1_domain_and_database_benchmark.mariadb_explain_plans.{pkey}[0].key"
         if exp_plans is None or pkey not in exp_plans:
@@ -7119,19 +8305,35 @@ def evaluate_section_3_2_a_b_c(
             else:
                 got_idx = _req_str(rows[0], "key", p_full, missing)
                 if got_idx is not None and got_idx != str(exp_idx):
-                    sec_3_2c_breaches.append(f"mariadb_explain_plans.{pkey}:{got_idx}!={exp_idx}")
+                    sec_3_2c_breaches.append(
+                        f"mariadb_explain_plans.{pkey}:{got_idx}!={exp_idx}"
+                    )
 
     # 3.2C.1b Direct domain service workloads on S1 dataset (domain_workloads_s1, p95 + p99)
-    dom_wl_root = _nav_dict(dom_root, "domain_workloads_s1", missing) if dom_root is not None else None
+    dom_wl_root = (
+        _nav_dict(dom_root, "domain_workloads_s1", missing)
+        if dom_root is not None
+        else None
+    )
     for dw_key, dw_spec in sorted(spec_3_2c["domain_workloads_s1"].items()):
         dw_path = f"s1_domain_and_database_benchmark.domain_workloads_s1.{dw_key}"
-        dw_node = _nav_dict(dom_wl_root, dw_key, missing) if dom_wl_root is not None else None
-        dw_cnt = _req_int(dw_node, "count", f"{dw_path}.count", missing, require_positive=True)
+        dw_node = (
+            _nav_dict(dom_wl_root, dw_key, missing) if dom_wl_root is not None else None
+        )
+        dw_cnt = _req_int(
+            dw_node, "count", f"{dw_path}.count", missing, require_positive=True
+        )
         dw_err = _req_int(dw_node, "error_count", f"{dw_path}.error_count", missing)
-        dw_p95 = _req_float(dw_node, "p95_ms", f"{dw_path}.p95_ms", missing, require_positive=True)
-        dw_p99 = _req_float(dw_node, "p99_ms", f"{dw_path}.p99_ms", missing, require_positive=True)
+        dw_p95 = _req_float(
+            dw_node, "p95_ms", f"{dw_path}.p95_ms", missing, require_positive=True
+        )
+        dw_p99 = _req_float(
+            dw_node, "p99_ms", f"{dw_path}.p99_ms", missing, require_positive=True
+        )
         if dw_cnt is not None and dw_cnt < int(dw_spec["min_count"]):
-            sec_3_2c_breaches.append(f"domain_workloads_s1.{dw_key}.count:{dw_cnt}<{dw_spec['min_count']}")
+            sec_3_2c_breaches.append(
+                f"domain_workloads_s1.{dw_key}.count:{dw_cnt}<{dw_spec['min_count']}"
+            )
         if dw_err is not None and dw_err > int(dw_spec["max_error_count"]):
             sec_3_2c_breaches.append(
                 f"domain_workloads_s1.{dw_key}.error_count:{dw_err}>{dw_spec['max_error_count']}"
@@ -7150,10 +8352,17 @@ def evaluate_section_3_2_a_b_c(
             )
         if "expected_idempotent_replay_verified" in dw_spec:
             dw_idem = _req_bool(
-                dw_node, "idempotent_replay_verified", f"{dw_path}.idempotent_replay_verified", missing
+                dw_node,
+                "idempotent_replay_verified",
+                f"{dw_path}.idempotent_replay_verified",
+                missing,
             )
-            if dw_idem is not None and dw_idem is not bool(dw_spec["expected_idempotent_replay_verified"]):
-                sec_3_2c_breaches.append(f"domain_workloads_s1.{dw_key}.idempotent_replay_verified:{dw_idem}")
+            if dw_idem is not None and dw_idem is not bool(
+                dw_spec["expected_idempotent_replay_verified"]
+            ):
+                sec_3_2c_breaches.append(
+                    f"domain_workloads_s1.{dw_key}.idempotent_replay_verified:{dw_idem}"
+                )
         if "expected_contact_attempt_table_scans" in dw_spec:
             dw_scans = _req_int(
                 dw_node,
@@ -7161,7 +8370,9 @@ def evaluate_section_3_2_a_b_c(
                 f"{dw_path}.contact_attempt_table_scans_during_read",
                 missing,
             )
-            if dw_scans is not None and dw_scans != int(dw_spec["expected_contact_attempt_table_scans"]):
+            if dw_scans is not None and dw_scans != int(
+                dw_spec["expected_contact_attempt_table_scans"]
+            ):
                 sec_3_2c_breaches.append(
                     f"domain_workloads_s1.{dw_key}.contact_attempt_table_scans:{dw_scans}!={dw_spec['expected_contact_attempt_table_scans']}"
                 )
@@ -7174,14 +8385,41 @@ def evaluate_section_3_2_a_b_c(
     )
     csv_spec = spec_3_2c["csv_import_50000_rows"]
     csv_path = "s1_domain_and_database_benchmark.async_import_distribution_and_queue_lag.csv_import_50000_rows"
-    csv_node = _nav_dict(async_root, "csv_import_50000_rows", missing) if async_root is not None else None
-    csv_total = _req_int(csv_node, "total_rows", f"{csv_path}.total_rows", missing, require_positive=True)
-    csv_created = _req_int(csv_node, "created_rows", f"{csv_path}.created_rows", missing, require_positive=True)
-    csv_reused = _req_int(csv_node, "reused_rows", f"{csv_path}.reused_rows", missing, require_positive=True)
+    csv_node = (
+        _nav_dict(async_root, "csv_import_50000_rows", missing)
+        if async_root is not None
+        else None
+    )
+    csv_total = _req_int(
+        csv_node, "total_rows", f"{csv_path}.total_rows", missing, require_positive=True
+    )
+    csv_created = _req_int(
+        csv_node,
+        "created_rows",
+        f"{csv_path}.created_rows",
+        missing,
+        require_positive=True,
+    )
+    csv_reused = _req_int(
+        csv_node,
+        "reused_rows",
+        f"{csv_path}.reused_rows",
+        missing,
+        require_positive=True,
+    )
     csv_err_rows = _req_int(csv_node, "error_rows", f"{csv_path}.error_rows", missing)
-    csv_err_art = _req_bool(csv_node, "error_artifact_present", f"{csv_path}.error_artifact_present", missing)
-    csv_status = _req_str(csv_node, "final_batch_status", f"{csv_path}.final_batch_status", missing)
-    csv_prev_ms = _req_float(csv_node, "preview_ms", f"{csv_path}.preview_ms", missing, require_positive=True)
+    csv_err_art = _req_bool(
+        csv_node,
+        "error_artifact_present",
+        f"{csv_path}.error_artifact_present",
+        missing,
+    )
+    csv_status = _req_str(
+        csv_node, "final_batch_status", f"{csv_path}.final_batch_status", missing
+    )
+    csv_prev_ms = _req_float(
+        csv_node, "preview_ms", f"{csv_path}.preview_ms", missing, require_positive=True
+    )
     csv_worker_ms = _req_float(
         csv_node,
         "worker_commit_and_drain_ms",
@@ -7196,7 +8434,13 @@ def evaluate_section_3_2_a_b_c(
         missing,
         require_positive=True,
     )
-    csv_hwm = _req_float(csv_node, "preview_hwm_mib", f"{csv_path}.preview_hwm_mib", missing, require_positive=True)
+    csv_hwm = _req_float(
+        csv_node,
+        "preview_hwm_mib",
+        f"{csv_path}.preview_hwm_mib",
+        missing,
+        require_positive=True,
+    )
     csv_wl_p95 = _req_float(
         csv_node,
         "concurrent_worklist_read_p95_ms",
@@ -7205,28 +8449,50 @@ def evaluate_section_3_2_a_b_c(
         require_positive=True,
     )
     if csv_total is not None and csv_total != int(csv_spec["expected_total_rows"]):
-        sec_3_2c_breaches.append(f"csv_import_50000_rows.total_rows:{csv_total}!={csv_spec['expected_total_rows']}")
-    if csv_created is not None and csv_created != int(csv_spec["expected_created_rows"]):
+        sec_3_2c_breaches.append(
+            f"csv_import_50000_rows.total_rows:{csv_total}!={csv_spec['expected_total_rows']}"
+        )
+    if csv_created is not None and csv_created != int(
+        csv_spec["expected_created_rows"]
+    ):
         sec_3_2c_breaches.append(
             f"csv_import_50000_rows.created_rows:{csv_created}!={csv_spec['expected_created_rows']}"
         )
     if csv_reused is not None and csv_reused != int(csv_spec["expected_reused_rows"]):
-        sec_3_2c_breaches.append(f"csv_import_50000_rows.reused_rows:{csv_reused}!={csv_spec['expected_reused_rows']}")
-    if csv_err_rows is not None and csv_err_rows != int(csv_spec["expected_error_rows"]):
-        sec_3_2c_breaches.append(f"csv_import_50000_rows.error_rows:{csv_err_rows}!={csv_spec['expected_error_rows']}")
-    if csv_err_art is not None and csv_err_art is not bool(csv_spec["expected_error_artifact_present"]):
-        sec_3_2c_breaches.append(f"csv_import_50000_rows.error_artifact_present:{csv_err_art}")
-    if csv_status is not None and csv_status != str(csv_spec["expected_final_batch_status"]):
+        sec_3_2c_breaches.append(
+            f"csv_import_50000_rows.reused_rows:{csv_reused}!={csv_spec['expected_reused_rows']}"
+        )
+    if csv_err_rows is not None and csv_err_rows != int(
+        csv_spec["expected_error_rows"]
+    ):
+        sec_3_2c_breaches.append(
+            f"csv_import_50000_rows.error_rows:{csv_err_rows}!={csv_spec['expected_error_rows']}"
+        )
+    if csv_err_art is not None and csv_err_art is not bool(
+        csv_spec["expected_error_artifact_present"]
+    ):
+        sec_3_2c_breaches.append(
+            f"csv_import_50000_rows.error_artifact_present:{csv_err_art}"
+        )
+    if csv_status is not None and csv_status != str(
+        csv_spec["expected_final_batch_status"]
+    ):
         sec_3_2c_breaches.append(
             f"csv_import_50000_rows.final_batch_status:{csv_status}!={csv_spec['expected_final_batch_status']}"
         )
     if csv_prev_ms is not None and csv_prev_ms > float(csv_spec["max_preview_ms"]):
-        sec_3_2c_breaches.append(f"csv_import_50000_rows.preview_ms:{csv_prev_ms}>{csv_spec['max_preview_ms']}")
-    if csv_worker_ms is not None and csv_worker_ms > float(csv_spec["max_worker_commit_and_drain_ms"]):
+        sec_3_2c_breaches.append(
+            f"csv_import_50000_rows.preview_ms:{csv_prev_ms}>{csv_spec['max_preview_ms']}"
+        )
+    if csv_worker_ms is not None and csv_worker_ms > float(
+        csv_spec["max_worker_commit_and_drain_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"csv_import_50000_rows.worker_commit_and_drain_ms:{csv_worker_ms}>{csv_spec['max_worker_commit_and_drain_ms']}"
         )
-    if csv_tot_ms is not None and csv_tot_ms > float(csv_spec["max_total_preview_confirm_and_worker_drain_ms"]):
+    if csv_tot_ms is not None and csv_tot_ms > float(
+        csv_spec["max_total_preview_confirm_and_worker_drain_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"csv_import_50000_rows.total_ms:{csv_tot_ms}>{csv_spec['max_total_preview_confirm_and_worker_drain_ms']}"
         )
@@ -7234,7 +8500,9 @@ def evaluate_section_3_2_a_b_c(
         sec_3_2c_breaches.append(
             f"csv_import_50000_rows.preview_hwm_mib:{csv_hwm}>{csv_spec['max_preview_hwm_mib']}"
         )
-    if csv_wl_p95 is not None and csv_wl_p95 > float(csv_spec["max_concurrent_worklist_read_p95_ms"]):
+    if csv_wl_p95 is not None and csv_wl_p95 > float(
+        csv_spec["max_concurrent_worklist_read_p95_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"csv_import_50000_rows.concurrent_worklist_read_p95_ms:{csv_wl_p95}>{csv_spec['max_concurrent_worklist_read_p95_ms']}"
         )
@@ -7246,32 +8514,72 @@ def evaluate_section_3_2_a_b_c(
         "campaign_distribution_10000_work_items_40_staff"
     )
     dist_node = (
-        _nav_dict(async_root, "campaign_distribution_10000_work_items_40_staff", missing)
+        _nav_dict(
+            async_root, "campaign_distribution_10000_work_items_40_staff", missing
+        )
         if async_root is not None
         else None
     )
-    dist_elig = _req_int(dist_node, "eligible_count", f"{dist_path}.eligible_count", missing, require_positive=True)
-    dist_prev_ms = _req_float(dist_node, "preview_ms", f"{dist_path}.preview_ms", missing, require_positive=True)
+    dist_elig = _req_int(
+        dist_node,
+        "eligible_count",
+        f"{dist_path}.eligible_count",
+        missing,
+        require_positive=True,
+    )
+    dist_prev_ms = _req_float(
+        dist_node,
+        "preview_ms",
+        f"{dist_path}.preview_ms",
+        missing,
+        require_positive=True,
+    )
     dist_exec_ms = _req_float(
-        dist_node, "execute_and_worker_drain_ms", f"{dist_path}.execute_and_worker_drain_ms", missing, require_positive=True
+        dist_node,
+        "execute_and_worker_drain_ms",
+        f"{dist_path}.execute_and_worker_drain_ms",
+        missing,
+        require_positive=True,
     )
     for enq_field in ("enqueue_api_ms", "enqueue_http_ms"):
         if isinstance(dist_node, dict) and enq_field in dist_node:
             dist_enq_ms = _req_float(
-                dist_node, enq_field, f"{dist_path}.{enq_field}", missing, require_positive=True
+                dist_node,
+                enq_field,
+                f"{dist_path}.{enq_field}",
+                missing,
+                require_positive=True,
             )
-            if dist_enq_ms is not None and dist_enq_ms > float(dist_spec["max_enqueue_http_ms"]):
+            if dist_enq_ms is not None and dist_enq_ms > float(
+                dist_spec["max_enqueue_http_ms"]
+            ):
                 sec_3_2c_breaches.append(
                     f"distribution.{enq_field}:{dist_enq_ms}>{dist_spec['max_enqueue_http_ms']}"
                 )
-    dist_status = _req_str(dist_node, "final_run_status", f"{dist_path}.final_run_status", missing)
-    dist_created = _req_int(
-        dist_node, "created_work_items", f"{dist_path}.created_work_items", missing, require_positive=True
+    dist_status = _req_str(
+        dist_node, "final_run_status", f"{dist_path}.final_run_status", missing
     )
-    dist_dup = _req_int(dist_node, "duplicate_work_items", f"{dist_path}.duplicate_work_items", missing)
-    dist_dbl = _req_bool(dist_node, "double_submit_idempotent", f"{dist_path}.double_submit_idempotent", missing)
+    dist_created = _req_int(
+        dist_node,
+        "created_work_items",
+        f"{dist_path}.created_work_items",
+        missing,
+        require_positive=True,
+    )
+    dist_dup = _req_int(
+        dist_node, "duplicate_work_items", f"{dist_path}.duplicate_work_items", missing
+    )
+    dist_dbl = _req_bool(
+        dist_node,
+        "double_submit_idempotent",
+        f"{dist_path}.double_submit_idempotent",
+        missing,
+    )
     dist_abort = _req_bool(
-        dist_node, "abort_cancel_guard_verified", f"{dist_path}.abort_cancel_guard_verified", missing
+        dist_node,
+        "abort_cancel_guard_verified",
+        f"{dist_path}.abort_cancel_guard_verified",
+        missing,
     )
     dist_wl_p95 = _req_float(
         dist_node,
@@ -7280,69 +8588,142 @@ def evaluate_section_3_2_a_b_c(
         missing,
         require_positive=True,
     )
-    dist_rec = _nav_dict(dist_node, "reconciliation", missing) if dist_node is not None else None
-    dist_stale_ds = _req_int(dist_rec, "stale_docshares", f"{dist_path}.reconciliation.stale_docshares", missing)
-    dist_stale_td = _req_int(dist_rec, "stale_open_todos", f"{dist_path}.reconciliation.stale_open_todos", missing)
+    dist_rec = (
+        _nav_dict(dist_node, "reconciliation", missing)
+        if dist_node is not None
+        else None
+    )
+    dist_stale_ds = _req_int(
+        dist_rec,
+        "stale_docshares",
+        f"{dist_path}.reconciliation.stale_docshares",
+        missing,
+    )
+    dist_stale_td = _req_int(
+        dist_rec,
+        "stale_open_todos",
+        f"{dist_path}.reconciliation.stale_open_todos",
+        missing,
+    )
     dist_own_rec = _req_bool(
-        dist_rec, "ownership_reconciled", f"{dist_path}.reconciliation.ownership_reconciled", missing
+        dist_rec,
+        "ownership_reconciled",
+        f"{dist_path}.reconciliation.ownership_reconciled",
+        missing,
     )
     if dist_elig is not None and dist_elig != int(dist_spec["expected_eligible_count"]):
-        sec_3_2c_breaches.append(f"distribution.eligible_count:{dist_elig}!={dist_spec['expected_eligible_count']}")
+        sec_3_2c_breaches.append(
+            f"distribution.eligible_count:{dist_elig}!={dist_spec['expected_eligible_count']}"
+        )
     if dist_prev_ms is not None and dist_prev_ms > float(dist_spec["max_preview_ms"]):
-        sec_3_2c_breaches.append(f"distribution.preview_ms:{dist_prev_ms}>{dist_spec['max_preview_ms']}")
-    if dist_exec_ms is not None and dist_exec_ms > float(dist_spec["max_execute_and_worker_drain_ms"]):
+        sec_3_2c_breaches.append(
+            f"distribution.preview_ms:{dist_prev_ms}>{dist_spec['max_preview_ms']}"
+        )
+    if dist_exec_ms is not None and dist_exec_ms > float(
+        dist_spec["max_execute_and_worker_drain_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"distribution.execute_and_worker_drain_ms:{dist_exec_ms}>{dist_spec['max_execute_and_worker_drain_ms']}"
         )
-    if dist_status is not None and dist_status != str(dist_spec["expected_final_run_status"]):
+    if dist_status is not None and dist_status != str(
+        dist_spec["expected_final_run_status"]
+    ):
         sec_3_2c_breaches.append(
             f"distribution.final_run_status:{dist_status}!={dist_spec['expected_final_run_status']}"
         )
-    if dist_created is not None and dist_created != int(dist_spec["expected_created_work_items"]):
+    if dist_created is not None and dist_created != int(
+        dist_spec["expected_created_work_items"]
+    ):
         sec_3_2c_breaches.append(
             f"distribution.created_work_items:{dist_created}!={dist_spec['expected_created_work_items']}"
         )
-    if dist_dup is not None and dist_dup != int(dist_spec["expected_duplicate_work_items"]):
+    if dist_dup is not None and dist_dup != int(
+        dist_spec["expected_duplicate_work_items"]
+    ):
         sec_3_2c_breaches.append(
             f"distribution.duplicate_work_items:{dist_dup}!={dist_spec['expected_duplicate_work_items']}"
         )
-    if dist_dbl is not None and dist_dbl is not bool(dist_spec["expected_double_submit_idempotent"]):
+    if dist_dbl is not None and dist_dbl is not bool(
+        dist_spec["expected_double_submit_idempotent"]
+    ):
         sec_3_2c_breaches.append(f"distribution.double_submit_idempotent:{dist_dbl}")
-    if dist_abort is not None and dist_abort is not bool(dist_spec["expected_abort_cancel_guard_verified"]):
-        sec_3_2c_breaches.append(f"distribution.abort_cancel_guard_verified:{dist_abort}")
-    if dist_wl_p95 is not None and dist_wl_p95 > float(dist_spec["max_concurrent_worklist_read_p95_ms"]):
+    if dist_abort is not None and dist_abort is not bool(
+        dist_spec["expected_abort_cancel_guard_verified"]
+    ):
+        sec_3_2c_breaches.append(
+            f"distribution.abort_cancel_guard_verified:{dist_abort}"
+        )
+    if dist_wl_p95 is not None and dist_wl_p95 > float(
+        dist_spec["max_concurrent_worklist_read_p95_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"distribution.concurrent_worklist_read_p95_ms:{dist_wl_p95}>{dist_spec['max_concurrent_worklist_read_p95_ms']}"
         )
-    if dist_stale_ds is not None and dist_stale_ds != int(dist_spec["expected_stale_docshares"]):
-        sec_3_2c_breaches.append(f"distribution.stale_docshares:{dist_stale_ds}!={dist_spec['expected_stale_docshares']}")
-    if dist_stale_td is not None and dist_stale_td != int(dist_spec["expected_stale_open_todos"]):
+    if dist_stale_ds is not None and dist_stale_ds != int(
+        dist_spec["expected_stale_docshares"]
+    ):
+        sec_3_2c_breaches.append(
+            f"distribution.stale_docshares:{dist_stale_ds}!={dist_spec['expected_stale_docshares']}"
+        )
+    if dist_stale_td is not None and dist_stale_td != int(
+        dist_spec["expected_stale_open_todos"]
+    ):
         sec_3_2c_breaches.append(
             f"distribution.stale_open_todos:{dist_stale_td}!={dist_spec['expected_stale_open_todos']}"
         )
-    if dist_own_rec is not None and dist_own_rec is not bool(dist_spec["expected_ownership_reconciled"]):
+    if dist_own_rec is not None and dist_own_rec is not bool(
+        dist_spec["expected_ownership_reconciled"]
+    ):
         sec_3_2c_breaches.append(f"distribution.ownership_reconciled:{dist_own_rec}")
 
     # 3.2C.4 KPI full monthly + daily incremental + atomic publish under concurrent UI reads (BG-03)
     kpi_spec = spec_3_2c["kpi_recompute_s1"]
     kpi_path = "s1_domain_and_database_benchmark.kpi_recompute_s1"
-    kpi_node = _nav_dict(dom_root, "kpi_recompute_s1", missing) if dom_root is not None else None
+    kpi_node = (
+        _nav_dict(dom_root, "kpi_recompute_s1", missing)
+        if dom_root is not None
+        else None
+    )
     kpi_mon_ms = _req_float(
-        kpi_node, "monthly_full_75k_wi_250k_att_ms", f"{kpi_path}.monthly_full_75k_wi_250k_att_ms", missing, require_positive=True
+        kpi_node,
+        "monthly_full_75k_wi_250k_att_ms",
+        f"{kpi_path}.monthly_full_75k_wi_250k_att_ms",
+        missing,
+        require_positive=True,
     )
-    kpi_mon_st = _req_str(kpi_node, "monthly_run_status", f"{kpi_path}.monthly_run_status", missing)
+    kpi_mon_st = _req_str(
+        kpi_node, "monthly_run_status", f"{kpi_path}.monthly_run_status", missing
+    )
     kpi_day_ms = _req_float(
-        kpi_node, "daily_incremental_ms", f"{kpi_path}.daily_incremental_ms", missing, require_positive=True
+        kpi_node,
+        "daily_incremental_ms",
+        f"{kpi_path}.daily_incremental_ms",
+        missing,
+        require_positive=True,
     )
-    kpi_bg = _nav_dict(kpi_node, "background_queue_long_recompute", missing) if kpi_node is not None else None
+    kpi_bg = (
+        _nav_dict(kpi_node, "background_queue_long_recompute", missing)
+        if kpi_node is not None
+        else None
+    )
     kpi_bg_wall_ms = _req_float(
-        kpi_bg, "wall_ms", f"{kpi_path}.background_queue_long_recompute.wall_ms", missing, require_positive=True
+        kpi_bg,
+        "wall_ms",
+        f"{kpi_path}.background_queue_long_recompute.wall_ms",
+        missing,
+        require_positive=True,
     )
     kpi_atomic = _req_bool(
-        kpi_bg, "atomic_publish_verified", f"{kpi_path}.background_queue_long_recompute.atomic_publish_verified", missing
+        kpi_bg,
+        "atomic_publish_verified",
+        f"{kpi_path}.background_queue_long_recompute.atomic_publish_verified",
+        missing,
     )
     rev_before = _req_str(
-        kpi_bg, "revision_before", f"{kpi_path}.background_queue_long_recompute.revision_before", missing
+        kpi_bg,
+        "revision_before",
+        f"{kpi_path}.background_queue_long_recompute.revision_before",
+        missing,
     )
     rev_after = _req_str(
         kpi_bg,
@@ -7383,40 +8764,66 @@ def evaluate_section_3_2_a_b_c(
         require_positive=True,
     )
     if kpi_mon_ms is not None and kpi_mon_ms > float(kpi_spec["max_monthly_full_ms"]):
-        sec_3_2c_breaches.append(f"kpi_recompute_s1.monthly_full_ms:{kpi_mon_ms}>{kpi_spec['max_monthly_full_ms']}")
-    if kpi_bg_wall_ms is not None and kpi_bg_wall_ms > float(kpi_spec["max_background_queue_long_wall_ms"]):
+        sec_3_2c_breaches.append(
+            f"kpi_recompute_s1.monthly_full_ms:{kpi_mon_ms}>{kpi_spec['max_monthly_full_ms']}"
+        )
+    if kpi_bg_wall_ms is not None and kpi_bg_wall_ms > float(
+        kpi_spec["max_background_queue_long_wall_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.background_queue_long_wall_ms:{kpi_bg_wall_ms}>{kpi_spec['max_background_queue_long_wall_ms']}"
         )
-    if kpi_mon_st is not None and kpi_mon_st != str(kpi_spec["expected_monthly_run_status"]):
+    if kpi_mon_st is not None and kpi_mon_st != str(
+        kpi_spec["expected_monthly_run_status"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.monthly_run_status:{kpi_mon_st}!={kpi_spec['expected_monthly_run_status']}"
         )
-    if kpi_day_ms is not None and kpi_day_ms > float(kpi_spec["max_daily_incremental_ms"]):
+    if kpi_day_ms is not None and kpi_day_ms > float(
+        kpi_spec["max_daily_incremental_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.daily_incremental_ms:{kpi_day_ms}>{kpi_spec['max_daily_incremental_ms']}"
         )
-    if kpi_atomic is not None and kpi_atomic is not bool(kpi_spec["expected_atomic_publish_verified"]):
-        sec_3_2c_breaches.append(f"kpi_recompute_s1.atomic_publish_verified:{kpi_atomic}")
+    if kpi_atomic is not None and kpi_atomic is not bool(
+        kpi_spec["expected_atomic_publish_verified"]
+    ):
+        sec_3_2c_breaches.append(
+            f"kpi_recompute_s1.atomic_publish_verified:{kpi_atomic}"
+        )
     if rev_before is not None and rev_after is not None and rev_before == rev_after:
-        sec_3_2c_breaches.append(f"kpi_recompute_s1.revision_did_not_advance:{rev_before}")
-    if kpi_ui_cnt is not None and kpi_ui_cnt < int(kpi_spec["min_concurrent_ui_reads_count"]):
+        sec_3_2c_breaches.append(
+            f"kpi_recompute_s1.revision_did_not_advance:{rev_before}"
+        )
+    if kpi_ui_cnt is not None and kpi_ui_cnt < int(
+        kpi_spec["min_concurrent_ui_reads_count"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.concurrent_ui_reads_count:{kpi_ui_cnt}<{kpi_spec['min_concurrent_ui_reads_count']}"
         )
-    if kpi_ui_err is not None and kpi_ui_err != int(kpi_spec["expected_concurrent_ui_error_count"]):
+    if kpi_ui_err is not None and kpi_ui_err != int(
+        kpi_spec["expected_concurrent_ui_error_count"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.concurrent_ui_error_count:{kpi_ui_err}!={kpi_spec['expected_concurrent_ui_error_count']}"
         )
-    if kpi_ui_p95 is not None and kpi_ui_p95 > float(kpi_spec["max_concurrent_ui_overview_p95_ms"]):
+    if kpi_ui_p95 is not None and kpi_ui_p95 > float(
+        kpi_spec["max_concurrent_ui_overview_p95_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.concurrent_ui_overview_p95_ms:{kpi_ui_p95}>{kpi_spec['max_concurrent_ui_overview_p95_ms']}"
         )
-    if kpi_ui_p99 is not None and kpi_ui_p99 > float(kpi_spec["max_concurrent_ui_overview_p99_ms"]):
+    if kpi_ui_p99 is not None and kpi_ui_p99 > float(
+        kpi_spec["max_concurrent_ui_overview_p99_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.concurrent_ui_overview_p99_ms:{kpi_ui_p99}>{kpi_spec['max_concurrent_ui_overview_p99_ms']}"
         )
-    if kpi_ui_p95 is not None and kpi_ui_p99 is not None and kpi_ui_p99 + 1e-6 < kpi_ui_p95:
+    if (
+        kpi_ui_p95 is not None
+        and kpi_ui_p99 is not None
+        and kpi_ui_p99 + 1e-6 < kpi_ui_p95
+    ):
         sec_3_2c_breaches.append(
             f"kpi_recompute_s1.concurrent_ui_overview_p99_lt_p95:{kpi_ui_p99}<{kpi_ui_p95}"
         )
@@ -7424,16 +8831,37 @@ def evaluate_section_3_2_a_b_c(
     # 3.2C.5 RQ short 50-job burst & post-run queue/MariaDB health
     rq_spec = spec_3_2c["rq_short_50_job_burst_and_post_run_db_health"]
     rq_path = "s1_domain_and_database_benchmark.async_import_distribution_and_queue_lag.rq_short_50_job_burst"
-    rq_node = _nav_dict(async_root, "rq_short_50_job_burst", missing) if async_root is not None else None
+    rq_node = (
+        _nav_dict(async_root, "rq_short_50_job_burst", missing)
+        if async_root is not None
+        else None
+    )
     rq_enq_ms = _req_float(
-        rq_node, "enqueue_50_jobs_ms", f"{rq_path}.enqueue_50_jobs_ms", missing, require_positive=True
+        rq_node,
+        "enqueue_50_jobs_ms",
+        f"{rq_path}.enqueue_50_jobs_ms",
+        missing,
+        require_positive=True,
     )
     rq_drain_ms = _req_float(
-        rq_node, "drain_to_zero_lag_ms", f"{rq_path}.drain_to_zero_lag_ms", missing, require_positive=True
+        rq_node,
+        "drain_to_zero_lag_ms",
+        f"{rq_path}.drain_to_zero_lag_ms",
+        missing,
+        require_positive=True,
     )
     qdb_after = _nav_dict(benchmark_report, "queue_and_db_after", missing)
-    post_backlog = _req_int(qdb_after, "queue_backlog_total", "queue_and_db_after.queue_backlog_total", missing)
-    mdb_after = _nav_dict(qdb_after, "mariadb_global_status", missing) if qdb_after is not None else None
+    post_backlog = _req_int(
+        qdb_after,
+        "queue_backlog_total",
+        "queue_and_db_after.queue_backlog_total",
+        missing,
+    )
+    mdb_after = (
+        _nav_dict(qdb_after, "mariadb_global_status", missing)
+        if qdb_after is not None
+        else None
+    )
     post_slow_q = _req_int(
         mdb_after,
         "Slow_queries",
@@ -7442,16 +8870,24 @@ def evaluate_section_3_2_a_b_c(
         allow_digit_str=True,
     )
     if rq_enq_ms is not None and rq_enq_ms > float(rq_spec["max_enqueue_50_jobs_ms"]):
-        sec_3_2c_breaches.append(f"rq_short_50_job_burst.enqueue_50_jobs_ms:{rq_enq_ms}>{rq_spec['max_enqueue_50_jobs_ms']}")
-    if rq_drain_ms is not None and rq_drain_ms > float(rq_spec["max_drain_to_zero_lag_ms"]):
+        sec_3_2c_breaches.append(
+            f"rq_short_50_job_burst.enqueue_50_jobs_ms:{rq_enq_ms}>{rq_spec['max_enqueue_50_jobs_ms']}"
+        )
+    if rq_drain_ms is not None and rq_drain_ms > float(
+        rq_spec["max_drain_to_zero_lag_ms"]
+    ):
         sec_3_2c_breaches.append(
             f"rq_short_50_job_burst.drain_to_zero_lag_ms:{rq_drain_ms}>{rq_spec['max_drain_to_zero_lag_ms']}"
         )
-    if post_backlog is not None and post_backlog > int(rq_spec["max_post_run_queue_backlog_total"]):
+    if post_backlog is not None and post_backlog > int(
+        rq_spec["max_post_run_queue_backlog_total"]
+    ):
         sec_3_2c_breaches.append(
             f"queue_and_db_after.queue_backlog_total:{post_backlog}>{rq_spec['max_post_run_queue_backlog_total']}"
         )
-    if post_slow_q is not None and post_slow_q > int(rq_spec["max_post_run_slow_queries"]):
+    if post_slow_q is not None and post_slow_q > int(
+        rq_spec["max_post_run_slow_queries"]
+    ):
         sec_3_2c_breaches.append(
             f"queue_and_db_after.Slow_queries:{post_slow_q}>{rq_spec['max_post_run_slow_queries']}"
         )
@@ -7504,7 +8940,9 @@ def evaluate_section_3_2_a_b_c(
 CI_PLATFORM_TOKENS = ("azure", "github", "actions-runner", "codespaces")
 
 
-def detect_ci_benchmark_report(benchmark_report: dict[str, Any]) -> tuple[bool, list[str]]:
+def detect_ci_benchmark_report(
+    benchmark_report: dict[str, Any],
+) -> tuple[bool, list[str]]:
     """Detect whether a benchmark report originated from an ephemeral CI runner rather than Staging VPS."""
     reasons: list[str] = []
     dom = benchmark_report.get("s1_domain_and_database_benchmark")
@@ -7521,7 +8959,11 @@ def detect_ci_benchmark_report(benchmark_report: dict[str, Any]) -> tuple[bool, 
     if exec_env in ("ci", "github_actions", "github-actions"):
         reasons.append(f"execution_environment={exec_env}")
     iso = benchmark_report.get("isolation_guard")
-    comp_proj = str((iso or {}).get("compose_project") or "").lower() if isinstance(iso, dict) else ""
+    comp_proj = (
+        str((iso or {}).get("compose_project") or "").lower()
+        if isinstance(iso, dict)
+        else ""
+    )
     if "-ci-" in comp_proj or comp_proj.endswith("-ci"):
         reasons.append(f"compose_project_indicates_ci:{comp_proj}")
     return bool(reasons), reasons
@@ -7574,7 +9016,9 @@ def verify_staging_vps_receipts_for_g18(
         return False, errors
 
     if is_ci_benchmark_report:
-        errors.append("benchmark_report_is_ci_runner_cannot_pair_with_staging_vps_receipts")
+        errors.append(
+            "benchmark_report_is_ci_runner_cannot_pair_with_staging_vps_receipts"
+        )
 
     summary = bundle["summary"]
     preflight = bundle["readonly_vps_preflight"]
@@ -7585,7 +9029,9 @@ def verify_staging_vps_receipts_for_g18(
 
     # 1. Summary receipt
     if summary.get("schema_version") != "cskh-p4-vps-g03-g05-bundle-v1":
-        errors.append(f"summary.invalid_schema_version:{summary.get('schema_version')!r}")
+        errors.append(
+            f"summary.invalid_schema_version:{summary.get('schema_version')!r}"
+        )
     if summary.get("status") != "PASS":
         errors.append(f"summary.status_not_pass:{summary.get('status')!r}")
     if summary.get("app_image") != expected_digest:
@@ -7593,18 +9039,31 @@ def verify_staging_vps_receipts_for_g18(
     if summary.get("zero_live_mutation") is not True:
         errors.append("summary.zero_live_mutation_not_true")
     iso_proj = str(summary.get("isolated_project_name") or "")
-    if not iso_proj or "-ci-" in iso_proj.lower() or iso_proj in FORBIDDEN_OWNER_PROJECTS:
+    if (
+        not iso_proj
+        or "-ci-" in iso_proj.lower()
+        or iso_proj in FORBIDDEN_OWNER_PROJECTS
+    ):
         errors.append(f"summary.invalid_or_ci_isolated_project_name:{iso_proj!r}")
     if set(summary.get("inspected_app_services") or []) != set(p403_tool.APP_SERVICES):
         errors.append("summary.inspected_app_services_mismatch_expected_6_services")
 
     # 2. Read-only VPS preflight & host binding against benchmark runner_hardware
     if preflight.get("schema_version") != "cskh-p4-readonly-vps-preflight-v1":
-        errors.append(f"preflight.invalid_schema_version:{preflight.get('schema_version')!r}")
-    if preflight.get("status") != "PASS" or preflight.get("mode") != "READ_ONLY_ZERO_MUTATION":
+        errors.append(
+            f"preflight.invalid_schema_version:{preflight.get('schema_version')!r}"
+        )
+    if (
+        preflight.get("status") != "PASS"
+        or preflight.get("mode") != "READ_ONLY_ZERO_MUTATION"
+    ):
         errors.append("preflight.status_or_mode_invalid")
     p_checks = preflight.get("checks") or {}
-    if not isinstance(p_checks, dict) or not p_checks or not all(v is True for v in p_checks.values()):
+    if (
+        not isinstance(p_checks, dict)
+        or not p_checks
+        or not all(v is True for v in p_checks.values())
+    ):
         errors.append("preflight.checks_not_all_true")
     host_id = preflight.get("host_identity") or {}
     vps_hostname = str(host_id.get("hostname") or "").strip()
@@ -7614,16 +9073,28 @@ def verify_staging_vps_receipts_for_g18(
     else:
         for tok in (*CI_PLATFORM_TOKENS, "fv-az"):
             if tok in vps_platform.lower() or tok in vps_hostname.lower():
-                errors.append(f"preflight.host_identity_indicates_ci:{vps_hostname}:{vps_platform}")
+                errors.append(
+                    f"preflight.host_identity_indicates_ci:{vps_hostname}:{vps_platform}"
+                )
                 break
         if benchmark_report is not None:
             bench_plat = str(
-                (((benchmark_report.get("s1_domain_and_database_benchmark") or {}).get("runner_hardware") or {}).get("platform"))
+                (
+                    (
+                        (
+                            benchmark_report.get("s1_domain_and_database_benchmark")
+                            or {}
+                        ).get("runner_hardware")
+                        or {}
+                    ).get("platform")
+                )
                 or ""
             ).strip()
             for tok in (*CI_PLATFORM_TOKENS, "fv-az"):
                 if tok in bench_plat.lower():
-                    errors.append(f"benchmark_runner_platform_indicates_ci:{bench_plat!r}")
+                    errors.append(
+                        f"benchmark_runner_platform_indicates_ci:{bench_plat!r}"
+                    )
                     break
             norm_bench_plat = re.sub(r"-with-glibc\d+(?:\.\d+)*$", "", bench_plat)
             norm_vps_plat = re.sub(r"-with-glibc\d+(?:\.\d+)*$", "", vps_platform)
@@ -7635,22 +9106,35 @@ def verify_staging_vps_receipts_for_g18(
     expected_cfg: dict[str, Any] | None = None
     if target_configuration_profile is not None:
         try:
-            expected_cfg = build_target_staging_configuration_block(target_configuration_profile)
+            expected_cfg = build_target_staging_configuration_block(
+                target_configuration_profile
+            )
         except ValueError as exc:
             expected_cfg = None
-            errors.append(f"invalid_target_configuration_profile:{target_configuration_profile!r}:{exc}")
+            errors.append(
+                f"invalid_target_configuration_profile:{target_configuration_profile!r}:{exc}"
+            )
         if expected_cfg is not None:
             if expected_cfg.get("g18_s1_benchmark_capable") is not True:
-                errors.append(f"target_configuration_profile_not_g18_s1_capable:{target_configuration_profile!r}")
+                errors.append(
+                    f"target_configuration_profile_not_g18_s1_capable:{target_configuration_profile!r}"
+                )
             safe_alloc = preflight.get("safe_staging_allocation")
             if not isinstance(safe_alloc, dict):
                 errors.append("preflight.missing_safe_staging_allocation")
             else:
                 if safe_alloc.get("g18_acceptance_safe") is not True:
-                    errors.append(f"preflight.g18_acceptance_not_safe_on_vps:{safe_alloc.get('status')!r}")
+                    errors.append(
+                        f"preflight.g18_acceptance_not_safe_on_vps:{safe_alloc.get('status')!r}"
+                    )
                 allowed_profs = safe_alloc.get("safe_profiles_allowed") or []
-                slo_col_allowed = _resolve_slo_spec_profile_column(target_configuration_profile)
-                if target_configuration_profile not in allowed_profs and slo_col_allowed not in allowed_profs:
+                slo_col_allowed = _resolve_slo_spec_profile_column(
+                    target_configuration_profile
+                )
+                if (
+                    target_configuration_profile not in allowed_profs
+                    and slo_col_allowed not in allowed_profs
+                ):
                     errors.append(
                         f"preflight.target_profile_not_safe_on_vps:{target_configuration_profile!r}:allowed={allowed_profs!r}"
                     )
@@ -7662,34 +9146,54 @@ def verify_staging_vps_receipts_for_g18(
                     errors.append(
                         f"summary.staging_resource_profile_mismatch:expected={expected_cfg['profile_id']!r}:got={summary_cfg.get('profile_id')!r}"
                     )
-                if summary_cfg.get("config_spec_sha256") != expected_cfg["config_spec_sha256"]:
+                if (
+                    summary_cfg.get("config_spec_sha256")
+                    != expected_cfg["config_spec_sha256"]
+                ):
                     errors.append(
                         f"summary.staging_config_spec_sha256_mismatch:expected={expected_cfg['config_spec_sha256']}:got={summary_cfg.get('config_spec_sha256')!r}"
                     )
 
     # 3. Candidate @sha256 registry pull & inspect receipt
-    if pull_rec.get("schema_version") != "cskh-p4-candidate-registry-receipt-v1" or pull_rec.get("status") != "PASS":
+    if (
+        pull_rec.get("schema_version") != "cskh-p4-candidate-registry-receipt-v1"
+        or pull_rec.get("status") != "PASS"
+    ):
         errors.append("pull_receipt.schema_or_status_invalid")
     if pull_rec.get("requested_registry_digest") != expected_digest:
-        errors.append(f"pull_receipt.digest_mismatch:{pull_rec.get('requested_registry_digest')!r}")
+        errors.append(
+            f"pull_receipt.digest_mismatch:{pull_rec.get('requested_registry_digest')!r}"
+        )
     if expected_digest not in (pull_rec.get("inspected_repo_digests") or []):
         errors.append("pull_receipt.expected_digest_not_in_inspected_repo_digests")
     if pull_rec.get("inspected_user") != "frappe":
-        errors.append(f"pull_receipt.non_root_user_mismatch:{pull_rec.get('inspected_user')!r}")
-    if pull_rec.get("owner_live_site_touched") is not False or pull_rec.get("promoted_to_production") is not False:
+        errors.append(
+            f"pull_receipt.non_root_user_mismatch:{pull_rec.get('inspected_user')!r}"
+        )
+    if (
+        pull_rec.get("owner_live_site_touched") is not False
+        or pull_rec.get("promoted_to_production") is not False
+    ):
         errors.append("pull_receipt.isolation_flags_invalid")
 
     # 4. G03 runtime isolation & 6-service container digest parity receipt
-    if runtime_g03.get("schema_version") != "cskh-p4-staging-dr-runtime-audit-v1" or runtime_g03.get("status") != "PASS":
+    if (
+        runtime_g03.get("schema_version") != "cskh-p4-staging-dr-runtime-audit-v1"
+        or runtime_g03.get("status") != "PASS"
+    ):
         errors.append("runtime_g03.schema_or_status_invalid")
     if runtime_g03.get("app_image") != expected_digest:
-        errors.append(f"runtime_g03.app_image_mismatch:{runtime_g03.get('app_image')!r}")
+        errors.append(
+            f"runtime_g03.app_image_mismatch:{runtime_g03.get('app_image')!r}"
+        )
     g03_proj = str(runtime_g03.get("project_name") or "")
     if g03_proj != iso_proj or "-ci-" in g03_proj.lower():
         errors.append(f"runtime_g03.project_name_invalid_or_ci:{g03_proj!r}")
     if runtime_g03.get("owner_live_site_touched") is not False:
         errors.append("runtime_g03.owner_live_site_touched_not_false")
-    if expected_cfg is not None and isinstance(runtime_g03.get("staging_resource_configuration"), dict):
+    if expected_cfg is not None and isinstance(
+        runtime_g03.get("staging_resource_configuration"), dict
+    ):
         g03_cfg = runtime_g03["staging_resource_configuration"]
         if g03_cfg.get("profile_id") != expected_cfg["profile_id"]:
             errors.append(
@@ -7701,11 +9205,23 @@ def verify_staging_vps_receipts_for_g18(
             )
         g03_rl = runtime_g03.get("resource_limits")
         if isinstance(g03_rl, dict):
-            if abs(float(g03_rl.get("total_capped_cpus") or 0.0) - float(expected_cfg["total_capped_cpus"])) > 1e-4:
+            if (
+                abs(
+                    float(g03_rl.get("total_capped_cpus") or 0.0)
+                    - float(expected_cfg["total_capped_cpus"])
+                )
+                > 1e-4
+            ):
                 errors.append(
                     f"runtime_g03.total_capped_cpus_mismatch:expected={expected_cfg['total_capped_cpus']}:got={g03_rl.get('total_capped_cpus')}"
                 )
-            if abs(float(g03_rl.get("total_capped_ram_mib") or 0.0) - float(expected_cfg["total_capped_ram_mib"])) > 0.5:
+            if (
+                abs(
+                    float(g03_rl.get("total_capped_ram_mib") or 0.0)
+                    - float(expected_cfg["total_capped_ram_mib"])
+                )
+                > 0.5
+            ):
                 errors.append(
                     f"runtime_g03.total_capped_ram_mib_mismatch:expected={expected_cfg['total_capped_ram_mib']}:got={g03_rl.get('total_capped_ram_mib')}"
                 )
@@ -7718,7 +9234,9 @@ def verify_staging_vps_receipts_for_g18(
     ):
         errors.append("runtime_g03.container_digest_parity_failed")
     insp_svcs = parity.get("inspected_services") or {}
-    if not isinstance(insp_svcs, dict) or set(insp_svcs.keys()) != set(p403_tool.APP_SERVICES):
+    if not isinstance(insp_svcs, dict) or set(insp_svcs.keys()) != set(
+        p403_tool.APP_SERVICES
+    ):
         errors.append("runtime_g03.inspected_services_not_exact_6_app_services")
     else:
         for svc_name, svc_row in sorted(insp_svcs.items()):
@@ -7728,7 +9246,9 @@ def verify_staging_vps_receipts_for_g18(
                 or expected_digest not in (svc_row.get("repo_digests") or [])
                 or "-ci-" in str(svc_row.get("container") or "").lower()
             ):
-                errors.append(f"runtime_g03.service_digest_or_ci_container_invalid:{svc_name}")
+                errors.append(
+                    f"runtime_g03.service_digest_or_ci_container_invalid:{svc_name}"
+                )
 
     # 5. G05 HTTPS + WSS smoke receipt
     if smoke_g05.get("status") != "PASS" or smoke_g05.get("mode") != "dr-https":
@@ -7743,7 +9263,8 @@ def verify_staging_vps_receipts_for_g18(
         or (s_checks.get("login_and_sid_cookie") or {}).get("pass") is not True
         or (s_checks.get("vi_ui_and_csrf") or {}).get("pass") is not True
         or (s_checks.get("wss_websocket") or {}).get("pass") is not True
-        or (s_checks.get("wss_websocket") or {}).get("switched_protocols_101") is not True
+        or (s_checks.get("wss_websocket") or {}).get("switched_protocols_101")
+        is not True
     ):
         errors.append("smoke_g05.subchecks_failed")
 
@@ -7754,7 +9275,8 @@ def verify_staging_vps_receipts_for_g18(
         or live_pres.get("zero_live_mutation") is not True
         or live_pres.get("deltas") != []
         or int(live_pres.get("container_count_before") or 0) <= 0
-        or live_pres.get("container_count_before") != live_pres.get("container_count_after")
+        or live_pres.get("container_count_before")
+        != live_pres.get("container_count_after")
     ):
         errors.append("live_preservation.zero_delta_check_failed")
 
@@ -7771,7 +9293,10 @@ def verify_staging_vps_receipts_for_g18(
                     errors.append("pre_traffic_migration.root_not_dict")
             except Exception as exc:
                 errors.append(f"pre_traffic_migration.invalid_json:{exc}")
-    elif isinstance(vps_receipts, dict) and "pre_traffic_migration_and_index_receipt" in vps_receipts:
+    elif (
+        isinstance(vps_receipts, dict)
+        and "pre_traffic_migration_and_index_receipt" in vps_receipts
+    ):
         raw_pm = vps_receipts.get("pre_traffic_migration_and_index_receipt")
         if isinstance(raw_pm, dict):
             pre_mig_doc = raw_pm
@@ -7779,23 +9304,31 @@ def verify_staging_vps_receipts_for_g18(
             errors.append("pre_traffic_migration.root_not_dict")
     if pre_mig_doc is not None:
         if (
-            pre_mig_doc.get("schema_version") != "cskh-p4-pre-traffic-migration-and-index-receipt-v1"
+            pre_mig_doc.get("schema_version")
+            != "cskh-p4-pre-traffic-migration-and-index-receipt-v1"
             or pre_mig_doc.get("status") != "PASS"
         ):
             errors.append("pre_traffic_migration.schema_or_status_invalid")
         if pre_mig_doc.get("app_image") != expected_digest:
-            errors.append(f"pre_traffic_migration.app_image_mismatch:{pre_mig_doc.get('app_image')!r}")
+            errors.append(
+                f"pre_traffic_migration.app_image_mismatch:{pre_mig_doc.get('app_image')!r}"
+            )
         if pre_mig_doc.get("migrator_exit_code") != 0:
-            errors.append(f"pre_traffic_migration.migrator_exit_nonzero:{pre_mig_doc.get('migrator_exit_code')!r}")
+            errors.append(
+                f"pre_traffic_migration.migrator_exit_nonzero:{pre_mig_doc.get('migrator_exit_code')!r}"
+            )
         if (
             pre_mig_doc.get("traffic_closed_before_migration") is not True
             or pre_mig_doc.get("traffic_still_closed_at_verification") is not True
         ):
-            errors.append("pre_traffic_migration.traffic_not_closed_before_index_verification")
+            errors.append(
+                "pre_traffic_migration.traffic_not_closed_before_index_verification"
+            )
         if (
             pre_mig_doc.get("required_index_name") != REQUIRED_COVER_INDEX_NAME
             or pre_mig_doc.get("required_index_exists") is not True
-            or tuple(pre_mig_doc.get("required_index_columns") or ()) != REQUIRED_COVER_INDEX_COLUMNS
+            or tuple(pre_mig_doc.get("required_index_columns") or ())
+            != REQUIRED_COVER_INDEX_COLUMNS
         ):
             errors.append("pre_traffic_migration.cover_index_missing_or_invalid")
 
@@ -7815,14 +9348,31 @@ def _is_clean_pending_s1_slo_approval(
         return False
     if not isinstance(owner_slo_approval, dict):
         return False
-    if owner_slo_approval.get("schema_version") != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION:
+    if (
+        owner_slo_approval.get("schema_version")
+        != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
+    ):
         return False
-    if str(owner_slo_approval.get("approval_status") or "").strip() != "PENDING_OWNER_APPROVAL":
+    if (
+        str(owner_slo_approval.get("approval_status") or "").strip()
+        != "PENDING_OWNER_APPROVAL"
+    ):
         return False
     resolved_col = _resolve_slo_spec_profile_column(profile)
-    check_prof = resolved_col if resolved_col in s1_slo_tool.SUPPORTED_PROFILES else "s1_canonical_4x4"
-    cfg_lookup_key = profile if (profile and profile in STAGING_VPS_RESOURCE_PROFILES) else check_prof
-    for prop_key in ("proposed_profiles_for_signoff", "proposed_profiles_for_owner_approval"):
+    check_prof = (
+        resolved_col
+        if resolved_col in s1_slo_tool.SUPPORTED_PROFILES
+        else "s1_canonical_4x4"
+    )
+    cfg_lookup_key = (
+        profile
+        if (profile and profile in STAGING_VPS_RESOURCE_PROFILES)
+        else check_prof
+    )
+    for prop_key in (
+        "proposed_profiles_for_signoff",
+        "proposed_profiles_for_owner_approval",
+    ):
         if prop_key in owner_slo_approval:
             prop_profs = owner_slo_approval.get(prop_key)
             if not isinstance(prop_profs, list) or (
@@ -7836,8 +9386,13 @@ def _is_clean_pending_s1_slo_approval(
     )
     prof_sha_map = owner_slo_approval.get("approved_profile_config_spec_sha256")
     bound_cfg_sha = (
-        str(prof_sha_map.get(cfg_lookup_key) or prof_sha_map.get(check_prof) or "").strip()
-        if (isinstance(prof_sha_map, dict) and (cfg_lookup_key in prof_sha_map or check_prof in prof_sha_map))
+        str(
+            prof_sha_map.get(cfg_lookup_key) or prof_sha_map.get(check_prof) or ""
+        ).strip()
+        if (
+            isinstance(prof_sha_map, dict)
+            and (cfg_lookup_key in prof_sha_map or check_prof in prof_sha_map)
+        )
         else str(owner_slo_approval.get("approved_config_spec_sha256") or "").strip()
     )
     if expected_digest != CURRENT_CANDIDATE_DIGEST and expected_cfg_sha:
@@ -7875,10 +9430,16 @@ def _load_optional_owner_slo_approval(
         return loaded, doc_sha, None
     if isinstance(owner_slo_approval, dict):
         doc_sha = hashlib.sha256(
-            (json.dumps(owner_slo_approval, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            (
+                json.dumps(owner_slo_approval, indent=2, ensure_ascii=False) + "\n"
+            ).encode("utf-8")
         ).hexdigest()
         return owner_slo_approval, doc_sha, None
-    return None, None, f"owner_slo_approval_not_dict:{type(owner_slo_approval).__name__}"
+    return (
+        None,
+        None,
+        f"owner_slo_approval_not_dict:{type(owner_slo_approval).__name__}",
+    )
 
 
 def _validate_owner_slo_approval_document(
@@ -7897,7 +9458,11 @@ def _validate_owner_slo_approval_document(
     if owner_slo_approval is None:
         return False, "", ["missing_owner_slo_approval_document"]
     if not isinstance(owner_slo_approval, dict):
-        return False, "", [f"owner_slo_approval_not_dict:{type(owner_slo_approval).__name__}"]
+        return (
+            False,
+            "",
+            [f"owner_slo_approval_not_dict:{type(owner_slo_approval).__name__}"],
+        )
 
     if validated_spec.get("schema_version") == s1_slo_tool.EXPECTED_SCHEMA_VERSION:
         expected_cfg_sha = (
@@ -7915,22 +9480,33 @@ def _validate_owner_slo_approval_document(
             require_owner_approved=True,
         )
         approval_errors.extend(app_errs)
-        if owner_slo_approval.get("schema_version") != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION:
+        if (
+            owner_slo_approval.get("schema_version")
+            != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
+        ):
             approval_errors.append("decoupled_s1_slo_approval_v1_schema_required")
         legacy_sha = str(owner_slo_approval.get("thresholds_sha256") or "").strip()
-        if legacy_sha and candidate_thresholds_sha256 and legacy_sha != candidate_thresholds_sha256:
+        if (
+            legacy_sha
+            and candidate_thresholds_sha256
+            and legacy_sha != candidate_thresholds_sha256
+        ):
             approval_errors.append(
                 f"owner_approval_thresholds_sha256_mismatch_vs_evaluated_spec:"
                 f"expected={candidate_thresholds_sha256}:got={legacy_sha}"
             )
-        legacy_dig = str(owner_slo_approval.get("approved_candidate_digest") or "").strip()
+        legacy_dig = str(
+            owner_slo_approval.get("approved_candidate_digest") or ""
+        ).strip()
         if legacy_dig and legacy_dig != expected_digest:
             approval_errors.append(
                 f"owner_approval_candidate_digest_mismatch:expected={expected_digest!r}:got={legacy_dig!r}"
             )
         signoff = owner_slo_approval.get("owner_signoff")
         approved_by = (
-            str(signoff.get("approved_by") or "").strip() if isinstance(signoff, dict) else ""
+            str(signoff.get("approved_by") or "").strip()
+            if isinstance(signoff, dict)
+            else ""
         )
         if approved_by and (
             approved_by.lower() in FORBIDDEN_T1C_SELF_APPROVERS
@@ -7939,9 +9515,8 @@ def _validate_owner_slo_approval_document(
             or "placeholder" in approved_by.lower()
         ):
             approval_errors.append(f"forbidden_or_self_approved_by:{approved_by!r}")
-        has_top_cfg_sha = (
-            "approved_config_spec_sha256" in owner_slo_approval
-            and bool(str(owner_slo_approval.get("approved_config_spec_sha256") or "").strip())
+        has_top_cfg_sha = "approved_config_spec_sha256" in owner_slo_approval and bool(
+            str(owner_slo_approval.get("approved_config_spec_sha256") or "").strip()
         )
         prof_sha_map = owner_slo_approval.get("approved_profile_config_spec_sha256")
         has_prof_cfg_sha = (
@@ -7950,22 +9525,35 @@ def _validate_owner_slo_approval_document(
             and resolved_profile in prof_sha_map
             and bool(str(prof_sha_map.get(resolved_profile) or "").strip())
         )
-        if config_bound_mode and expected_cfg_sha and expected_digest != CURRENT_CANDIDATE_DIGEST:
+        if (
+            config_bound_mode
+            and expected_cfg_sha
+            and expected_digest != CURRENT_CANDIDATE_DIGEST
+        ):
             if not has_top_cfg_sha and not has_prof_cfg_sha:
-                approval_errors.append("missing_approved_config_spec_sha256_in_owner_approval")
+                approval_errors.append(
+                    "missing_approved_config_spec_sha256_in_owner_approval"
+                )
         if "approved_config_spec_sha256" in owner_slo_approval:
-            got_cfg_sha = str(owner_slo_approval.get("approved_config_spec_sha256") or "").strip()
+            got_cfg_sha = str(
+                owner_slo_approval.get("approved_config_spec_sha256") or ""
+            ).strip()
             if expected_cfg_sha and got_cfg_sha != expected_cfg_sha:
                 approval_errors.append(
                     f"owner_approval_config_spec_sha256_mismatch:expected={expected_cfg_sha}:got={got_cfg_sha}"
                 )
         if isinstance(prof_sha_map, dict) and resolved_profile:
             if resolved_profile in prof_sha_map and expected_cfg_sha:
-                if str(prof_sha_map[resolved_profile] or "").strip() != expected_cfg_sha:
+                if (
+                    str(prof_sha_map[resolved_profile] or "").strip()
+                    != expected_cfg_sha
+                ):
                     approval_errors.append(
                         f"owner_approval_config_spec_sha256_mismatch:expected={expected_cfg_sha}:got={prof_sha_map[resolved_profile]}"
                     )
-        signed_thresholds_sha256 = str(app_meta.get("slo_spec_sha256_bound") or legacy_sha or "")
+        signed_thresholds_sha256 = str(
+            app_meta.get("slo_spec_sha256_bound") or legacy_sha or ""
+        )
         owner_signed = (
             (not approval_errors)
             and (not threshold_spec_errors)
@@ -7992,25 +9580,37 @@ def _validate_owner_slo_approval_document(
     if not str(owner_slo_approval.get("signed_at") or "").strip():
         approval_errors.append("missing_signed_at")
 
-    signed_thresholds_sha256 = str(owner_slo_approval.get("thresholds_sha256") or "").strip()
+    signed_thresholds_sha256 = str(
+        owner_slo_approval.get("thresholds_sha256") or ""
+    ).strip()
     if not signed_thresholds_sha256:
         approval_errors.append("missing_thresholds_sha256_in_owner_approval")
     else:
-        if not config_bound_mode and signed_thresholds_sha256 != LOCKED_G18_THRESHOLDS_V1_4_SHA256:
+        if (
+            not config_bound_mode
+            and signed_thresholds_sha256 != LOCKED_G18_THRESHOLDS_V1_4_SHA256
+        ):
             approval_errors.append(
                 f"owner_approval_thresholds_sha256_mismatch_vs_locked_v1_4:"
                 f"expected={LOCKED_G18_THRESHOLDS_V1_4_SHA256}:got={signed_thresholds_sha256}"
             )
-        if candidate_thresholds_sha256 and signed_thresholds_sha256 != candidate_thresholds_sha256:
+        if (
+            candidate_thresholds_sha256
+            and signed_thresholds_sha256 != candidate_thresholds_sha256
+        ):
             approval_errors.append(
                 f"owner_approval_thresholds_sha256_mismatch_vs_evaluated_spec:"
                 f"expected={candidate_thresholds_sha256}:got={signed_thresholds_sha256}"
             )
 
     if config_bound_mode:
-        approved_prof = str(owner_slo_approval.get("approved_configuration_profile") or "").strip()
+        approved_prof = str(
+            owner_slo_approval.get("approved_configuration_profile") or ""
+        ).strip()
         if not approved_prof:
-            approval_errors.append("missing_approved_configuration_profile_in_owner_approval")
+            approval_errors.append(
+                "missing_approved_configuration_profile_in_owner_approval"
+            )
         elif resolved_profile and approved_prof != resolved_profile:
             approval_errors.append(
                 f"owner_approval_configuration_profile_mismatch:expected={resolved_profile!r}:got={approved_prof!r}"
@@ -8020,16 +9620,24 @@ def _validate_owner_slo_approval_document(
             if (resolved_profile and resolved_profile in STAGING_VPS_RESOURCE_PROFILES)
             else ""
         )
-        approved_cfg_sha = str(owner_slo_approval.get("approved_config_spec_sha256") or "").strip()
+        approved_cfg_sha = str(
+            owner_slo_approval.get("approved_config_spec_sha256") or ""
+        ).strip()
         if not approved_cfg_sha:
-            approval_errors.append("missing_approved_config_spec_sha256_in_owner_approval")
+            approval_errors.append(
+                "missing_approved_config_spec_sha256_in_owner_approval"
+            )
         elif expected_cfg_sha and approved_cfg_sha != expected_cfg_sha:
             approval_errors.append(
                 f"owner_approval_config_spec_sha256_mismatch:expected={expected_cfg_sha}:got={approved_cfg_sha}"
             )
-        approved_dig = str(owner_slo_approval.get("approved_candidate_digest") or "").strip()
+        approved_dig = str(
+            owner_slo_approval.get("approved_candidate_digest") or ""
+        ).strip()
         if not approved_dig:
-            approval_errors.append("missing_approved_candidate_digest_in_owner_approval")
+            approval_errors.append(
+                "missing_approved_candidate_digest_in_owner_approval"
+            )
         elif approved_dig != expected_digest:
             approval_errors.append(
                 f"owner_approval_candidate_digest_mismatch:expected={expected_digest!r}:got={approved_dig!r}"
@@ -8043,7 +9651,9 @@ def _validate_owner_slo_approval_document(
         for key, spec in pre_spec.items():
             if key not in raw_signed:
                 approval_errors.append(f"missing_threshold_key:{key}")
-            elif isinstance(raw_signed[key], bool) or not isinstance(raw_signed[key], (int, float)):
+            elif isinstance(raw_signed[key], bool) or not isinstance(
+                raw_signed[key], (int, float)
+            ):
                 approval_errors.append(f"invalid_threshold_type:{key}")
             else:
                 val = float(raw_signed[key])
@@ -8094,13 +9704,21 @@ def evaluate_p4_s1_slo_reconciliation(
 ) -> dict[str, Any]:
     """Score `benchmark_report` (+ optional `g18_diag_report`) via `evaluate_s1_slo` with strict missing-measurement checks."""
     resolved_col = _resolve_slo_spec_profile_column(profile)
-    eff_prof = resolved_col if resolved_col in s1_slo_tool.SUPPORTED_PROFILES else "s1_canonical_4x4"
+    eff_prof = (
+        resolved_col
+        if resolved_col in s1_slo_tool.SUPPORTED_PROFILES
+        else "s1_canonical_4x4"
+    )
     dataset_missing_before = len(missing)
     dataset_breaches: list[str] = []
 
     # 1. S1 dataset counts, 0-PII policy, SSR separation & 8 MariaDB EXPLAIN index plans
     dom_root = _nav_dict(benchmark_report, "s1_domain_and_database_benchmark", missing)
-    seeded = _nav_dict(dom_root, "s1_seeded_counts", missing) if dom_root is not None else None
+    seeded = (
+        _nav_dict(dom_root, "s1_seeded_counts", missing)
+        if dom_root is not None
+        else None
+    )
     for ckey, exp_cnt in sorted(S1_EXPECTED_SEEDED_COUNTS.items()):
         got_cnt = _req_int(
             seeded,
@@ -8113,20 +9731,35 @@ def evaluate_p4_s1_slo_reconciliation(
             dataset_breaches.append(f"s1_seeded_counts.{ckey}:{got_cnt}!={exp_cnt}")
 
     pub_ds = _nav_dict(benchmark_report, "published_dataset_and_load", missing)
-    pii_pol = _req_str(pub_ds, "pii_policy", "published_dataset_and_load.pii_policy", missing)
+    pii_pol = _req_str(
+        pub_ds, "pii_policy", "published_dataset_and_load.pii_policy", missing
+    )
     if pii_pol is not None and pii_pol != "ZERO_REAL_PII_SYNTHETIC_ONLY":
         dataset_breaches.append(f"published_dataset_and_load.pii_policy:{pii_pol}")
 
-    sep_root = _nav_dict(benchmark_report, "worklist_ssr_acceptance_and_separation", missing)
+    sep_root = _nav_dict(
+        benchmark_report, "worklist_ssr_acceptance_and_separation", missing
+    )
     exec_mode = (
-        _req_str(sep_root, "execution_mode", "worklist_ssr_acceptance_and_separation.execution_mode", missing)
+        _req_str(
+            sep_root,
+            "execution_mode",
+            "worklist_ssr_acceptance_and_separation.execution_mode",
+            missing,
+        )
         if sep_root is not None
         else None
     )
-    if exec_mode is not None and exec_mode != "BUILT_INTO_OFFICIAL_COMMIT_AND_IMAGE_DIGEST_NO_IN_CONTAINER_PATCHING":
+    if (
+        exec_mode is not None
+        and exec_mode
+        != "BUILT_INTO_OFFICIAL_COMMIT_AND_IMAGE_DIGEST_NO_IN_CONTAINER_PATCHING"
+    ):
         dataset_breaches.append(f"worklist_ssr_execution_mode_invalid:{exec_mode}")
 
-    http_root = _nav_dict(benchmark_report, "s1_http_acceptance_and_mixed_waves", missing)
+    http_root = _nav_dict(
+        benchmark_report, "s1_http_acceptance_and_mixed_waves", missing
+    )
     pool_sessions = _req_int(
         http_root,
         "distinct_authenticated_sessions_created",
@@ -8135,9 +9768,15 @@ def evaluate_p4_s1_slo_reconciliation(
         require_positive=True,
     )
     if pool_sessions is not None and pool_sessions != 80:
-        dataset_breaches.append(f"distinct_authenticated_sessions_created:{pool_sessions}!=80")
+        dataset_breaches.append(
+            f"distinct_authenticated_sessions_created:{pool_sessions}!=80"
+        )
 
-    exp_plans = _nav_dict(dom_root, "mariadb_explain_plans", missing) if dom_root is not None else None
+    exp_plans = (
+        _nav_dict(dom_root, "mariadb_explain_plans", missing)
+        if dom_root is not None
+        else None
+    )
     for pkey, exp_idx in sorted(S1_EXPECTED_EXPLAIN_KEYS_V2.items()):
         p_full = f"s1_domain_and_database_benchmark.mariadb_explain_plans.{pkey}[0].key"
         if exp_plans is None or pkey not in exp_plans:
@@ -8149,15 +9788,26 @@ def evaluate_p4_s1_slo_reconciliation(
             else:
                 got_idx = _req_str(rows[0], "key", p_full, missing)
                 if got_idx is not None and got_idx != exp_idx:
-                    dataset_breaches.append(f"mariadb_explain_plans.{pkey}:{got_idx}!={exp_idx}")
+                    dataset_breaches.append(
+                        f"mariadb_explain_plans.{pkey}:{got_idx}!={exp_idx}"
+                    )
 
     prof_cfg = ((validated_spec.get("resource_profiles") or {}).get(eff_prof)) or {}
     if prof_cfg.get("require_live_headroom_precheck") is True:
-        hr_node = _nav_dict(benchmark_report, "live_resource_headroom_precheck", missing)
+        hr_node = _nav_dict(
+            benchmark_report, "live_resource_headroom_precheck", missing
+        )
         if hr_node is not None:
-            hr_ok = _req_bool(hr_node, "headroom_ok", "live_resource_headroom_precheck.headroom_ok", missing)
+            hr_ok = _req_bool(
+                hr_node,
+                "headroom_ok",
+                "live_resource_headroom_precheck.headroom_ok",
+                missing,
+            )
             if hr_ok is False:
-                dataset_breaches.append("live_resource_headroom_precheck.headroom_ok_is_false")
+                dataset_breaches.append(
+                    "live_resource_headroom_precheck.headroom_ok_is_false"
+                )
 
     breaches.extend(f"s1_slo_dataset.{b}" for b in dataset_breaches)
 
@@ -8178,11 +9828,21 @@ def evaluate_p4_s1_slo_reconciliation(
 
         if rtype == "http_summary":
             rnode = _nav_dict(benchmark_report, jpath, missing)
-            _req_int(rnode, "requests_total", f"{jpath}.requests_total", missing, require_positive=True)
+            _req_int(
+                rnode,
+                "requests_total",
+                f"{jpath}.requests_total",
+                missing,
+                require_positive=True,
+            )
             _req_int(rnode, "error_count", f"{jpath}.error_count", missing)
             _req_float(rnode, "error_rate_pct", f"{jpath}.error_rate_pct", missing)
-            p95_v = _req_float(rnode, "p95_ms", f"{jpath}.p95_ms", missing, require_positive=True)
-            p99_v = _req_float(rnode, "p99_ms", f"{jpath}.p99_ms", missing, require_positive=True)
+            p95_v = _req_float(
+                rnode, "p95_ms", f"{jpath}.p95_ms", missing, require_positive=True
+            )
+            p99_v = _req_float(
+                rnode, "p99_ms", f"{jpath}.p99_ms", missing, require_positive=True
+            )
             if p95_v is not None and p99_v is not None and p99_v + 1e-6 < p95_v:
                 breaches.append(f"s1_slo.{slo_id}.p99_lt_p95:{p99_v}<{p95_v}")
 
@@ -8234,15 +9894,21 @@ def evaluate_p4_s1_slo_reconciliation(
         elif isinstance(g18_diag_report, dict):
             diag_doc = g18_diag_report
             diag_sha = hashlib.sha256(
-                (json.dumps(diag_doc, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+                (
+                    json.dumps(diag_doc, sort_keys=True, ensure_ascii=False) + "\n"
+                ).encode("utf-8")
             ).hexdigest()
 
         if isinstance(diag_doc, dict):
-            diag_img = _req_str(diag_doc, "app_image_tested", "g18_diag.app_image_tested", missing)
+            diag_img = _req_str(
+                diag_doc, "app_image_tested", "g18_diag.app_image_tested", missing
+            )
             if diag_img is not None and diag_img != expected_digest:
                 diag_digest_matches = False
                 diag_passed = False
-                breaches.append(f"g18_diag.app_image_tested_mismatch:{diag_img}!={expected_digest}")
+                breaches.append(
+                    f"g18_diag.app_image_tested_mismatch:{diag_img}!={expected_digest}"
+                )
             diag_rp = diag_doc.get("resource_profile")
             diag_prof_name = (
                 str(diag_rp.get("name") or "").strip()
@@ -8255,7 +9921,9 @@ def evaluate_p4_s1_slo_reconciliation(
             elif diag_prof_name != eff_prof:
                 diag_profile_matches = False
                 diag_passed = False
-                breaches.append(f"g18_diag.resource_profile_mismatch:{diag_prof_name}!={eff_prof}")
+                breaches.append(
+                    f"g18_diag.resource_profile_mismatch:{diag_prof_name}!={eff_prof}"
+                )
 
             for drule in validated_spec.get("g18_deep_diagnostic_rules") or []:
                 d_id = str(drule.get("slo_id") or "")
@@ -8263,11 +9931,36 @@ def evaluate_p4_s1_slo_reconciliation(
                 d_thr = ((drule.get("proposed_thresholds") or {}).get(eff_prof)) or {}
                 d_miss_before = len(missing)
                 dnode = _nav_dict(diag_doc, d_path, missing)
-                _req_int(dnode, "requests_total", f"g18_diag.{d_path}.requests_total", missing, require_positive=True)
-                _req_int(dnode, "error_count", f"g18_diag.{d_path}.error_count", missing)
-                _req_float(dnode, "error_rate_pct", f"g18_diag.{d_path}.error_rate_pct", missing)
-                dp95 = _req_float(dnode, "p95_ms", f"g18_diag.{d_path}.p95_ms", missing, require_positive=True)
-                dp99 = _req_float(dnode, "p99_ms", f"g18_diag.{d_path}.p99_ms", missing, require_positive=True)
+                _req_int(
+                    dnode,
+                    "requests_total",
+                    f"g18_diag.{d_path}.requests_total",
+                    missing,
+                    require_positive=True,
+                )
+                _req_int(
+                    dnode, "error_count", f"g18_diag.{d_path}.error_count", missing
+                )
+                _req_float(
+                    dnode,
+                    "error_rate_pct",
+                    f"g18_diag.{d_path}.error_rate_pct",
+                    missing,
+                )
+                dp95 = _req_float(
+                    dnode,
+                    "p95_ms",
+                    f"g18_diag.{d_path}.p95_ms",
+                    missing,
+                    require_positive=True,
+                )
+                dp99 = _req_float(
+                    dnode,
+                    "p99_ms",
+                    f"g18_diag.{d_path}.p99_ms",
+                    missing,
+                    require_positive=True,
+                )
                 if dp95 is not None and dp99 is not None and dp99 + 1e-6 < dp95:
                     breaches.append(f"g18_diag.{d_id}.p99_lt_p95:{dp99}<{dp95}")
 
@@ -8283,16 +9976,31 @@ def evaluate_p4_s1_slo_reconciliation(
                     dres["status"] = "MISSING_MEASUREMENT"
                     diag_passed = False
                 else:
-                    dres["status"] = "PASS" if dres["passed"] else "FAIL_THRESHOLD_BREACH"
+                    dres["status"] = (
+                        "PASS" if dres["passed"] else "FAIL_THRESHOLD_BREACH"
+                    )
                     if not dres["passed"]:
                         diag_passed = False
                         for fail_msg in dres["failures"]:
                             breaches.append(f"g18_diag.{d_id}:{fail_msg}")
                 diag_results.append(dres)
 
-    dataset_ok = (len(missing) == dataset_missing_before or all(not m.startswith("s1_domain_and_database_benchmark.") for m in missing[dataset_missing_before:])) and (not dataset_breaches)
-    all_categories_ok = all(v["passed"] and v["total"] > 0 for v in category_verdicts.values())
-    all_passed = bool(dataset_ok and all_categories_ok and diag_passed and len(missing) == dataset_missing_before)
+    dataset_ok = (
+        len(missing) == dataset_missing_before
+        or all(
+            not m.startswith("s1_domain_and_database_benchmark.")
+            for m in missing[dataset_missing_before:]
+        )
+    ) and (not dataset_breaches)
+    all_categories_ok = all(
+        v["passed"] and v["total"] > 0 for v in category_verdicts.values()
+    )
+    all_passed = bool(
+        dataset_ok
+        and all_categories_ok
+        and diag_passed
+        and len(missing) == dataset_missing_before
+    )
 
     return {
         "schema_version": "cskh-p4-s1-slo-evaluation-v1",
@@ -8314,26 +10022,47 @@ def _peek_thresholds_target_profile(
     thresholds_spec: dict[str, Any] | None,
     thresholds_path: Path | None,
 ) -> str | None:
-    if isinstance(thresholds_spec, dict) and isinstance(thresholds_spec.get("target_staging_configuration"), dict):
-        return str(thresholds_spec["target_staging_configuration"].get("profile_id") or "").strip() or None
+    if isinstance(thresholds_spec, dict) and isinstance(
+        thresholds_spec.get("target_staging_configuration"), dict
+    ):
+        return (
+            str(
+                thresholds_spec["target_staging_configuration"].get("profile_id") or ""
+            ).strip()
+            or None
+        )
     if thresholds_path is not None and thresholds_path.is_file():
         try:
             loaded = json.loads(thresholds_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("target_staging_configuration"), dict):
-                return str(loaded["target_staging_configuration"].get("profile_id") or "").strip() or None
+            if isinstance(loaded, dict) and isinstance(
+                loaded.get("target_staging_configuration"), dict
+            ):
+                return (
+                    str(
+                        loaded["target_staging_configuration"].get("profile_id") or ""
+                    ).strip()
+                    or None
+                )
         except Exception:
             return None
     return None
 
 
-def _peek_approval_single_profile(owner_slo_approval: dict[str, Any] | None) -> str | None:
+def _peek_approval_single_profile(
+    owner_slo_approval: dict[str, Any] | None,
+) -> str | None:
     if not isinstance(owner_slo_approval, dict):
         return None
     direct = str(owner_slo_approval.get("approved_configuration_profile") or "").strip()
     if direct:
         return direct
     profs = owner_slo_approval.get("approved_profiles")
-    if isinstance(profs, list) and len(profs) == 1 and isinstance(profs[0], str) and profs[0].strip():
+    if (
+        isinstance(profs, list)
+        and len(profs) == 1
+        and isinstance(profs[0], str)
+        and profs[0].strip()
+    ):
         return profs[0].strip()
     return None
 
@@ -8353,7 +10082,9 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     """Reconcile G18 per Owner Ticket v1.4 or `cskh-p4-s1-slo-spec-v1` config-bound Staging VPS SLO."""
-    owner_doc, owner_doc_sha, owner_load_err = _load_optional_owner_slo_approval(owner_slo_approval)
+    owner_doc, owner_doc_sha, owner_load_err = _load_optional_owner_slo_approval(
+        owner_slo_approval
+    )
 
     tested_digest_peek = str(benchmark_report.get("app_image_tested") or "").strip()
     t1c_peek_source = t1c_confirmation
@@ -8366,7 +10097,9 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         elif (
             isinstance(vps_receipts, dict)
             and isinstance(vps_receipts.get("summary"), dict)
-            and isinstance(vps_receipts["summary"].get("t1c_candidate_confirmation"), dict)
+            and isinstance(
+                vps_receipts["summary"].get("t1c_candidate_confirmation"), dict
+            )
         ):
             t1c_peek_source = vps_receipts["summary"]["t1c_candidate_confirmation"]
 
@@ -8381,31 +10114,30 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     is_legacy_v14_owner_doc = (
         isinstance(owner_doc, dict)
         and "approved_thresholds" in owner_doc
-        and owner_doc.get("schema_version") != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
+        and owner_doc.get("schema_version")
+        != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
     )
     if thresholds_spec is None and thresholds_path is None:
         if (
-            (
-                expected_digest is not None
-                and not is_legacy_v14_owner_doc
-                and _is_eligible_s1_slo_v1_candidate_digest(
-                    expected_digest,
+            expected_digest is not None
+            and not is_legacy_v14_owner_doc
+            and _is_eligible_s1_slo_v1_candidate_digest(
+                expected_digest,
+                t1c_confirmed_for_digest=t1c_peek_ok,
+                owner_approval_doc=owner_doc,
+            )
+        ) or (
+            expected_digest is None
+            and (
+                _is_eligible_s1_slo_v1_candidate_digest(
+                    tested_digest_peek,
                     t1c_confirmed_for_digest=t1c_peek_ok,
                     owner_approval_doc=owner_doc,
                 )
-            )
-            or (
-                expected_digest is None
-                and (
-                    _is_eligible_s1_slo_v1_candidate_digest(
-                        tested_digest_peek,
-                        t1c_confirmed_for_digest=t1c_peek_ok,
-                        owner_approval_doc=owner_doc,
-                    )
-                    or (
-                        isinstance(owner_doc, dict)
-                        and owner_doc.get("schema_version") == s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
-                    )
+                or (
+                    isinstance(owner_doc, dict)
+                    and owner_doc.get("schema_version")
+                    == s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
                 )
             )
         ):
@@ -8439,7 +10171,10 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     bench_resource_profile = str(benchmark_report.get("resource_profile") or "").strip()
     req_target_prof = (
         str(target_configuration_profile).strip()
-        if (target_configuration_profile is not None and str(target_configuration_profile).strip() not in ("", "auto"))
+        if (
+            target_configuration_profile is not None
+            and str(target_configuration_profile).strip() not in ("", "auto")
+        )
         else ""
     )
     config_bound_mode = bool(
@@ -8459,7 +10194,9 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     )
 
     if config_bound_mode:
-        spec_check_profile = resolved_profile or ("s1_canonical_4x4" if s1_slo_v1_mode else "__missing__")
+        spec_check_profile = resolved_profile or (
+            "s1_canonical_4x4" if s1_slo_v1_mode else "__missing__"
+        )
         validated_spec, candidate_thresholds_sha256, threshold_spec_errors = (
             validate_g18_thresholds_for_configuration(
                 thresholds_spec=thresholds_spec,
@@ -8471,9 +10208,11 @@ def reconcile_g18_benchmark_with_v1_4_slos(
             )
         )
     else:
-        validated_spec, candidate_thresholds_sha256, threshold_spec_errors = load_and_validate_g18_thresholds_v1_4(
-            thresholds_spec=thresholds_spec,
-            thresholds_path=thresholds_path,
+        validated_spec, candidate_thresholds_sha256, threshold_spec_errors = (
+            load_and_validate_g18_thresholds_v1_4(
+                thresholds_spec=thresholds_spec,
+                thresholds_path=thresholds_path,
+            )
         )
 
     missing_measurements: list[str] = []
@@ -8485,18 +10224,34 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         if s1_slo_v1_mode
         else str(validated_spec["coordinated_benchmark_schema_version"])
     )
-    bench_schema = _req_str(benchmark_report, "schema_version", "schema_version", missing_measurements)
+    bench_schema = _req_str(
+        benchmark_report, "schema_version", "schema_version", missing_measurements
+    )
     if bench_schema is not None and bench_schema != expected_bench_schema:
-        breached_checks.append(f"schema_version:{bench_schema}!={expected_bench_schema}")
-    app_image_tested_opt = _req_str(benchmark_report, "app_image_tested", "app_image_tested", missing_measurements)
+        breached_checks.append(
+            f"schema_version:{bench_schema}!={expected_bench_schema}"
+        )
+    app_image_tested_opt = _req_str(
+        benchmark_report, "app_image_tested", "app_image_tested", missing_measurements
+    )
     app_image_tested = app_image_tested_opt or ""
     iso_guard = _nav_dict(benchmark_report, "isolation_guard", missing_measurements)
-    iso_verified = _req_bool(iso_guard, "verified_isolated", "isolation_guard.verified_isolated", missing_measurements)
+    iso_verified = _req_bool(
+        iso_guard,
+        "verified_isolated",
+        "isolation_guard.verified_isolated",
+        missing_measurements,
+    )
     owner_vps_touched = _req_bool(
-        iso_guard, "owner_vps_touched", "isolation_guard.owner_vps_touched", missing_measurements
+        iso_guard,
+        "owner_vps_touched",
+        "isolation_guard.owner_vps_touched",
+        missing_measurements,
     )
     runner_hw = _nav_dict(
-        benchmark_report, "s1_domain_and_database_benchmark.runner_hardware", missing_measurements
+        benchmark_report,
+        "s1_domain_and_database_benchmark.runner_hardware",
+        missing_measurements,
     )
     _req_str(
         runner_hw,
@@ -8504,11 +10259,18 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         "s1_domain_and_database_benchmark.runner_hardware.platform",
         missing_measurements,
     )
-    p4_9_2 = _nav_dict(benchmark_report, "p4_9_2_acceptance_matrix", missing_measurements)
-    p4_9_2_all_passed_opt = _req_bool(
-        p4_9_2, "all_passed", "p4_9_2_acceptance_matrix.all_passed", missing_measurements
+    p4_9_2 = _nav_dict(
+        benchmark_report, "p4_9_2_acceptance_matrix", missing_measurements
     )
-    p4_9_2_items = _nav_dict(p4_9_2, "items", missing_measurements) if p4_9_2 is not None else None
+    p4_9_2_all_passed_opt = _req_bool(
+        p4_9_2,
+        "all_passed",
+        "p4_9_2_acceptance_matrix.all_passed",
+        missing_measurements,
+    )
+    p4_9_2_items = (
+        _nav_dict(p4_9_2, "items", missing_measurements) if p4_9_2 is not None else None
+    )
     required_11_items = (
         "staff_my_customers_p95_le_1500ms",
         "open_lead_and_history_p95_le_2000ms",
@@ -8524,14 +10286,23 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     )
     all_11_item_flags_true = True
     for item_key in required_11_items:
-        inode = _nav_dict(p4_9_2_items, item_key, missing_measurements) if p4_9_2_items is not None else None
+        inode = (
+            _nav_dict(p4_9_2_items, item_key, missing_measurements)
+            if p4_9_2_items is not None
+            else None
+        )
         ipassed = _req_bool(
-            inode, "passed", f"p4_9_2_acceptance_matrix.items.{item_key}.passed", missing_measurements
+            inode,
+            "passed",
+            f"p4_9_2_acceptance_matrix.items.{item_key}.passed",
+            missing_measurements,
         )
         if ipassed is not True:
             all_11_item_flags_true = False
             if ipassed is False:
-                breached_checks.append(f"p4_9_2_acceptance_matrix.items.{item_key}.passed_is_false")
+                breached_checks.append(
+                    f"p4_9_2_acceptance_matrix.items.{item_key}.passed_is_false"
+                )
     p4_9_2_all_passed = (p4_9_2_all_passed_opt is True) and all_11_item_flags_true
     if p4_9_2_all_passed_opt is False:
         breached_checks.append("p4_9_2_acceptance_matrix.all_passed_is_false")
@@ -8543,14 +10314,16 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         approval_errors = [owner_load_err]
         clean_pending_approval = False
     else:
-        owner_signed, signed_thresholds_sha256, approval_errors = _validate_owner_slo_approval_document(
-            owner_doc,
-            validated_spec=validated_spec,
-            candidate_thresholds_sha256=candidate_thresholds_sha256,
-            threshold_spec_errors=threshold_spec_errors,
-            config_bound_mode=config_bound_mode,
-            resolved_profile=resolved_profile,
-            expected_digest=expected_digest,
+        owner_signed, signed_thresholds_sha256, approval_errors = (
+            _validate_owner_slo_approval_document(
+                owner_doc,
+                validated_spec=validated_spec,
+                candidate_thresholds_sha256=candidate_thresholds_sha256,
+                threshold_spec_errors=threshold_spec_errors,
+                config_bound_mode=config_bound_mode,
+                resolved_profile=resolved_profile,
+                expected_digest=expected_digest,
+            )
         )
         clean_pending_approval = _is_clean_pending_s1_slo_approval(
             owner_doc,
@@ -8623,7 +10396,10 @@ def reconcile_g18_benchmark_with_v1_4_slos(
             breaches=breached_checks,
         )
 
-    if s1_slo_bundle_eval is not None and s1_slo_bundle_eval.get("g18_diag_profile_matches") is False:
+    if (
+        s1_slo_bundle_eval is not None
+        and s1_slo_bundle_eval.get("g18_diag_profile_matches") is False
+    ):
         configuration_matches = False
         configuration_errors.append("g18_diag_resource_profile_mismatch")
 
@@ -8632,7 +10408,10 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     measurements_complete = not unique_missing
 
     spec_locked_digest = (
-        str(((validated_spec.get("candidate_binding") or {}).get("app_image_digest")) or "")
+        str(
+            ((validated_spec.get("candidate_binding") or {}).get("app_image_digest"))
+            or ""
+        )
         if s1_slo_v1_mode
         else str(validated_spec["locked_candidate_digest"])
     )
@@ -8728,7 +10507,8 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     pass_reqs: dict[str, bool] = {
         "measurements_complete_and_within_v1_4_thresholds": all_technical_thresholds_passed,
         "candidate_digest_matches_locked_v1_4": digest_matches,
-        "staging_vps_benchmark_and_receipts_verified": (not is_ci_report) and vps_receipts_verified,
+        "staging_vps_benchmark_and_receipts_verified": (not is_ci_report)
+        and vps_receipts_verified,
         "owner_v1_4_approval_bound_to_thresholds_sha256": owner_signed,
     }
     if config_bound_mode:
@@ -8759,10 +10539,16 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         "status": overall_status,
         "thresholds_spec_path": str(
             thresholds_path
-            or (DEFAULT_P4_S1_SLO_SPEC_PATH if s1_slo_v1_mode else DEFAULT_G18_THRESHOLDS_V1_4_PATH)
+            or (
+                DEFAULT_P4_S1_SLO_SPEC_PATH
+                if s1_slo_v1_mode
+                else DEFAULT_G18_THRESHOLDS_V1_4_PATH
+            )
         ),
         "locked_thresholds_sha256": (
-            LOCKED_P4_S1_SLO_SPEC_SHA256 if s1_slo_v1_mode else LOCKED_G18_THRESHOLDS_V1_4_SHA256
+            LOCKED_P4_S1_SLO_SPEC_SHA256
+            if s1_slo_v1_mode
+            else LOCKED_G18_THRESHOLDS_V1_4_SHA256
         ),
         "evaluated_thresholds_sha256": candidate_thresholds_sha256,
         "threshold_validation_errors": threshold_spec_errors,
@@ -8782,7 +10568,9 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         "breached_checks": unique_breaches,
         "p4_9_2_all_11_items_passed": p4_9_2_all_passed,
         "owner_live_service_untouched": owner_vps_untouched,
-        "all_7_metrics_within_v1_4_thresholds": precheck_eval["all_7_metrics_within_v1_4_thresholds"],
+        "all_7_metrics_within_v1_4_thresholds": precheck_eval[
+            "all_7_metrics_within_v1_4_thresholds"
+        ],
         "precheck_7_metrics": precheck_eval,
         "metric_comparisons": precheck_eval["metric_comparisons"],
         "section_3_2_reconciliation": sec_3_2_eval,
@@ -8802,7 +10590,9 @@ def reconcile_g18_benchmark_with_v1_4_slos(
     return reconciliation
 
 
-def _infer_staging_profile_from_vps_receipts(vps_receipts: dict[str, Any] | Path | None) -> str | None:
+def _infer_staging_profile_from_vps_receipts(
+    vps_receipts: dict[str, Any] | Path | None,
+) -> str | None:
     summary_doc: dict[str, Any] | None = None
     preflight_doc: dict[str, Any] | None = None
     if isinstance(vps_receipts, Path) and vps_receipts.is_dir():
@@ -8824,12 +10614,21 @@ def _infer_staging_profile_from_vps_receipts(vps_receipts: dict[str, Any] | Path
         if isinstance(vps_receipts.get("readonly_vps_preflight"), dict):
             preflight_doc = vps_receipts["readonly_vps_preflight"]
 
-    if isinstance(summary_doc, dict) and isinstance(summary_doc.get("staging_resource_configuration"), dict):
-        prof = str(summary_doc["staging_resource_configuration"].get("profile_id") or "").strip()
+    if isinstance(summary_doc, dict) and isinstance(
+        summary_doc.get("staging_resource_configuration"), dict
+    ):
+        prof = str(
+            summary_doc["staging_resource_configuration"].get("profile_id") or ""
+        ).strip()
         if prof:
             return prof
-    if isinstance(preflight_doc, dict) and isinstance(preflight_doc.get("safe_staging_allocation"), dict):
-        rec = str(preflight_doc["safe_staging_allocation"].get("recommended_g18_profile") or "").strip()
+    if isinstance(preflight_doc, dict) and isinstance(
+        preflight_doc.get("safe_staging_allocation"), dict
+    ):
+        rec = str(
+            preflight_doc["safe_staging_allocation"].get("recommended_g18_profile")
+            or ""
+        ).strip()
         if rec:
             return rec
     return None
@@ -8865,7 +10664,9 @@ def _validate_premeasurement_g18_diag_report(
     if not diag_img:
         errs.append("missing_app_image_tested_in_g18_diag_report")
     elif diag_img != expected_digest:
-        errs.append(f"g18_diag_digest_mismatch:expected={expected_digest!r}:got={diag_img!r}")
+        errs.append(
+            f"g18_diag_digest_mismatch:expected={expected_digest!r}:got={diag_img!r}"
+        )
 
     diag_rp = diag_doc.get("resource_profile")
     diag_prof = (
@@ -8879,7 +10680,9 @@ def _validate_premeasurement_g18_diag_report(
         resolved_profile,
         _resolve_slo_spec_profile_column(resolved_profile),
     }:
-        errs.append(f"g18_diag_resource_profile_mismatch:expected={resolved_profile!r}:got={diag_prof!r}")
+        errs.append(
+            f"g18_diag_resource_profile_mismatch:expected={resolved_profile!r}:got={diag_prof!r}"
+        )
     return (not errs), errs
 
 
@@ -8895,7 +10698,9 @@ def _compute_benchmark_runner_lf_sha256(
     runner_path: Path | None = None,
 ) -> str | None:
     """Compute SHA-256 of benchmark_p4_isolated.py normalized to LF line endings."""
-    target = runner_path or (REPO_ROOT / "deploy" / "release" / "benchmark_p4_isolated.py")
+    target = runner_path or (
+        REPO_ROOT / "deploy" / "release" / "benchmark_p4_isolated.py"
+    )
     if not target.exists():
         return None
     raw = target.read_bytes().replace(b"\r\n", b"\n")
@@ -8917,7 +10722,9 @@ def verify_g18_acceptance_measurement_gate(
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     """Fail-closed pre-measurement gate: allow running G18 on Staging VPS ONLY when T1C confirmed candidate, G03/G05 receipts match safe VPS sizing, and scorer thresholds match Owner-signed SLO for that configuration."""
-    owner_doc, owner_doc_sha, owner_load_err = _load_optional_owner_slo_approval(owner_slo_approval)
+    owner_doc, owner_doc_sha, owner_load_err = _load_optional_owner_slo_approval(
+        owner_slo_approval
+    )
 
     t1c_source = t1c_confirmation
     if t1c_source is None:
@@ -8929,7 +10736,9 @@ def verify_g18_acceptance_measurement_gate(
         elif (
             isinstance(vps_receipts, dict)
             and isinstance(vps_receipts.get("summary"), dict)
-            and isinstance(vps_receipts["summary"].get("t1c_candidate_confirmation"), dict)
+            and isinstance(
+                vps_receipts["summary"].get("t1c_candidate_confirmation"), dict
+            )
         ):
             t1c_source = vps_receipts["summary"]["t1c_candidate_confirmation"]
 
@@ -8941,7 +10750,8 @@ def verify_g18_acceptance_measurement_gate(
     is_legacy_v14_owner_doc = (
         isinstance(owner_doc, dict)
         and "approved_thresholds" in owner_doc
-        and owner_doc.get("schema_version") != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
+        and owner_doc.get("schema_version")
+        != s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
     )
     if (
         thresholds_spec is None
@@ -8973,13 +10783,15 @@ def verify_g18_acceptance_measurement_gate(
         is_ci_benchmark_report=False,
         target_configuration_profile=resolved_profile or "__missing__",
     )
-    validated_spec, candidate_thresholds_sha256, threshold_errors = validate_g18_thresholds_for_configuration(
-        thresholds_spec=thresholds_spec,
-        thresholds_path=thresholds_path,
-        target_configuration_profile=resolved_profile or "__missing__",
-        expected_digest=expected_digest,
-        t1c_confirmed_for_digest=t1c_ok,
-        owner_approval_doc=owner_doc,
+    validated_spec, candidate_thresholds_sha256, threshold_errors = (
+        validate_g18_thresholds_for_configuration(
+            thresholds_spec=thresholds_spec,
+            thresholds_path=thresholds_path,
+            target_configuration_profile=resolved_profile or "__missing__",
+            expected_digest=expected_digest,
+            t1c_confirmed_for_digest=t1c_ok,
+            owner_approval_doc=owner_doc,
+        )
     )
     g18_diag_ok, g18_diag_errors = _validate_premeasurement_g18_diag_report(
         g18_diag_report,
@@ -8992,14 +10804,16 @@ def verify_g18_acceptance_measurement_gate(
         approval_errors = [owner_load_err]
         clean_pending_approval = False
     else:
-        owner_signed, signed_thresholds_sha256, approval_errors = _validate_owner_slo_approval_document(
-            owner_doc,
-            validated_spec=validated_spec,
-            candidate_thresholds_sha256=candidate_thresholds_sha256,
-            threshold_spec_errors=threshold_errors,
-            config_bound_mode=True,
-            resolved_profile=resolved_profile,
-            expected_digest=expected_digest,
+        owner_signed, signed_thresholds_sha256, approval_errors = (
+            _validate_owner_slo_approval_document(
+                owner_doc,
+                validated_spec=validated_spec,
+                candidate_thresholds_sha256=candidate_thresholds_sha256,
+                threshold_spec_errors=threshold_errors,
+                config_bound_mode=True,
+                resolved_profile=resolved_profile,
+                expected_digest=expected_digest,
+            )
         )
         clean_pending_approval = _is_clean_pending_s1_slo_approval(
             owner_doc,
@@ -9195,9 +11009,7 @@ BASELINE_23FD5E4_T1C_08E_HANDOVER_SHA256 = (
 
 BASELINE_602EB0E_COMMIT_SHA = "602eb0e26a44f812733e3cb7e9c24a9829d56915"
 BASELINE_602EB0E_CANDIDATE_COMMIT_SHA = "6bd8c66306825a7fdd1a04c2421969d40627b5eb"
-BASELINE_602EB0E_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:d139f4a8a52cb07a70369acbf3f77e1bc490219c784ed679e2dc96bb0f25d544"
-)
+BASELINE_602EB0E_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:d139f4a8a52cb07a70369acbf3f77e1bc490219c784ed679e2dc96bb0f25d544"
 LOCKED_EIGHT_NIGHT_TIMER_PROOF_REL_PATH = (
     "deploy/ops/evidence/p4-candidate-d139f4a8-capped-20261117/"
     "g07-g19-g22-g24-parallel-status-20261117.json"
@@ -9261,9 +11073,7 @@ BASELINE_602EB0E_SLIPPED_SLO_IDS: tuple[str, ...] = ("API-02B", "BG-02", "SSR-01
 
 BASELINE_BD99619_COMMIT_SHA = "bd996196cb5ce82805042357cfd5ee749b484d81"
 BASELINE_BD99619_CANDIDATE_COMMIT_SHA = "53c0d619a47686b78567b5dad6dc05aa0afd7226"
-BASELINE_BD99619_CANDIDATE_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:d3e35f813b7de9b8bcd0ef5b03d2827efe8d8c78d2cdeef9c4aa8ee393096b2e"
-)
+BASELINE_BD99619_CANDIDATE_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:d3e35f813b7de9b8bcd0ef5b03d2827efe8d8c78d2cdeef9c4aa8ee393096b2e"
 BASELINE_BD99619_RESOURCE_PROFILE = "staging_vps_capped"
 BASELINE_BD99619_CONFIG_SPEC_SHA256 = (
     "31cf8567ff3b58168670a4f265b2194baf13203d6af27065ffc4ff1cd9eace2e"
@@ -9330,7 +11140,11 @@ BASELINE_35F512C_CANDIDATE_DIGEST = BASELINE_BD99619_CANDIDATE_DIGEST
 BASELINE_35F512C_RESOURCE_PROFILE = BASELINE_BD99619_RESOURCE_PROFILE
 BASELINE_35F512C_CONFIG_SPEC_SHA256 = BASELINE_BD99619_CONFIG_SPEC_SHA256
 BASELINE_35F512C_EVIDENCE_DIR = (
-    REPO_ROOT / "deploy" / "ops" / "evidence" / "p4-g18-confirmation-d3e35f81-capped-20261117"
+    REPO_ROOT
+    / "deploy"
+    / "ops"
+    / "evidence"
+    / "p4-g18-confirmation-d3e35f81-capped-20261117"
 )
 BASELINE_35F512C_EVIDENCE_SHA256SUMS = (
     "8ee2b51613249b1f6fa6bd22066f0267233aac3e4ac7eb0a3a61e521fff57970"
@@ -9384,16 +11198,15 @@ BASELINE_35F512C_T1C_HANDOVER_SHA256 = (
     "4afe81f3b68889e2d2897e72a04e34038f654a6a94192f32758ffc1b77b55c77"
 )
 BASELINE_35F512C_VS_BD99619_CMP_PATH = (
-    BASELINE_35F512C_EVIDENCE_DIR / "comparison-vs-latest-bd99619-and-prior-baselines.json"
+    BASELINE_35F512C_EVIDENCE_DIR
+    / "comparison-vs-latest-bd99619-and-prior-baselines.json"
 )
 BASELINE_35F512C_VS_BD99619_CMP_SHA256 = (
     "b5f31caf665ee092060f8944f202b32868047de510fa67423bd0cbefd0922c3d"
 )
 
 CANDIDATE_CAF6A8EF_COMMIT_SHA = "4bb78320e5d0575e02975abc9803c9e7b618841c"
-CANDIDATE_CAF6A8EF_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:caf6a8effb9ca59e788a3afc2512ba40865bbee536542fd6e5a28d4ad01c7761"
-)
+CANDIDATE_CAF6A8EF_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:caf6a8effb9ca59e788a3afc2512ba40865bbee536542fd6e5a28d4ad01c7761"
 CANDIDATE_CAF6A8EF_OCI_CONFIG_DIGEST = (
     "sha256:b9827504596c38290b19a459f38f7cc78623fd770b66502e1d88d36c881592e0"
 )
@@ -9404,13 +11217,18 @@ G22_REQUIRED_FOUR_ROLES: tuple[str, ...] = ("BOD", "CRM_ADMIN", "TEAM_LEAD", "ST
 
 BASELINE_118F7B9_COMMIT_SHA = "118f7b905dd36274741e06de44aa112308e7d7f6"
 BASELINE_118F7B9_DIR = (
-    REPO_ROOT / "deploy" / "ops" / "evidence" / "p4-dispatch-35f512c-and-caf6a8ef-ops-readiness-20261117"
+    REPO_ROOT
+    / "deploy"
+    / "ops"
+    / "evidence"
+    / "p4-dispatch-35f512c-and-caf6a8ef-ops-readiness-20261117"
 )
 BASELINE_118F7B9_SHA256SUMS = (
     "cb4b2a20eaa985b0ad885e536ff288b15c0af4e9f55e8359d80cc7de444bea08"
 )
 BASELINE_118F7B9_CHECKLIST_PATH = (
-    BASELINE_118F7B9_DIR / "05-priority-g07-g19-g22-g24-evaluation-and-owner-checklist.json"
+    BASELINE_118F7B9_DIR
+    / "05-priority-g07-g19-g22-g24-evaluation-and-owner-checklist.json"
 )
 BASELINE_118F7B9_CHECKLIST_SHA256 = (
     "ad692e348c0d257d86da39d336a824870e942efd722b90c6d40e9d41cc5adfbd"
@@ -9429,9 +11247,7 @@ BASELINE_A8762D0_OWNER_REQUEST_PATH = (
 BASELINE_A8762D0_OWNER_REQUEST_SHA256 = (
     "adbac9b1e1aaa16fa778fd0d917867bca7479b0b3bcd5c171d0c2d66faa37ad3"
 )
-LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH = (
-    "deploy/ops/evidence/p4-t1c-per-gate-handover-20261118/02-vps-readonly-live-and-9night-timer-snapshot-20261118.json"
-)
+LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH = "deploy/ops/evidence/p4-t1c-per-gate-handover-20261118/02-vps-readonly-live-and-9night-timer-snapshot-20261118.json"
 LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256 = (
     "a6f8e076c1e250934cf3ab31a1d8341151606497e19ded67b792765426479f61"
 )
@@ -9483,7 +11299,11 @@ BASELINE_119A9F1_RECEIPTS_SHA256SUMS = (
     "930dc5fd505679061812ba62ecd12c9356befa959655080abf2faa943d7878da"
 )
 BASELINE_119A9F1_EVIDENCE_DIR = (
-    REPO_ROOT / "deploy" / "ops" / "evidence" / "p4-g18-acceptance-caf6a8ef-capped-20261118"
+    REPO_ROOT
+    / "deploy"
+    / "ops"
+    / "evidence"
+    / "p4-g18-acceptance-caf6a8ef-capped-20261118"
 )
 BASELINE_119A9F1_EVIDENCE_SHA256SUMS = (
     "c526ec1f6257c704b2048ddc60e5974f42274d486b58caf0c164ccd314304d33"
@@ -9521,7 +11341,11 @@ LOCKED_D3E35F81_OWNER_APPROVAL_SHA256 = (
 
 BASELINE_FBBE597_COMMIT_SHA = "fbbe597d520326f3ae705ef2db41ffe58e2880e2"
 BASELINE_FBBE597_DIR = (
-    REPO_ROOT / "deploy" / "ops" / "evidence" / "p4-dispatch-119a9f1-and-parallel-ops-20261118"
+    REPO_ROOT
+    / "deploy"
+    / "ops"
+    / "evidence"
+    / "p4-dispatch-119a9f1-and-parallel-ops-20261118"
 )
 BASELINE_FBBE597_TOP_SHA256SUMS = (
     "2ce34396185f5a01498a72079d5a097013d027f0ea5e8a0f5c17c53b597a38f8"
@@ -9572,7 +11396,11 @@ BASELINE_43D74FF_SHA256SUMS = (
 
 BASELINE_1789B98_COMMIT_SHA = "1789b988832436e0b59d8bb2a8861acc328ad9e2"
 BASELINE_1789B98_DIR = (
-    REPO_ROOT / "deploy" / "ops" / "evidence" / "p4-remediation-fg24-and-ed76b1e-prep-20261119"
+    REPO_ROOT
+    / "deploy"
+    / "ops"
+    / "evidence"
+    / "p4-remediation-fg24-and-ed76b1e-prep-20261119"
 )
 BASELINE_1789B98_SHA256SUMS = (
     "2a5605107661ba727feccbbf13f75b25c3deebcee25b379743769761435f5a20"
@@ -9587,17 +11415,13 @@ BASELINE_14847E2_SHA256SUMS = (
 )
 
 CANDIDATE_ED76B1E_COMMIT_SHA = "ed76b1ed8e96f7750623b6aa2b9cc13ef47b0a89"
-CANDIDATE_70F58E2B_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:70f58e2b63b5304d860a1bd4a4e6fb13d5d532122129c261053a042ac89f2f58"
-)
+CANDIDATE_70F58E2B_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:70f58e2b63b5304d860a1bd4a4e6fb13d5d532122129c261053a042ac89f2f58"
 T1C_RECEIPT_70F58E2B_SHA256 = (
     "0324b8453719fe2ba83ac22c07d195b3ef394a19f64ae197d56db7c30c504ec5"
 )
 
 CANDIDATE_B093CDD_COMMIT_SHA = "b093cdd2ecb84189aa134afb4be202642429947f"
-CANDIDATE_07C93A9F_DIGEST = (
-    "ghcr.io/nobita6986/crm-cskh@sha256:07c93a9f94b9fc2a7d98ee675a65e852ef49067645459ba99e4b74b01282f1ca"
-)
+CANDIDATE_07C93A9F_DIGEST = "ghcr.io/nobita6986/crm-cskh@sha256:07c93a9f94b9fc2a7d98ee675a65e852ef49067645459ba99e4b74b01282f1ca"
 CANDIDATE_07C93A9F_OCI_CONFIG_DIGEST = (
     "sha256:9003d99cc18ae544301a2b0cdd1ce316ac0de8b5d60f3f91f4f8a4eefe517f22"
 )
@@ -9714,9 +11538,7 @@ G24_SOP_10_ITEMS_CANONICAL_SPEC: tuple[dict[str, Any], ...] = (
 CANONICAL_G22_UAT_REPORT_REL_PATH = "docs/p4/uat-report.md"
 CANONICAL_G22_P3_BOD_CHECKLIST_REL_PATH = "docs/p3/uat-bod-checklist.md"
 CANONICAL_G22_P3_STAFF_CHECKLIST_REL_PATH = "docs/p3/uat-staff-checklist.md"
-CANONICAL_G22_BASE_PACK_REL_PATH = (
-    "deploy/ops/evidence/p4-t1a-open-gates-20261114/g22-g24-uat-and-ops-handover-pack-20261114.json"
-)
+CANONICAL_G22_BASE_PACK_REL_PATH = "deploy/ops/evidence/p4-t1a-open-gates-20261114/g22-g24-uat-and-ops-handover-pack-20261114.json"
 
 G22_FOUR_SEPARATE_STAGING_ACCOUNTS_SPEC: tuple[dict[str, Any], ...] = (
     {
@@ -9895,10 +11717,12 @@ def extract_effective_runtime_config_snapshot(
     )
     mariadb_vars = (
         doc.get("mariadb_variables")
-        if isinstance(doc.get("mariadb_variables"), dict) and doc.get("mariadb_variables")
+        if isinstance(doc.get("mariadb_variables"), dict)
+        and doc.get("mariadb_variables")
         else (
             pre_snap.get("mariadb_variables")
-            if isinstance(pre_snap.get("mariadb_variables"), dict) and pre_snap.get("mariadb_variables")
+            if isinstance(pre_snap.get("mariadb_variables"), dict)
+            and pre_snap.get("mariadb_variables")
             else (
                 eff_cfg.get("mariadb_variables")
                 if isinstance(eff_cfg.get("mariadb_variables"), dict)
@@ -9915,13 +11739,19 @@ def extract_effective_runtime_config_snapshot(
         if isinstance(doc.get("rq_workers"), list) and doc.get("rq_workers")
         else (
             pre_snap.get("rq_workers")
-            if isinstance(pre_snap.get("rq_workers"), list) and pre_snap.get("rq_workers")
-            else (eff_cfg.get("rq_workers") if isinstance(eff_cfg.get("rq_workers"), list) else [])
+            if isinstance(pre_snap.get("rq_workers"), list)
+            and pre_snap.get("rq_workers")
+            else (
+                eff_cfg.get("rq_workers")
+                if isinstance(eff_cfg.get("rq_workers"), list)
+                else []
+            )
         )
     )
     cgroup_insp = (
         doc.get("cgroup_container_inspection")
-        if isinstance(doc.get("cgroup_container_inspection"), dict) and doc.get("cgroup_container_inspection")
+        if isinstance(doc.get("cgroup_container_inspection"), dict)
+        and doc.get("cgroup_container_inspection")
         else (
             pre_snap.get("cgroup_container_inspection")
             if isinstance(pre_snap.get("cgroup_container_inspection"), dict)
@@ -9930,7 +11760,8 @@ def extract_effective_runtime_config_snapshot(
     )
     svc_worker_insp = (
         doc.get("service_worker_inspection")
-        if isinstance(doc.get("service_worker_inspection"), dict) and doc.get("service_worker_inspection")
+        if isinstance(doc.get("service_worker_inspection"), dict)
+        and doc.get("service_worker_inspection")
         else (
             pre_snap.get("service_worker_inspection")
             if isinstance(pre_snap.get("service_worker_inspection"), dict)
@@ -9954,7 +11785,9 @@ def extract_effective_runtime_config_snapshot(
     cover_present = bool(
         eff_cfg.get("covering_index_idx_cskh_attempt_ownevt_cover_present")
         or any(
-            isinstance(r, dict) and r.get("key") in {REQUIRED_COVER_INDEX_NAME, "idx_cskh_attempt_ownevt_occ"}
+            isinstance(r, dict)
+            and r.get("key")
+            in {REQUIRED_COVER_INDEX_NAME, "idx_cskh_attempt_ownevt_occ"}
             for r in cover_explain
         )
     )
@@ -9962,15 +11795,21 @@ def extract_effective_runtime_config_snapshot(
         "schema_version": "cskh-p4-effective-runtime-config-v1",
         "resource_profile": _resolve_slo_spec_profile_column(prof) if prof else None,
         "profile_key": prof,
-        "config_spec_sha256": declared_envelope["config_spec_sha256"] if declared_envelope else None,
+        "config_spec_sha256": declared_envelope["config_spec_sha256"]
+        if declared_envelope
+        else None,
         "compose_env_overrides_sha256": (
-            declared_envelope.get("compose_env_overrides_sha256") if declared_envelope else None
+            declared_envelope.get("compose_env_overrides_sha256")
+            if declared_envelope
+            else None
         ),
         "declared_profile_envelope": declared_envelope,
         "verify_9_to_staging_10_mapping": verify_9_to_10_mapping,
         "app_image_tested": doc.get("app_image_tested"),
         "report_mode": doc.get("mode") or "official_s1_full_benchmark",
-        "isolation_guard": doc.get("isolation_guard") if isinstance(doc.get("isolation_guard"), dict) else {},
+        "isolation_guard": doc.get("isolation_guard")
+        if isinstance(doc.get("isolation_guard"), dict)
+        else {},
         "runner_hardware": runner_hw,
         "s1_seeded_counts": seeded_counts,
         "cgroup_container_inspection": cgroup_insp,
@@ -9995,7 +11834,9 @@ def extract_effective_runtime_config_snapshot(
     }
 
 
-def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[str, Any]:
+def _extract_comparable_g18_metrics(
+    report_doc: dict[str, Any] | None,
+) -> dict[str, Any]:
     """Extract normalized BG-01 / MariaDB / RQ-short / AGG-03C metrics from either a short-probe or full S1 report."""
     doc = report_doc if isinstance(report_doc, dict) else {}
     probe_tel = (
@@ -10009,7 +11850,11 @@ def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[s
         else {}
     )
     if probe_tel:
-        bg01 = probe_tel.get("bg01_per_item_probe") if isinstance(probe_tel.get("bg01_per_item_probe"), dict) else {}
+        bg01 = (
+            probe_tel.get("bg01_per_item_probe")
+            if isinstance(probe_tel.get("bg01_per_item_probe"), dict)
+            else {}
+        )
         disk_tel = (
             probe_tel.get("mariadb_disk_read_telemetry")
             if isinstance(probe_tel.get("mariadb_disk_read_telemetry"), dict)
@@ -10044,9 +11889,21 @@ def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[s
                 else {}
             )
         )
-        items = bg01.get("created_work_items") or bg01.get("eligible_count") or doc.get("probe_items")
-        q_before = (disk_tel.get("before_bg01") or {}).get("Questions") if isinstance(disk_tel.get("before_bg01"), dict) else None
-        q_after = (disk_tel.get("after_bg01") or {}).get("Questions") if isinstance(disk_tel.get("after_bg01"), dict) else None
+        items = (
+            bg01.get("created_work_items")
+            or bg01.get("eligible_count")
+            or doc.get("probe_items")
+        )
+        q_before = (
+            (disk_tel.get("before_bg01") or {}).get("Questions")
+            if isinstance(disk_tel.get("before_bg01"), dict)
+            else None
+        )
+        q_after = (
+            (disk_tel.get("after_bg01") or {}).get("Questions")
+            if isinstance(disk_tel.get("after_bg01"), dict)
+            else None
+        )
         q_delta = (
             int(q_after) - int(q_before)
             if (q_before is not None and q_after is not None)
@@ -10054,27 +11911,43 @@ def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[s
         )
         sql_per_item = (
             round(float(q_delta) / float(items), 3)
-            if (q_delta is not None and isinstance(items, (int, float)) and float(items) > 0)
+            if (
+                q_delta is not None
+                and isinstance(items, (int, float))
+                and float(items) > 0
+            )
             else None
         )
         return {
             "report_mode": str(doc.get("mode") or "s1_short_throughput_probe"),
             "app_image_tested": doc.get("app_image_tested"),
             "resource_profile": doc.get("resource_profile"),
-            "s1_seeded_counts": probe_tel.get("s1_seeded_counts") or doc.get("dataset_targets") or {},
+            "s1_seeded_counts": probe_tel.get("s1_seeded_counts")
+            or doc.get("dataset_targets")
+            or {},
             "bg01_items": int(items) if isinstance(items, (int, float)) else None,
             "bg01_execute_and_worker_drain_ms": bg01.get("execute_and_worker_drain_ms"),
             "bg01_ms_per_item": bg01.get("ms_per_item"),
             "bg01_items_per_sec": bg01.get("items_per_sec"),
-            "bg01_extrapolated_10000_items_sec": bg01.get("extrapolated_10000_items_sec"),
-            "concurrent_worklist_read_p95_ms": bg01.get("concurrent_worklist_read_p95_ms"),
-            "peak_short_queue_waiting_jobs_during_bg01": bg01.get("peak_short_queue_waiting_jobs_during_bg01"),
+            "bg01_extrapolated_10000_items_sec": bg01.get(
+                "extrapolated_10000_items_sec"
+            ),
+            "concurrent_worklist_read_p95_ms": bg01.get(
+                "concurrent_worklist_read_p95_ms"
+            ),
+            "peak_short_queue_waiting_jobs_during_bg01": bg01.get(
+                "peak_short_queue_waiting_jobs_during_bg01"
+            ),
             "mariadb_questions_delta": q_delta,
             "mariadb_sql_queries_per_item": sql_per_item,
-            "innodb_buffer_pool_reads_delta": disk_tel.get("innodb_buffer_pool_reads_delta"),
+            "innodb_buffer_pool_reads_delta": disk_tel.get(
+                "innodb_buffer_pool_reads_delta"
+            ),
             "buffer_pool_hit_ratio_pct": disk_tel.get("buffer_pool_hit_ratio_pct"),
             "agg03c_drilldown_p95_ms": agg_probe.get("p95_ms"),
-            "rq_short_50_job_burst_drain_to_zero_lag_ms": rq_burst.get("drain_to_zero_lag_ms"),
+            "rq_short_50_job_burst_drain_to_zero_lag_ms": rq_burst.get(
+                "drain_to_zero_lag_ms"
+            ),
             "queue_short_peak_mem_mib": qs_tel.get("peak_mem_mib"),
             "queue_long_avg_cpu_pct": ql_eval.get("queue_long_avg_cpu_pct"),
         }
@@ -10086,7 +11959,9 @@ def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[s
     )
     wdist = (
         async_blk.get("campaign_distribution_10000_work_items_40_staff")
-        if isinstance(async_blk.get("campaign_distribution_10000_work_items_40_staff"), dict)
+        if isinstance(
+            async_blk.get("campaign_distribution_10000_work_items_40_staff"), dict
+        )
         else (
             dom_bench.get("weighted_distribution_10000")
             if isinstance(dom_bench.get("weighted_distribution_10000"), dict)
@@ -10124,16 +11999,23 @@ def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[s
     extrap_full = (
         round(float(exec_ms) / 1000.0, 2)
         if (isinstance(exec_ms, (int, float)) and items_full == 10000)
-        else (round(ms_per_item_full * 10.0, 2) if ms_per_item_full is not None else None)
+        else (
+            round(ms_per_item_full * 10.0, 2) if ms_per_item_full is not None else None
+        )
     )
     bod_http = (
-        ((doc.get("s1_http_acceptance_and_mixed_waves") or {}).get("bod_overview_and_drilldown_http"))
+        (
+            (doc.get("s1_http_acceptance_and_mixed_waves") or {}).get(
+                "bod_overview_and_drilldown_http"
+            )
+        )
         if isinstance(doc.get("s1_http_acceptance_and_mixed_waves"), dict)
         else {}
     )
     agg_role = (
         bod_http.get("kpi_drilldown_monthly_company_role_api")
-        if isinstance(bod_http, dict) and isinstance(bod_http.get("kpi_drilldown_monthly_company_role_api"), dict)
+        if isinstance(bod_http, dict)
+        and isinstance(bod_http.get("kpi_drilldown_monthly_company_role_api"), dict)
         else {}
     )
     rq_probe = (
@@ -10156,13 +12038,17 @@ def _extract_comparable_g18_metrics(report_doc: dict[str, Any] | None) -> dict[s
         "bg01_items_per_sec": ips_full,
         "bg01_extrapolated_10000_items_sec": extrap_full,
         "concurrent_worklist_read_p95_ms": wdist.get("concurrent_worklist_read_p95_ms"),
-        "peak_short_queue_waiting_jobs_during_bg01": wdist.get("peak_short_queue_waiting_jobs_during_bg01"),
+        "peak_short_queue_waiting_jobs_during_bg01": wdist.get(
+            "peak_short_queue_waiting_jobs_during_bg01"
+        ),
         "mariadb_questions_delta": wdist.get("sql_queries_delta"),
         "mariadb_sql_queries_per_item": wdist.get("sql_queries_per_item"),
         "innodb_buffer_pool_reads_delta": wdist.get("innodb_buffer_pool_reads_delta"),
         "buffer_pool_hit_ratio_pct": wdist.get("buffer_pool_hit_ratio_pct"),
         "agg03c_drilldown_p95_ms": agg_role.get("p95_ms"),
-        "rq_short_50_job_burst_drain_to_zero_lag_ms": rq_probe.get("drain_to_zero_lag_ms"),
+        "rq_short_50_job_burst_drain_to_zero_lag_ms": rq_probe.get(
+            "drain_to_zero_lag_ms"
+        ),
         "queue_short_peak_mem_mib": None,
         "queue_long_avg_cpu_pct": None,
     }
@@ -10225,16 +12111,16 @@ def build_baseline_1617644_before_after_comparison(
         )
     a_agg = after_m.get("agg03c_drilldown_p95_ms")
     if isinstance(a_agg, (int, float)) and float(a_agg) > 3000.0:
-        remaining_bottlenecks.append(
-            f"AGG-03C_drilldown_p95_exceeds_3000ms:{a_agg}ms"
-        )
+        remaining_bottlenecks.append(f"AGG-03C_drilldown_p95_exceeds_3000ms:{a_agg}ms")
     a_bp = after_m.get("buffer_pool_hit_ratio_pct")
     if isinstance(a_bp, (int, float)) and float(a_bp) < 99.0:
         remaining_bottlenecks.append(
             f"MariaDB_buffer_pool_hit_ratio_below_99pct:{a_bp}%"
         )
 
-    eff_after_prof = str(resolved_profile or after_m.get("resource_profile") or "").strip() or None
+    eff_after_prof = (
+        str(resolved_profile or after_m.get("resource_profile") or "").strip() or None
+    )
     before_prof = str(before_m.get("resource_profile") or "").strip() or None
     return {
         "schema_version": "cskh-p4-baseline-1617644-before-after-v1",
@@ -10247,13 +12133,26 @@ def build_baseline_1617644_before_after_comparison(
         "configuration_parity": {
             "before_profile": before_prof,
             "after_profile": eff_after_prof,
-            "same_resource_profile": bool(before_prof and eff_after_prof and before_prof == eff_after_prof),
+            "same_resource_profile": bool(
+                before_prof and eff_after_prof and before_prof == eff_after_prof
+            ),
             "before_digest": before_m.get("app_image_tested"),
             "after_digest": after_m.get("app_image_tested"),
             "same_s1_dataset_leads_50k_wi_75k_att_250k": (
-                (after_m.get("s1_seeded_counts") or {}).get("crm_leads", (after_m.get("s1_seeded_counts") or {}).get("leads")) == 50000
-                and (after_m.get("s1_seeded_counts") or {}).get("cskh_work_items", (after_m.get("s1_seeded_counts") or {}).get("work_items")) == 75000
-                and (after_m.get("s1_seeded_counts") or {}).get("cskh_contact_attempts", (after_m.get("s1_seeded_counts") or {}).get("contact_attempts")) == 250000
+                (after_m.get("s1_seeded_counts") or {}).get(
+                    "crm_leads", (after_m.get("s1_seeded_counts") or {}).get("leads")
+                )
+                == 50000
+                and (after_m.get("s1_seeded_counts") or {}).get(
+                    "cskh_work_items",
+                    (after_m.get("s1_seeded_counts") or {}).get("work_items"),
+                )
+                == 75000
+                and (after_m.get("s1_seeded_counts") or {}).get(
+                    "cskh_contact_attempts",
+                    (after_m.get("s1_seeded_counts") or {}).get("contact_attempts"),
+                )
+                == 250000
             ),
         },
         "before_1617644_metrics": before_m,
@@ -10287,7 +12186,9 @@ def build_baseline_1617644_before_after_comparison(
             ),
         },
         "canary_500_target_le_ms_per_item": float(max_ms_per_item),
-        "canary_500_passed": bool(isinstance(a_ms, (int, float)) and float(a_ms) <= float(max_ms_per_item)),
+        "canary_500_passed": bool(
+            isinstance(a_ms, (int, float)) and float(a_ms) <= float(max_ms_per_item)
+        ),
         "remaining_bottlenecks": remaining_bottlenecks,
     }
 
@@ -10297,14 +12198,46 @@ def verify_baseline_23fd5e4_immutability() -> dict[str, Any]:
     errors: list[str] = []
     checked_files = 0
     locked_targets = (
-        ("receipts_sha256sums", BASELINE_23FD5E4_RECEIPTS_DIR / "SHA256SUMS.txt", BASELINE_23FD5E4_RECEIPTS_SHA256SUMS),
-        ("evidence_sha256sums", BASELINE_23FD5E4_EVIDENCE_DIR / "SHA256SUMS.txt", BASELINE_23FD5E4_EVIDENCE_SHA256SUMS),
-        ("p1_p4_probe_raw_json", BASELINE_23FD5E4_PROBE_RAW_JSON_PATH, BASELINE_23FD5E4_PROBE_RAW_SHA256),
-        ("official_g18_raw_json", BASELINE_23FD5E4_G18_RAW_JSON_PATH, BASELINE_23FD5E4_G18_RAW_SHA256),
-        ("official_g18_reconcile_json", BASELINE_23FD5E4_G18_RECONCILE_JSON_PATH, BASELINE_23FD5E4_G18_RECONCILE_SHA256),
-        ("evaluate_s1_slo_35_rules_json", BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH, BASELINE_23FD5E4_SLO_35_EVAL_SHA256),
-        ("t1b_08d_complete_failure_dossier_json", BASELINE_23FD5E4_T1B_08D_DOSSIER_PATH, BASELINE_23FD5E4_T1B_08D_DOSSIER_SHA256),
-        ("t1c_08e_acceptance_handover_pack_json", BASELINE_23FD5E4_T1C_08E_HANDOVER_PATH, BASELINE_23FD5E4_T1C_08E_HANDOVER_SHA256),
+        (
+            "receipts_sha256sums",
+            BASELINE_23FD5E4_RECEIPTS_DIR / "SHA256SUMS.txt",
+            BASELINE_23FD5E4_RECEIPTS_SHA256SUMS,
+        ),
+        (
+            "evidence_sha256sums",
+            BASELINE_23FD5E4_EVIDENCE_DIR / "SHA256SUMS.txt",
+            BASELINE_23FD5E4_EVIDENCE_SHA256SUMS,
+        ),
+        (
+            "p1_p4_probe_raw_json",
+            BASELINE_23FD5E4_PROBE_RAW_JSON_PATH,
+            BASELINE_23FD5E4_PROBE_RAW_SHA256,
+        ),
+        (
+            "official_g18_raw_json",
+            BASELINE_23FD5E4_G18_RAW_JSON_PATH,
+            BASELINE_23FD5E4_G18_RAW_SHA256,
+        ),
+        (
+            "official_g18_reconcile_json",
+            BASELINE_23FD5E4_G18_RECONCILE_JSON_PATH,
+            BASELINE_23FD5E4_G18_RECONCILE_SHA256,
+        ),
+        (
+            "evaluate_s1_slo_35_rules_json",
+            BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH,
+            BASELINE_23FD5E4_SLO_35_EVAL_SHA256,
+        ),
+        (
+            "t1b_08d_complete_failure_dossier_json",
+            BASELINE_23FD5E4_T1B_08D_DOSSIER_PATH,
+            BASELINE_23FD5E4_T1B_08D_DOSSIER_SHA256,
+        ),
+        (
+            "t1c_08e_acceptance_handover_pack_json",
+            BASELINE_23FD5E4_T1C_08E_HANDOVER_PATH,
+            BASELINE_23FD5E4_T1C_08E_HANDOVER_SHA256,
+        ),
     )
     verified_hashes: dict[str, str | None] = {}
     for label, fpath, expected_sha in locked_targets:
@@ -10317,7 +12250,9 @@ def verify_baseline_23fd5e4_immutability() -> dict[str, Any]:
         verified_hashes[label] = actual_sha
         checked_files += 1
         if actual_sha != expected_sha:
-            errors.append(f"sha256_mismatch:{label}:expected={expected_sha}:got={actual_sha}")
+            errors.append(
+                f"sha256_mismatch:{label}:expected={expected_sha}:got={actual_sha}"
+            )
 
     for sums_dir in (BASELINE_23FD5E4_RECEIPTS_DIR, BASELINE_23FD5E4_EVIDENCE_DIR):
         sums_file = sums_dir / "SHA256SUMS.txt"
@@ -10333,7 +12268,9 @@ def verify_baseline_23fd5e4_immutability() -> dict[str, Any]:
             if not entry_path.is_file():
                 errors.append(f"missing_sha256sums_entry:{sums_dir.name}/{rel_name}")
                 continue
-            act_entry_sha = hashlib.sha256(entry_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            act_entry_sha = hashlib.sha256(
+                entry_path.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             checked_files += 1
             if act_entry_sha != exp_entry_sha:
                 errors.append(
@@ -10388,11 +12325,15 @@ def verify_historical_20fd981b_approval_pack_immutability() -> dict[str, Any]:
                 verified_entries[rel_name] = None
                 errors.append(f"missing_historical_20fd981b_entry:{rel_name}")
                 continue
-            act_sha = hashlib.sha256(ep.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            act_sha = hashlib.sha256(
+                ep.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             verified_entries[rel_name] = act_sha
             checked_files += 1
             if act_sha != exp_sha:
-                errors.append(f"historical_20fd981b_entry_mismatch:{rel_name}:expected={exp_sha}:got={act_sha}")
+                errors.append(
+                    f"historical_20fd981b_entry_mismatch:{rel_name}:expected={exp_sha}:got={act_sha}"
+                )
     return {
         "schema_version": "cskh-p4-historical-20fd981b-archive-v1",
         "archived_ops_commit_sha": "541f23733832f90379a73f21bf5b2aae222a1acc",
@@ -10409,10 +12350,16 @@ def verify_historical_20fd981b_approval_pack_immutability() -> dict[str, Any]:
     }
 
 
-def _extract_full_g18_headline_metrics(report_doc: dict[str, Any] | None) -> dict[str, Any]:
+def _extract_full_g18_headline_metrics(
+    report_doc: dict[str, Any] | None,
+) -> dict[str, Any]:
     """Extract normalized Official G18 S1 headline metrics (BG-01 10k, BG-02 50k CSV, §9.2 11 items, and key HTTP p95s)."""
     doc = report_doc if isinstance(report_doc, dict) else {}
-    dom = doc.get("s1_domain_and_database_benchmark") if isinstance(doc.get("s1_domain_and_database_benchmark"), dict) else {}
+    dom = (
+        doc.get("s1_domain_and_database_benchmark")
+        if isinstance(doc.get("s1_domain_and_database_benchmark"), dict)
+        else {}
+    )
     async_blk = (
         dom.get("async_import_distribution_and_queue_lag")
         if isinstance(dom.get("async_import_distribution_and_queue_lag"), dict)
@@ -10420,28 +12367,74 @@ def _extract_full_g18_headline_metrics(report_doc: dict[str, Any] | None) -> dic
     )
     wdist = (
         async_blk.get("campaign_distribution_10000_work_items_40_staff")
-        if isinstance(async_blk.get("campaign_distribution_10000_work_items_40_staff"), dict)
-        else (dom.get("weighted_distribution_10000") if isinstance(dom.get("weighted_distribution_10000"), dict) else {})
+        if isinstance(
+            async_blk.get("campaign_distribution_10000_work_items_40_staff"), dict
+        )
+        else (
+            dom.get("weighted_distribution_10000")
+            if isinstance(dom.get("weighted_distribution_10000"), dict)
+            else {}
+        )
     )
-    csv50k = async_blk.get("csv_import_50000_rows") if isinstance(async_blk.get("csv_import_50000_rows"), dict) else {}
+    csv50k = (
+        async_blk.get("csv_import_50000_rows")
+        if isinstance(async_blk.get("csv_import_50000_rows"), dict)
+        else {}
+    )
     rq50 = (
         async_blk.get("rq_short_50_job_burst")
         if isinstance(async_blk.get("rq_short_50_job_burst"), dict)
-        else (dom.get("rq_short_queue_burst_probe") if isinstance(dom.get("rq_short_queue_burst_probe"), dict) else {})
+        else (
+            dom.get("rq_short_queue_burst_probe")
+            if isinstance(dom.get("rq_short_queue_burst_probe"), dict)
+            else {}
+        )
     )
-    http_w = doc.get("s1_http_acceptance_and_mixed_waves") if isinstance(doc.get("s1_http_acceptance_and_mixed_waves"), dict) else {}
-    rec_att = http_w.get("record_attempt_and_callback_http") if isinstance(http_w.get("record_attempt_and_callback_http"), dict) else {}
-    lead_det = http_w.get("lead_detail_and_history_http") if isinstance(http_w.get("lead_detail_and_history_http"), dict) else {}
-    my_cust = http_w.get("staff_my_customers_http") if isinstance(http_w.get("staff_my_customers_http"), dict) else {}
-    ssr_c12 = http_w.get("telesale_worklist_ssr_40_staff_sessions_c12") if isinstance(http_w.get("telesale_worklist_ssr_40_staff_sessions_c12"), dict) else {}
-    ssr_c40 = http_w.get("telesale_worklist_ssr_40_staff_sessions_c40") if isinstance(http_w.get("telesale_worklist_ssr_40_staff_sessions_c40"), dict) else {}
-    bod_http = http_w.get("bod_overview_and_drilldown_http") if isinstance(http_w.get("bod_overview_and_drilldown_http"), dict) else {}
+    http_w = (
+        doc.get("s1_http_acceptance_and_mixed_waves")
+        if isinstance(doc.get("s1_http_acceptance_and_mixed_waves"), dict)
+        else {}
+    )
+    rec_att = (
+        http_w.get("record_attempt_and_callback_http")
+        if isinstance(http_w.get("record_attempt_and_callback_http"), dict)
+        else {}
+    )
+    lead_det = (
+        http_w.get("lead_detail_and_history_http")
+        if isinstance(http_w.get("lead_detail_and_history_http"), dict)
+        else {}
+    )
+    my_cust = (
+        http_w.get("staff_my_customers_http")
+        if isinstance(http_w.get("staff_my_customers_http"), dict)
+        else {}
+    )
+    ssr_c12 = (
+        http_w.get("telesale_worklist_ssr_40_staff_sessions_c12")
+        if isinstance(http_w.get("telesale_worklist_ssr_40_staff_sessions_c12"), dict)
+        else {}
+    )
+    ssr_c40 = (
+        http_w.get("telesale_worklist_ssr_40_staff_sessions_c40")
+        if isinstance(http_w.get("telesale_worklist_ssr_40_staff_sessions_c40"), dict)
+        else {}
+    )
+    bod_http = (
+        http_w.get("bod_overview_and_drilldown_http")
+        if isinstance(http_w.get("bod_overview_and_drilldown_http"), dict)
+        else {}
+    )
     agg03c = (
         bod_http.get("kpi_drilldown_monthly_company_role_api")
         if isinstance(bod_http.get("kpi_drilldown_monthly_company_role_api"), dict)
         else {}
     )
-    m92 = doc.get("p4_9_2_acceptance_matrix") if isinstance(doc.get("p4_9_2_acceptance_matrix"), dict) else {}
+    m92 = (
+        doc.get("p4_9_2_acceptance_matrix")
+        if isinstance(doc.get("p4_9_2_acceptance_matrix"), dict)
+        else {}
+    )
     m92_items = m92.get("items") if isinstance(m92.get("items"), dict) else {}
     return {
         "app_image_tested": doc.get("app_image_tested"),
@@ -10452,13 +12445,17 @@ def _extract_full_g18_headline_metrics(report_doc: dict[str, Any] | None) -> dic
         "p4_9_2_total_checks": m92.get("total_checks"),
         "p4_9_2_failed_checks": list(m92.get("failed_checks") or []),
         "p4_9_2_item_verdicts": {
-            k: bool(v.get("passed")) for k, v in m92_items.items() if isinstance(v, dict)
+            k: bool(v.get("passed"))
+            for k, v in m92_items.items()
+            if isinstance(v, dict)
         },
         "bg01_10k_execute_and_drain_ms": wdist.get("execute_and_worker_drain_ms"),
         "bg01_10k_ms_per_item": wdist.get("ms_per_item"),
         "bg01_10k_sql_queries_per_item": wdist.get("sql_queries_per_item"),
         "bg01_10k_buffer_pool_hit_ratio_pct": wdist.get("buffer_pool_hit_ratio_pct"),
-        "bg02_csv_50k_total_ms": csv50k.get("total_preview_confirm_and_worker_drain_ms"),
+        "bg02_csv_50k_total_ms": csv50k.get(
+            "total_preview_confirm_and_worker_drain_ms"
+        ),
         "bg02_csv_50k_rows_per_sec": csv50k.get("rows_throughput_per_sec"),
         "bg02_csv_50k_preview_hwm_mib": csv50k.get("preview_hwm_mib"),
         "rq_short_50_job_burst_drain_ms": rq50.get("drain_to_zero_lag_ms"),
@@ -10483,13 +12480,10 @@ def build_baseline_23fd5e4_before_after_comparison(
 ) -> dict[str, Any]:
     """Build deterministic apples-to-apples comparison against locked `23fd5e4` (`P1–P4` probe or full Official `G18` + 35 SLO rules)."""
     doc = after_doc if isinstance(after_doc, dict) else {}
-    is_short_probe = (
-        doc.get("mode") == "s1_short_throughput_probe"
-        or (
-            isinstance(doc.get("s1_short_probe_telemetry"), dict)
-            and bool(doc.get("s1_short_probe_telemetry"))
-            and not isinstance(doc.get("s1_http_acceptance_and_mixed_waves"), dict)
-        )
+    is_short_probe = doc.get("mode") == "s1_short_throughput_probe" or (
+        isinstance(doc.get("s1_short_probe_telemetry"), dict)
+        and bool(doc.get("s1_short_probe_telemetry"))
+        and not isinstance(doc.get("s1_http_acceptance_and_mixed_waves"), dict)
     )
 
     def _num_delta(after_val: Any, before_val: Any) -> float | None:
@@ -10512,13 +12506,17 @@ def build_baseline_23fd5e4_before_after_comparison(
             b_probe_doc = json.loads(raw_b.decode("utf-8"))
         before_m = _extract_comparable_g18_metrics(b_probe_doc)
         after_m = _extract_comparable_g18_metrics(doc)
-        eff_prof = str(resolved_profile or after_m.get("resource_profile") or "").strip() or None
+        eff_prof = (
+            str(resolved_profile or after_m.get("resource_profile") or "").strip()
+            or None
+        )
         before_prof = str(before_m.get("resource_profile") or "").strip() or None
         seeded = after_m.get("s1_seeded_counts") or {}
         same_s1 = (
             seeded.get("crm_leads", seeded.get("leads")) == 50000
             and seeded.get("cskh_work_items", seeded.get("work_items")) == 75000
-            and seeded.get("cskh_contact_attempts", seeded.get("contact_attempts")) == 250000
+            and seeded.get("cskh_contact_attempts", seeded.get("contact_attempts"))
+            == 250000
         )
         b_ms = before_m.get("bg01_ms_per_item")
         a_ms = after_m.get("bg01_ms_per_item")
@@ -10530,11 +12528,14 @@ def build_baseline_23fd5e4_before_after_comparison(
             "baseline_raw_json": "deploy/ops/evidence/p4-g18-acceptance-f62e95b1-capped-20261115/03-p1-p4-s1-short-probe-raw.json",
             "baseline_raw_sha256": b_probe_sha,
             "expected_baseline_raw_sha256": BASELINE_23FD5E4_PROBE_RAW_SHA256,
-            "baseline_sha256_verified": b_probe_sha == BASELINE_23FD5E4_PROBE_RAW_SHA256,
+            "baseline_sha256_verified": b_probe_sha
+            == BASELINE_23FD5E4_PROBE_RAW_SHA256,
             "configuration_parity": {
                 "before_profile": before_prof,
                 "after_profile": eff_prof,
-                "same_resource_profile": bool(before_prof and eff_prof and before_prof == eff_prof),
+                "same_resource_profile": bool(
+                    before_prof and eff_prof and before_prof == eff_prof
+                ),
                 "before_digest": before_m.get("app_image_tested"),
                 "after_digest": after_m.get("app_image_tested"),
                 "same_s1_dataset_leads_50k_wi_75k_att_250k": same_s1,
@@ -10565,7 +12566,9 @@ def build_baseline_23fd5e4_before_after_comparison(
                 ),
             },
             "canary_500_target_le_ms_per_item": float(max_ms_per_item),
-            "canary_500_passed": bool(isinstance(a_ms, (int, float)) and float(a_ms) <= float(max_ms_per_item)),
+            "canary_500_passed": bool(
+                isinstance(a_ms, (int, float)) and float(a_ms) <= float(max_ms_per_item)
+            ),
         }
 
     g_path = baseline_g18_path or BASELINE_23FD5E4_G18_RAW_JSON_PATH
@@ -10586,20 +12589,31 @@ def build_baseline_23fd5e4_before_after_comparison(
 
     before_h = _extract_full_g18_headline_metrics(b_g18_doc)
     after_h = _extract_full_g18_headline_metrics(doc)
-    eff_prof_full = str(resolved_profile or after_h.get("resource_profile") or "").strip() or None
+    eff_prof_full = (
+        str(resolved_profile or after_h.get("resource_profile") or "").strip() or None
+    )
     before_prof_full = str(before_h.get("resource_profile") or "").strip() or None
     seeded_full = after_h.get("s1_seeded_counts") or {}
     same_s1_full = (
         seeded_full.get("crm_leads", seeded_full.get("leads")) == 50000
         and seeded_full.get("cskh_work_items", seeded_full.get("work_items")) == 75000
-        and seeded_full.get("cskh_contact_attempts", seeded_full.get("contact_attempts")) == 250000
+        and seeded_full.get(
+            "cskh_contact_attempts", seeded_full.get("contact_attempts")
+        )
+        == 250000
     )
 
     b_92_map = before_h.get("p4_9_2_item_verdicts") or {}
     a_92_map = after_h.get("p4_9_2_item_verdicts") or {}
-    newly_resolved_92 = sorted(k for k, bv in b_92_map.items() if (not bv) and a_92_map.get(k) is True)
-    regressed_92 = sorted(k for k, bv in b_92_map.items() if bv and a_92_map.get(k) is False)
-    still_failing_92 = sorted(k for k, av in a_92_map.items() if not av and not b_92_map.get(k, True))
+    newly_resolved_92 = sorted(
+        k for k, bv in b_92_map.items() if (not bv) and a_92_map.get(k) is True
+    )
+    regressed_92 = sorted(
+        k for k, bv in b_92_map.items() if bv and a_92_map.get(k) is False
+    )
+    still_failing_92 = sorted(
+        k for k, av in a_92_map.items() if not av and not b_92_map.get(k, True)
+    )
 
     b_rules_by_id = {
         str(r.get("slo_id")): r
@@ -10607,7 +12621,11 @@ def build_baseline_23fd5e4_before_after_comparison(
         if isinstance(r, dict) and r.get("slo_id")
     }
     a_rules_list = (
-        (after_s1_slo_eval.get("s1_rule_results") or after_s1_slo_eval.get("rule_evaluations") or [])
+        (
+            after_s1_slo_eval.get("s1_rule_results")
+            or after_s1_slo_eval.get("rule_evaluations")
+            or []
+        )
         if isinstance(after_s1_slo_eval, dict)
         else []
     )
@@ -10639,7 +12657,11 @@ def build_baseline_23fd5e4_before_after_comparison(
         else:
             transition = "NOT_EVALUATED"
         b_meas = br.get("measured") if isinstance(br.get("measured"), dict) else {}
-        a_meas = (ar.get("measured") if isinstance(ar, dict) and isinstance(ar.get("measured"), dict) else {})
+        a_meas = (
+            ar.get("measured")
+            if isinstance(ar, dict) and isinstance(ar.get("measured"), dict)
+            else {}
+        )
         slo_rule_deltas.append(
             {
                 "slo_id": sid,
@@ -10657,7 +12679,11 @@ def build_baseline_23fd5e4_before_after_comparison(
         )
 
     before_slo_passed = sum(1 for r in b_rules_by_id.values() if r.get("passed"))
-    after_slo_passed = sum(1 for r in a_rules_by_id.values() if r.get("passed")) if a_rules_by_id else None
+    after_slo_passed = (
+        sum(1 for r in a_rules_by_id.values() if r.get("passed"))
+        if a_rules_by_id
+        else None
+    )
 
     return {
         "schema_version": "cskh-p4-baseline-23fd5e4-before-after-v1",
@@ -10669,7 +12695,8 @@ def build_baseline_23fd5e4_before_after_comparison(
         "expected_baseline_raw_sha256": BASELINE_23FD5E4_G18_RAW_SHA256,
         "baseline_sha256_verified": b_g18_sha == BASELINE_23FD5E4_G18_RAW_SHA256,
         "baseline_slo_35_eval_sha256": b_slo_sha,
-        "baseline_slo_35_eval_sha256_verified": b_slo_sha == BASELINE_23FD5E4_SLO_35_EVAL_SHA256,
+        "baseline_slo_35_eval_sha256_verified": b_slo_sha
+        == BASELINE_23FD5E4_SLO_35_EVAL_SHA256,
         "configuration_parity": {
             "before_profile": before_prof_full,
             "after_profile": eff_prof_full,
@@ -10758,25 +12785,40 @@ def assess_post_23fd5e4_candidate_rerun_plan(
 ) -> dict[str, Any]:
     """Assess rerun prerequisites for a post-`23fd5e4` T1B candidate: T1C/Owner re-approval if digest/config changed, G03/G05 & migration impact, and S1/profile parity."""
     clean_digest = str(candidate_digest or "").strip()
-    eff_profile = str(target_configuration_profile or BASELINE_23FD5E4_RESOURCE_PROFILE).strip()
+    eff_profile = str(
+        target_configuration_profile or BASELINE_23FD5E4_RESOURCE_PROFILE
+    ).strip()
     eff_thresholds_path = thresholds_path or DEFAULT_P4_S1_SLO_SPEC_PATH
-    eff_approval = owner_slo_approval if owner_slo_approval is not None else DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    eff_approval = (
+        owner_slo_approval
+        if owner_slo_approval is not None
+        else DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     eff_t1c = (
         t1c_confirmation
         if t1c_confirmation is not None
         else (RELEASE_DIR / "t1c-candidate-confirmation-receipt.json")
     )
-    eff_receipts = vps_receipts if vps_receipts is not None else BASELINE_23FD5E4_RECEIPTS_DIR
+    eff_receipts = (
+        vps_receipts if vps_receipts is not None else BASELINE_23FD5E4_RECEIPTS_DIR
+    )
 
     immutability = verify_baseline_23fd5e4_immutability()
     cfg_spec = get_staging_resource_profile_spec(eff_profile)
     slo_sha = compute_p4_s1_slo_spec_sha256(eff_thresholds_path)
 
     digest_changed = clean_digest != BASELINE_23FD5E4_CANDIDATE_DIGEST
-    profile_changed = _resolve_slo_spec_profile_column(eff_profile) != BASELINE_23FD5E4_RESOURCE_PROFILE
-    config_sha_changed = cfg_spec["config_spec_sha256"] != BASELINE_23FD5E4_CONFIG_SPEC_SHA256
+    profile_changed = (
+        _resolve_slo_spec_profile_column(eff_profile)
+        != BASELINE_23FD5E4_RESOURCE_PROFILE
+    )
+    config_sha_changed = (
+        cfg_spec["config_spec_sha256"] != BASELINE_23FD5E4_CONFIG_SPEC_SHA256
+    )
     slo_sha_changed = slo_sha != LOCKED_P4_S1_SLO_SPEC_SHA256
-    signed_tuple_changed = bool(digest_changed or profile_changed or config_sha_changed or slo_sha_changed)
+    signed_tuple_changed = bool(
+        digest_changed or profile_changed or config_sha_changed or slo_sha_changed
+    )
 
     impacted_receipts: list[str] = []
     if digest_changed:
@@ -10834,7 +12876,9 @@ def assess_post_23fd5e4_candidate_rerun_plan(
             "fresh_owner_4_field_approval_required": signed_tuple_changed,
             "recollect_impacted_g03_g05_and_migration": len(impacted_receipts) > 0,
             "impacted_evidence_files_to_recollect": impacted_receipts,
-            "s1_and_profile_parity_with_23fd5e4": (not profile_changed and not config_sha_changed),
+            "s1_and_profile_parity_with_23fd5e4": (
+                not profile_changed and not config_sha_changed
+            ),
             "isolated_staging_only_for_migration_and_load": True,
             "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
         },
@@ -10907,17 +12951,23 @@ def build_owner_4_field_slo_approval_proposal(
     """Prepare the 4-field `p4-s1-slo-approval.json` submission bound to `staging_vps_capped` + `ccd8f83c...` once T1B locks the candidate and T1C confirms it."""
     clean_digest = str(candidate_digest or "").strip()
     if not IMMUTABLE_REGISTRY_DIGEST_RE.match(clean_digest):
-        raise ValueError(f"candidate_digest must be an immutable @sha256 reference: {clean_digest!r}")
+        raise ValueError(
+            f"candidate_digest must be an immutable @sha256 reference: {clean_digest!r}"
+        )
     if clean_digest == LOCKED_CANDIDATE_DIGEST_V1_4:
         raise ValueError("Legacy v1.4 digest is not eligible for S1 SLO v1 approval")
 
-    eff_prof = str(target_configuration_profile or BASELINE_23FD5E4_RESOURCE_PROFILE).strip()
+    eff_prof = str(
+        target_configuration_profile or BASELINE_23FD5E4_RESOURCE_PROFILE
+    ).strip()
     slo_col = _resolve_slo_spec_profile_column(eff_prof)
     cfg_spec = get_staging_resource_profile_spec(eff_prof)
     eff_spec_path = thresholds_path or DEFAULT_P4_S1_SLO_SPEC_PATH
     slo_sha = compute_p4_s1_slo_spec_sha256(eff_spec_path)
     if slo_sha != LOCKED_P4_S1_SLO_SPEC_SHA256:
-        raise ValueError(f"SLO spec SHA-256 mismatch: got={slo_sha} expected={LOCKED_P4_S1_SLO_SPEC_SHA256}")
+        raise ValueError(
+            f"SLO spec SHA-256 mismatch: got={slo_sha} expected={LOCKED_P4_S1_SLO_SPEC_SHA256}"
+        )
 
     t1c_ok = False
     t1c_doc: dict[str, Any] | None = None
@@ -10983,8 +13033,10 @@ def build_owner_4_field_slo_approval_proposal(
         "target_profile_key": eff_prof,
         "parity_with_23fd5e4_vps_baseline": {
             "baseline_23fd5e4_immutable_verified": immutability["immutable_verified"],
-            "same_profile_staging_vps_capped": eff_prof == BASELINE_23FD5E4_RESOURCE_PROFILE,
-            "same_config_spec_sha256": cfg_spec["config_spec_sha256"] == BASELINE_23FD5E4_CONFIG_SPEC_SHA256,
+            "same_profile_staging_vps_capped": eff_prof
+            == BASELINE_23FD5E4_RESOURCE_PROFILE,
+            "same_config_spec_sha256": cfg_spec["config_spec_sha256"]
+            == BASELINE_23FD5E4_CONFIG_SPEC_SHA256,
             "same_slo_spec_sha256": slo_sha == LOCKED_P4_S1_SLO_SPEC_SHA256,
         },
         "t1c_confirmation_verified": t1c_ok,
@@ -11017,8 +13069,16 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
         else None
     )
 
-    b_g18 = json.loads(BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-    b_slo = json.loads(BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    b_g18 = json.loads(
+        BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes()
+        .replace(b"\r\n", b"\n")
+        .decode("utf-8")
+    )
+    b_slo = json.loads(
+        BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.read_bytes()
+        .replace(b"\r\n", b"\n")
+        .decode("utf-8")
+    )
     b_dom = b_g18.get("s1_domain_and_database_benchmark") or {}
     a_dom = after_g18_doc.get("s1_domain_and_database_benchmark") or {}
     b_ab = b_dom.get("async_import_distribution_and_queue_lag") or {}
@@ -11027,22 +13087,47 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
     a_csv = a_ab.get("csv_import_50000_rows") or {}
     b_dist = b_ab.get("campaign_distribution_10000_work_items_40_staff") or {}
     a_dist = a_ab.get("campaign_distribution_10000_work_items_40_staff") or {}
-    b_rec = ((b_g18.get("s1_http_acceptance_and_mixed_waves") or {}).get("record_attempt_and_callback_http")) or {}
-    a_rec = ((after_g18_doc.get("s1_http_acceptance_and_mixed_waves") or {}).get("record_attempt_and_callback_http")) or {}
+    b_rec = (
+        (b_g18.get("s1_http_acceptance_and_mixed_waves") or {}).get(
+            "record_attempt_and_callback_http"
+        )
+    ) or {}
+    a_rec = (
+        (after_g18_doc.get("s1_http_acceptance_and_mixed_waves") or {}).get(
+            "record_attempt_and_callback_http"
+        )
+    ) or {}
 
     def _delta(av: Any, bv: Any) -> float | None:
-        if isinstance(av, (int, float)) and not isinstance(av, bool) and isinstance(bv, (int, float)) and not isinstance(bv, bool):
+        if (
+            isinstance(av, (int, float))
+            and not isinstance(av, bool)
+            and isinstance(bv, (int, float))
+            and not isinstance(bv, bool)
+        ):
             return round(float(av) - float(bv), 3)
         return None
 
     def _speedup(bv: Any, av: Any) -> float | None:
-        if isinstance(av, (int, float)) and float(av) > 0 and isinstance(bv, (int, float)):
+        if (
+            isinstance(av, (int, float))
+            and float(av) > 0
+            and isinstance(bv, (int, float))
+        ):
             return round(float(bv) / float(av), 3)
         return None
 
-    b_rules = {str(r["slo_id"]): r for r in (b_slo.get("s1_rule_results") or []) if isinstance(r, dict) and r.get("slo_id")}
+    b_rules = {
+        str(r["slo_id"]): r
+        for r in (b_slo.get("s1_rule_results") or [])
+        if isinstance(r, dict) and r.get("slo_id")
+    }
     a_rules_raw = (
-        (after_s1_slo_eval.get("s1_rule_results") or after_s1_slo_eval.get("rule_evaluations") or [])
+        (
+            after_s1_slo_eval.get("s1_rule_results")
+            or after_s1_slo_eval.get("rule_evaluations")
+            or []
+        )
         if isinstance(after_s1_slo_eval, dict)
         else []
     )
@@ -11076,7 +13161,9 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
 
     a_rec_p95 = a_rec.get("p95_ms")
     a_rec_p99 = a_rec.get("p99_ms")
-    a_dup_keys = (a_rec.get("db_reconciliation") or {}).get("duplicate_idempotency_keys")
+    a_dup_keys = (a_rec.get("db_reconciliation") or {}).get(
+        "duplicate_idempotency_keys"
+    )
     a_csv_tot = a_csv.get("total_preview_confirm_and_worker_drain_ms")
     a_csv_prev = a_csv.get("preview_ms")
     bg02_passed = bool(
@@ -11099,10 +13186,18 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
         "bg01_comparison": {
             "p1_p4_500_item_canary": (
                 {
-                    "before_23fd5e4_ms_per_item": probe_cmp["before_23fd5e4_metrics"]["bg01_ms_per_item"],
-                    "after_ms_per_item": probe_cmp["after_measured_metrics"]["bg01_ms_per_item"],
-                    "delta_ms_per_item": probe_cmp["deltas_after_minus_before"]["bg01_ms_per_item_delta"],
-                    "threshold_le_ms_per_item": probe_cmp["canary_500_target_le_ms_per_item"],
+                    "before_23fd5e4_ms_per_item": probe_cmp["before_23fd5e4_metrics"][
+                        "bg01_ms_per_item"
+                    ],
+                    "after_ms_per_item": probe_cmp["after_measured_metrics"][
+                        "bg01_ms_per_item"
+                    ],
+                    "delta_ms_per_item": probe_cmp["deltas_after_minus_before"][
+                        "bg01_ms_per_item_delta"
+                    ],
+                    "threshold_le_ms_per_item": probe_cmp[
+                        "canary_500_target_le_ms_per_item"
+                    ],
                     "passed": probe_cmp["canary_500_passed"],
                 }
                 if probe_cmp is not None
@@ -11117,21 +13212,34 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
                 ),
                 "before_23fd5e4_ms_per_item": b_dist.get("ms_per_item"),
                 "after_ms_per_item": a_dist.get("ms_per_item"),
-                "delta_ms_per_item": _delta(a_dist.get("ms_per_item"), b_dist.get("ms_per_item")),
-                "speedup_factor_vs_23fd5e4": _speedup(b_dist.get("ms_per_item"), a_dist.get("ms_per_item")),
+                "delta_ms_per_item": _delta(
+                    a_dist.get("ms_per_item"), b_dist.get("ms_per_item")
+                ),
+                "speedup_factor_vs_23fd5e4": _speedup(
+                    b_dist.get("ms_per_item"), a_dist.get("ms_per_item")
+                ),
                 "before_23fd5e4_sql_per_item": b_dist.get("sql_queries_per_item"),
                 "after_sql_per_item": a_dist.get("sql_queries_per_item"),
                 "passed": bool(
-                    ((after_g18_doc.get("p4_9_2_acceptance_matrix") or {}).get("items") or {})
+                    (
+                        (after_g18_doc.get("p4_9_2_acceptance_matrix") or {}).get(
+                            "items"
+                        )
+                        or {}
+                    )
                     .get("execute_weighted_distribution_10000_items", {})
                     .get("passed")
                 ),
             },
         },
         "bg02_comparison": {
-            "before_23fd5e4_total_ms": b_csv.get("total_preview_confirm_and_worker_drain_ms"),
+            "before_23fd5e4_total_ms": b_csv.get(
+                "total_preview_confirm_and_worker_drain_ms"
+            ),
             "after_total_ms": a_csv_tot,
-            "delta_total_ms": _delta(a_csv_tot, b_csv.get("total_preview_confirm_and_worker_drain_ms")),
+            "delta_total_ms": _delta(
+                a_csv_tot, b_csv.get("total_preview_confirm_and_worker_drain_ms")
+            ),
             "speedup_factor_vs_23fd5e4": _speedup(
                 b_csv.get("total_preview_confirm_and_worker_drain_ms"),
                 a_csv_tot,
@@ -11145,7 +13253,9 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
             "after_rows_per_sec": a_csv.get("rows_throughput_per_sec"),
             "before_23fd5e4_preview_hwm_mib": b_csv.get("preview_hwm_mib"),
             "after_preview_hwm_mib": a_csv.get("preview_hwm_mib"),
-            "after_preview_tracemalloc_peak_mib": a_csv.get("preview_tracemalloc_peak_mib"),
+            "after_preview_tracemalloc_peak_mib": a_csv.get(
+                "preview_tracemalloc_peak_mib"
+            ),
             "after_worker_db_questions_delta": a_csv.get("worker_db_questions_delta"),
             "passed": bg02_passed,
         },
@@ -11158,7 +13268,9 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
             "after_p99_ms": a_rec_p99,
             "section_9_2_threshold_le_ms": 2000.0,
             "section_9_2_passed": bool(
-                isinstance(a_rec_p95, (int, float)) and float(a_rec_p95) <= 2000.0 and a_dup_keys == 0
+                isinstance(a_rec_p95, (int, float))
+                and float(a_rec_p95) <= 2000.0
+                and a_dup_keys == 0
             ),
             "slo_api_03a_threshold_le_ms": 1500.0,
             "slo_api_03a_p99_threshold_le_ms": 1800.0,
@@ -11172,11 +13284,19 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
             "duplicate_idempotency_keys": a_dup_keys,
         },
         "slo_rules_summary_vs_23fd5e4": {
-            "before_23fd5e4_passed_count": full_cmp["s1_35_slo_rules_comparison"]["before_passed_count"],
-            "after_passed_count": full_cmp["s1_35_slo_rules_comparison"]["after_passed_count"],
+            "before_23fd5e4_passed_count": full_cmp["s1_35_slo_rules_comparison"][
+                "before_passed_count"
+            ],
+            "after_passed_count": full_cmp["s1_35_slo_rules_comparison"][
+                "after_passed_count"
+            ],
             "total_rules": full_cmp["s1_35_slo_rules_comparison"]["total_rules"],
-            "newly_resolved_slo_ids": full_cmp["s1_35_slo_rules_comparison"]["newly_resolved_slo_ids"],
-            "regressed_slo_ids": full_cmp["s1_35_slo_rules_comparison"]["regressed_slo_ids"],
+            "newly_resolved_slo_ids": full_cmp["s1_35_slo_rules_comparison"][
+                "newly_resolved_slo_ids"
+            ],
+            "regressed_slo_ids": full_cmp["s1_35_slo_rules_comparison"][
+                "regressed_slo_ids"
+            ],
             "remaining_slipped_count": len(remaining_slipped),
             "all_35_slo_rules_passed": len(remaining_slipped) == 0 and bool(a_rules),
             "remaining_slipped_slo_rules": remaining_slipped,
@@ -11196,20 +13316,40 @@ def emit_post_23fd5e4_t1c_and_t1b_handover_packs(
 ) -> dict[str, Any]:
     """Emit complete T1C acceptance pack (raw JSON, runtime config, receipts, runner hash, SHA256SUMS.txt) and T1B focused comparison table vs `23fd5e4`."""
     evidence_out_dir.mkdir(parents=True, exist_ok=True)
-    g18_doc = json.loads(official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-    rec_doc = json.loads(reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    g18_doc = json.loads(
+        official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
+    rec_doc = json.loads(
+        reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
     probe_doc = (
-        json.loads(p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         if (p1_p4_probe_raw_json is not None and p1_p4_probe_raw_json.is_file())
         else None
     )
-    prof = str(rec_doc.get("target_configuration_profile") or g18_doc.get("resource_profile") or BASELINE_23FD5E4_RESOURCE_PROFILE)
-    eff_cfg_g18 = extract_effective_runtime_config_snapshot(g18_doc, resolved_profile=prof)
+    prof = str(
+        rec_doc.get("target_configuration_profile")
+        or g18_doc.get("resource_profile")
+        or BASELINE_23FD5E4_RESOURCE_PROFILE
+    )
+    eff_cfg_g18 = extract_effective_runtime_config_snapshot(
+        g18_doc, resolved_profile=prof
+    )
     eff_cfg_path = evidence_out_dir / "effective-runtime-config-g18.json"
-    eff_cfg_path.write_text(json.dumps(eff_cfg_g18, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    eff_cfg_path.write_text(
+        json.dumps(eff_cfg_g18, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
-    runner_ver = verify_runtime_benchmark_runner_hash(runner_path, expected_sha256=expected_runner_sha256)
-    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get("s1_slo_spec_evaluation")
+    runner_ver = verify_runtime_benchmark_runner_hash(
+        runner_path, expected_sha256=expected_runner_sha256
+    )
+    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get(
+        "s1_slo_spec_evaluation"
+    )
 
     t1b_table = build_t1b_focused_comparison_table_vs_23fd5e4(
         g18_doc,
@@ -11218,11 +13358,19 @@ def emit_post_23fd5e4_t1c_and_t1b_handover_packs(
         resolved_profile=prof,
     )
     t1b_path = evidence_out_dir / "t1b-focused-comparison-vs-23fd5e4.json"
-    t1b_path.write_text(json.dumps(t1b_table, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    t1b_path.write_text(
+        json.dumps(t1b_table, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     def _fentry(p: Path) -> dict[str, Any]:
         raw = p.read_bytes().replace(b"\r\n", b"\n")
-        return {"path": p.as_posix(), "bytes_lf": len(raw), "sha256_lf": hashlib.sha256(raw).hexdigest()}
+        return {
+            "path": p.as_posix(),
+            "bytes_lf": len(raw),
+            "sha256_lf": hashlib.sha256(raw).hexdigest(),
+        }
 
     receipt_entries = {
         jf.name: _fentry(jf)
@@ -11240,7 +13388,9 @@ def emit_post_23fd5e4_t1c_and_t1b_handover_packs(
         "runtime_runner_verification": runner_ver,
         "raw_json_artifacts": {
             "official_g18_s1_raw_json": _fentry(official_g18_raw_json),
-            "p1_p4_short_probe_raw_json": _fentry(p1_p4_probe_raw_json) if (p1_p4_probe_raw_json and p1_p4_probe_raw_json.is_file()) else None,
+            "p1_p4_short_probe_raw_json": _fentry(p1_p4_probe_raw_json)
+            if (p1_p4_probe_raw_json and p1_p4_probe_raw_json.is_file())
+            else None,
             "reconcile_summary_json": _fentry(reconcile_summary_json),
         },
         "effective_runtime_config": _fentry(eff_cfg_path),
@@ -11248,7 +13398,11 @@ def emit_post_23fd5e4_t1c_and_t1b_handover_packs(
         "t1b_focused_comparison_ref": _fentry(t1b_path),
     }
     t1c_path = evidence_out_dir / "t1c-g18-acceptance-handover-pack.json"
-    t1c_path.write_text(json.dumps(t1c_pack, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    t1c_path.write_text(
+        json.dumps(t1c_pack, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     sums_lines: list[str] = []
     for f in sorted(evidence_out_dir.iterdir()):
@@ -11275,14 +13429,46 @@ def verify_baseline_602eb0e_immutability() -> dict[str, Any]:
     errors: list[str] = []
     checked_files = 0
     locked_targets = (
-        ("receipts_sha256sums", BASELINE_602EB0E_RECEIPTS_DIR / "SHA256SUMS.txt", BASELINE_602EB0E_RECEIPTS_SHA256SUMS),
-        ("evidence_sha256sums", BASELINE_602EB0E_EVIDENCE_DIR / "SHA256SUMS.txt", BASELINE_602EB0E_EVIDENCE_SHA256SUMS),
-        ("p1_p4_probe_raw_json", BASELINE_602EB0E_PROBE_RAW_JSON_PATH, BASELINE_602EB0E_PROBE_RAW_SHA256),
-        ("official_g18_raw_json", BASELINE_602EB0E_G18_RAW_JSON_PATH, BASELINE_602EB0E_G18_RAW_SHA256),
-        ("official_g18_reconcile_json", BASELINE_602EB0E_G18_RECONCILE_JSON_PATH, BASELINE_602EB0E_G18_RECONCILE_SHA256),
-        ("evaluate_s1_slo_35_rules_json", BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH, BASELINE_602EB0E_SLO_35_EVAL_SHA256),
-        ("t1c_handover_pack_json", BASELINE_602EB0E_T1C_HANDOVER_PATH, BASELINE_602EB0E_T1C_HANDOVER_SHA256),
-        ("t1b_focused_comparison_json", BASELINE_602EB0E_T1B_COMPARISON_PATH, BASELINE_602EB0E_T1B_COMPARISON_SHA256),
+        (
+            "receipts_sha256sums",
+            BASELINE_602EB0E_RECEIPTS_DIR / "SHA256SUMS.txt",
+            BASELINE_602EB0E_RECEIPTS_SHA256SUMS,
+        ),
+        (
+            "evidence_sha256sums",
+            BASELINE_602EB0E_EVIDENCE_DIR / "SHA256SUMS.txt",
+            BASELINE_602EB0E_EVIDENCE_SHA256SUMS,
+        ),
+        (
+            "p1_p4_probe_raw_json",
+            BASELINE_602EB0E_PROBE_RAW_JSON_PATH,
+            BASELINE_602EB0E_PROBE_RAW_SHA256,
+        ),
+        (
+            "official_g18_raw_json",
+            BASELINE_602EB0E_G18_RAW_JSON_PATH,
+            BASELINE_602EB0E_G18_RAW_SHA256,
+        ),
+        (
+            "official_g18_reconcile_json",
+            BASELINE_602EB0E_G18_RECONCILE_JSON_PATH,
+            BASELINE_602EB0E_G18_RECONCILE_SHA256,
+        ),
+        (
+            "evaluate_s1_slo_35_rules_json",
+            BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH,
+            BASELINE_602EB0E_SLO_35_EVAL_SHA256,
+        ),
+        (
+            "t1c_handover_pack_json",
+            BASELINE_602EB0E_T1C_HANDOVER_PATH,
+            BASELINE_602EB0E_T1C_HANDOVER_SHA256,
+        ),
+        (
+            "t1b_focused_comparison_json",
+            BASELINE_602EB0E_T1B_COMPARISON_PATH,
+            BASELINE_602EB0E_T1B_COMPARISON_SHA256,
+        ),
     )
     verified_hashes: dict[str, str | None] = {}
     for label, fpath, expected_sha in locked_targets:
@@ -11295,7 +13481,9 @@ def verify_baseline_602eb0e_immutability() -> dict[str, Any]:
         verified_hashes[label] = actual_sha
         checked_files += 1
         if actual_sha != expected_sha:
-            errors.append(f"sha256_mismatch_602eb0e:{label}:expected={expected_sha}:got={actual_sha}")
+            errors.append(
+                f"sha256_mismatch_602eb0e:{label}:expected={expected_sha}:got={actual_sha}"
+            )
 
     for sums_dir in (BASELINE_602EB0E_RECEIPTS_DIR, BASELINE_602EB0E_EVIDENCE_DIR):
         sums_file = sums_dir / "SHA256SUMS.txt"
@@ -11311,7 +13499,9 @@ def verify_baseline_602eb0e_immutability() -> dict[str, Any]:
             if not entry_path.is_file():
                 errors.append(f"missing_sha256sums_entry:{sums_dir.name}/{rel_name}")
                 continue
-            act_entry_sha = hashlib.sha256(entry_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            act_entry_sha = hashlib.sha256(
+                entry_path.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             checked_files += 1
             if act_entry_sha != exp_entry_sha:
                 errors.append(
@@ -11345,28 +13535,49 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
 ) -> dict[str, Any]:
     """Build T1B focused VPS before/after comparison table vs latest baseline `602eb0e` (`d139f4a8`) covering `SSR-01B`, `BG-02` preview, `API-02B`, and any remaining slipped SLO rules."""
     b602_g18 = (
-        json.loads(BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         if BASELINE_602EB0E_G18_RAW_JSON_PATH.is_file()
         else {}
     )
     b602_slo = (
-        json.loads(BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         if BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.is_file()
         else {}
     )
     b23_g18 = (
-        json.loads(BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         if BASELINE_23FD5E4_G18_RAW_JSON_PATH.is_file()
         else {}
     )
 
     def _delta(av: Any, bv: Any) -> float | None:
-        if isinstance(av, (int, float)) and not isinstance(av, bool) and isinstance(bv, (int, float)) and not isinstance(bv, bool):
+        if (
+            isinstance(av, (int, float))
+            and not isinstance(av, bool)
+            and isinstance(bv, (int, float))
+            and not isinstance(bv, bool)
+        ):
             return round(float(av) - float(bv), 3)
         return None
 
     def _speedup(bv: Any, av: Any) -> float | None:
-        if isinstance(av, (int, float)) and float(av) > 0 and isinstance(bv, (int, float)):
+        if (
+            isinstance(av, (int, float))
+            and float(av) > 0
+            and isinstance(bv, (int, float))
+        ):
             return round(float(bv) / float(av), 3)
         return None
 
@@ -11378,13 +13589,58 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
     b23_ssr01b = b23_http.get("telesale_worklist_ssr_40_staff_sessions_c12") or {}
     a_ssr01b = a_http.get("telesale_worklist_ssr_40_staff_sessions_c12") or {}
 
-    b602_api02b = (((b602_http.get("concurrent_mixed_session_waves_20_40_80") or {}).get("sessions_40") or {}).get("by_workload") or {}).get("lead_detail_history_api") or {}
-    b23_api02b = (((b23_http.get("concurrent_mixed_session_waves_20_40_80") or {}).get("sessions_40") or {}).get("by_workload") or {}).get("lead_detail_history_api") or {}
-    a_api02b = (((a_http.get("concurrent_mixed_session_waves_20_40_80") or {}).get("sessions_40") or {}).get("by_workload") or {}).get("lead_detail_history_api") or {}
+    b602_api02b = (
+        (
+            (b602_http.get("concurrent_mixed_session_waves_20_40_80") or {}).get(
+                "sessions_40"
+            )
+            or {}
+        ).get("by_workload")
+        or {}
+    ).get("lead_detail_history_api") or {}
+    b23_api02b = (
+        (
+            (b23_http.get("concurrent_mixed_session_waves_20_40_80") or {}).get(
+                "sessions_40"
+            )
+            or {}
+        ).get("by_workload")
+        or {}
+    ).get("lead_detail_history_api") or {}
+    a_api02b = (
+        (
+            (a_http.get("concurrent_mixed_session_waves_20_40_80") or {}).get(
+                "sessions_40"
+            )
+            or {}
+        ).get("by_workload")
+        or {}
+    ).get("lead_detail_history_api") or {}
 
-    b602_csv = (((b602_g18.get("s1_domain_and_database_benchmark") or {}).get("async_import_distribution_and_queue_lag") or {}).get("csv_import_50000_rows")) or {}
-    b23_csv = (((b23_g18.get("s1_domain_and_database_benchmark") or {}).get("async_import_distribution_and_queue_lag") or {}).get("csv_import_50000_rows")) or {}
-    a_csv = (((after_g18_doc.get("s1_domain_and_database_benchmark") or {}).get("async_import_distribution_and_queue_lag") or {}).get("csv_import_50000_rows")) or {}
+    b602_csv = (
+        (
+            (b602_g18.get("s1_domain_and_database_benchmark") or {}).get(
+                "async_import_distribution_and_queue_lag"
+            )
+            or {}
+        ).get("csv_import_50000_rows")
+    ) or {}
+    b23_csv = (
+        (
+            (b23_g18.get("s1_domain_and_database_benchmark") or {}).get(
+                "async_import_distribution_and_queue_lag"
+            )
+            or {}
+        ).get("csv_import_50000_rows")
+    ) or {}
+    a_csv = (
+        (
+            (after_g18_doc.get("s1_domain_and_database_benchmark") or {}).get(
+                "async_import_distribution_and_queue_lag"
+            )
+            or {}
+        ).get("csv_import_50000_rows")
+    ) or {}
 
     b602_rules = {
         str(r["slo_id"]): r
@@ -11392,7 +13648,11 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
         if isinstance(r, dict) and r.get("slo_id")
     }
     a_rules_raw = (
-        (after_s1_slo_eval.get("s1_rule_results") or after_s1_slo_eval.get("rule_evaluations") or [])
+        (
+            after_s1_slo_eval.get("s1_rule_results")
+            or after_s1_slo_eval.get("rule_evaluations")
+            or []
+        )
         if isinstance(after_s1_slo_eval, dict)
         else []
     )
@@ -11417,7 +13677,9 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
     bg02_fallback = bool(
         isinstance(a_csv.get("preview_ms"), (int, float))
         and float(a_csv["preview_ms"]) <= 5000.0
-        and isinstance(a_csv.get("total_preview_confirm_and_worker_drain_ms"), (int, float))
+        and isinstance(
+            a_csv.get("total_preview_confirm_and_worker_drain_ms"), (int, float)
+        )
         and float(a_csv["total_preview_confirm_and_worker_drain_ms"]) <= 300000.0
         and a_csv.get("error_artifact_present") is True
         and isinstance(a_csv.get("concurrent_worklist_read_p95_ms"), (int, float))
@@ -11469,7 +13731,11 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
     probe_canary_602 = None
     if isinstance(after_probe_doc, dict):
         b602_probe = (
-            json.loads(BASELINE_602EB0E_PROBE_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+            json.loads(
+                BASELINE_602EB0E_PROBE_RAW_JSON_PATH.read_bytes()
+                .replace(b"\r\n", b"\n")
+                .decode("utf-8")
+            )
             if BASELINE_602EB0E_PROBE_RAW_JSON_PATH.is_file()
             else {}
         )
@@ -11478,7 +13744,9 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
         probe_canary_602 = {
             "before_602eb0e_ms_per_item": bm_p.get("bg01_ms_per_item"),
             "after_ms_per_item": am_p.get("bg01_ms_per_item"),
-            "delta_vs_602eb0e_ms_per_item": _delta(am_p.get("bg01_ms_per_item"), bm_p.get("bg01_ms_per_item")),
+            "delta_vs_602eb0e_ms_per_item": _delta(
+                am_p.get("bg01_ms_per_item"), bm_p.get("bg01_ms_per_item")
+            ),
             "threshold_le_ms_per_item": G18_CANARY_500_MAX_MS_PER_ITEM,
             "passed": bool(
                 isinstance(am_p.get("bg01_ms_per_item"), (int, float))
@@ -11502,13 +13770,19 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
             "before_historical_23fd5e4_p95_ms": b23_ssr01b.get("p95_ms"),
             "before_602eb0e_p95_ms": b602_ssr01b.get("p95_ms"),
             "after_p95_ms": a_ssr01b.get("p95_ms"),
-            "delta_vs_602eb0e_p95_ms": _delta(a_ssr01b.get("p95_ms"), b602_ssr01b.get("p95_ms")),
-            "speedup_factor_vs_602eb0e_p95": _speedup(b602_ssr01b.get("p95_ms"), a_ssr01b.get("p95_ms")),
+            "delta_vs_602eb0e_p95_ms": _delta(
+                a_ssr01b.get("p95_ms"), b602_ssr01b.get("p95_ms")
+            ),
+            "speedup_factor_vs_602eb0e_p95": _speedup(
+                b602_ssr01b.get("p95_ms"), a_ssr01b.get("p95_ms")
+            ),
             "max_p95_threshold_ms": 4200.0,
             "before_historical_23fd5e4_p99_ms": b23_ssr01b.get("p99_ms"),
             "before_602eb0e_p99_ms": b602_ssr01b.get("p99_ms"),
             "after_p99_ms": a_ssr01b.get("p99_ms"),
-            "delta_vs_602eb0e_p99_ms": _delta(a_ssr01b.get("p99_ms"), b602_ssr01b.get("p99_ms")),
+            "delta_vs_602eb0e_p99_ms": _delta(
+                a_ssr01b.get("p99_ms"), b602_ssr01b.get("p99_ms")
+            ),
             "max_p99_threshold_ms": 4800.0,
             "before_602eb0e_p50_ms": b602_ssr01b.get("p50_ms"),
             "after_p50_ms": a_ssr01b.get("p50_ms"),
@@ -11523,19 +13797,29 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
             "before_historical_23fd5e4_preview_ms": b23_csv.get("preview_ms"),
             "before_602eb0e_preview_ms": b602_csv.get("preview_ms"),
             "after_preview_ms": a_csv.get("preview_ms"),
-            "delta_vs_602eb0e_preview_ms": _delta(a_csv.get("preview_ms"), b602_csv.get("preview_ms")),
-            "speedup_factor_vs_602eb0e_preview": _speedup(b602_csv.get("preview_ms"), a_csv.get("preview_ms")),
+            "delta_vs_602eb0e_preview_ms": _delta(
+                a_csv.get("preview_ms"), b602_csv.get("preview_ms")
+            ),
+            "speedup_factor_vs_602eb0e_preview": _speedup(
+                b602_csv.get("preview_ms"), a_csv.get("preview_ms")
+            ),
             "preview_slo_threshold_le_ms": 5000.0,
             "before_602eb0e_file_upload_ms": b602_csv.get("file_upload_ms"),
             "after_file_upload_ms": a_csv.get("file_upload_ms"),
             "before_602eb0e_preview_only_ms": b602_csv.get("preview_only_ms"),
             "after_preview_only_ms": a_csv.get("preview_only_ms"),
-            "before_602eb0e_preview_db_questions_delta": b602_csv.get("preview_db_questions_delta"),
+            "before_602eb0e_preview_db_questions_delta": b602_csv.get(
+                "preview_db_questions_delta"
+            ),
             "after_preview_db_questions_delta": a_csv.get("preview_db_questions_delta"),
             "before_602eb0e_preview_telemetry": b602_csv.get("preview_telemetry"),
             "after_preview_telemetry": a_csv.get("preview_telemetry"),
-            "before_historical_23fd5e4_total_ms": b23_csv.get("total_preview_confirm_and_worker_drain_ms"),
-            "before_602eb0e_total_ms": b602_csv.get("total_preview_confirm_and_worker_drain_ms"),
+            "before_historical_23fd5e4_total_ms": b23_csv.get(
+                "total_preview_confirm_and_worker_drain_ms"
+            ),
+            "before_602eb0e_total_ms": b602_csv.get(
+                "total_preview_confirm_and_worker_drain_ms"
+            ),
             "after_total_ms": a_csv.get("total_preview_confirm_and_worker_drain_ms"),
             "delta_vs_602eb0e_total_ms": _delta(
                 a_csv.get("total_preview_confirm_and_worker_drain_ms"),
@@ -11544,7 +13828,9 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
             "total_slo_threshold_le_ms": 300000.0,
             "before_602eb0e_preview_hwm_mib": b602_csv.get("preview_hwm_mib"),
             "after_preview_hwm_mib": a_csv.get("preview_hwm_mib"),
-            "after_concurrent_worklist_read_p95_ms": a_csv.get("concurrent_worklist_read_p95_ms"),
+            "after_concurrent_worklist_read_p95_ms": a_csv.get(
+                "concurrent_worklist_read_p95_ms"
+            ),
             "after_error_artifact_present": a_csv.get("error_artifact_present"),
             "passed": _rule_pass("BG-02", bg02_fallback),
         },
@@ -11554,13 +13840,19 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
             "before_historical_23fd5e4_p95_ms": b23_api02b.get("p95_ms"),
             "before_602eb0e_p95_ms": b602_api02b.get("p95_ms"),
             "after_p95_ms": a_api02b.get("p95_ms"),
-            "delta_vs_602eb0e_p95_ms": _delta(a_api02b.get("p95_ms"), b602_api02b.get("p95_ms")),
-            "speedup_factor_vs_602eb0e_p95": _speedup(b602_api02b.get("p95_ms"), a_api02b.get("p95_ms")),
+            "delta_vs_602eb0e_p95_ms": _delta(
+                a_api02b.get("p95_ms"), b602_api02b.get("p95_ms")
+            ),
+            "speedup_factor_vs_602eb0e_p95": _speedup(
+                b602_api02b.get("p95_ms"), a_api02b.get("p95_ms")
+            ),
             "max_p95_threshold_ms": 1950.0,
             "before_historical_23fd5e4_p99_ms": b23_api02b.get("p99_ms"),
             "before_602eb0e_p99_ms": b602_api02b.get("p99_ms"),
             "after_p99_ms": a_api02b.get("p99_ms"),
-            "delta_vs_602eb0e_p99_ms": _delta(a_api02b.get("p99_ms"), b602_api02b.get("p99_ms")),
+            "delta_vs_602eb0e_p99_ms": _delta(
+                a_api02b.get("p99_ms"), b602_api02b.get("p99_ms")
+            ),
             "max_p99_threshold_ms": 2200.0,
             "before_602eb0e_p50_ms": b602_api02b.get("p50_ms"),
             "after_p50_ms": a_api02b.get("p50_ms"),
@@ -11570,14 +13862,19 @@ def build_t1b_focused_comparison_table_vs_602eb0e(
             "passed": _rule_pass("API-02B", api02b_fallback),
         },
         "slo_rules_summary_vs_602eb0e": {
-            "before_602eb0e_passed_count": sum(1 for r in b602_rules.values() if r.get("passed")),
-            "after_passed_count": sum(1 for r in a_rules.values() if r.get("passed")) if a_rules else None,
+            "before_602eb0e_passed_count": sum(
+                1 for r in b602_rules.values() if r.get("passed")
+            ),
+            "after_passed_count": sum(1 for r in a_rules.values() if r.get("passed"))
+            if a_rules
+            else None,
             "total_rules": len(b602_rules) or 35,
             "newly_resolved_slo_ids": newly_resolved_vs_602,
             "regressed_slo_ids": regressed_vs_602,
             "other_slipped_slo_rules_outside_three_targets": other_slipped,
             "remaining_slipped_count": len(all_remaining_slipped),
-            "all_35_slo_rules_passed": len(all_remaining_slipped) == 0 and bool(a_rules),
+            "all_35_slo_rules_passed": len(all_remaining_slipped) == 0
+            and bool(a_rules),
             "remaining_slipped_slo_rules": all_remaining_slipped,
         },
     }
@@ -11615,15 +13912,22 @@ def build_baseline_602eb0e_before_after_comparison(
             "latest_vps_baseline_commit_sha": BASELINE_602EB0E_COMMIT_SHA,
             "latest_vps_baseline_candidate_digest": BASELINE_602EB0E_CANDIDATE_DIGEST,
             "latest_baseline_raw_json": "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/03-p1-p4-s1-short-probe-raw.json",
-            "latest_baseline_sha256_verified": b_sha == BASELINE_602EB0E_PROBE_RAW_SHA256,
+            "latest_baseline_sha256_verified": b_sha
+            == BASELINE_602EB0E_PROBE_RAW_SHA256,
             "historical_vps_baseline_commit_sha": BASELINE_23FD5E4_COMMIT_SHA,
-            "historical_baseline_sha256_verified": vs_hist_23["baseline_sha256_verified"],
+            "historical_baseline_sha256_verified": vs_hist_23[
+                "baseline_sha256_verified"
+            ],
             "configuration_parity": vs_602["configuration_parity"],
             "before_602eb0e_metrics": vs_602["before_23fd5e4_metrics"],
             "after_measured_metrics": vs_602["after_measured_metrics"],
             "deltas_after_minus_602eb0e": vs_602["deltas_after_minus_before"],
-            "deltas_after_minus_historical_23fd5e4": vs_hist_23["deltas_after_minus_before"],
-            "canary_500_target_le_ms_per_item": vs_602["canary_500_target_le_ms_per_item"],
+            "deltas_after_minus_historical_23fd5e4": vs_hist_23[
+                "deltas_after_minus_before"
+            ],
+            "canary_500_target_le_ms_per_item": vs_602[
+                "canary_500_target_le_ms_per_item"
+            ],
             "canary_500_passed": vs_602["canary_500_passed"],
         }
 
@@ -11649,11 +13953,17 @@ def build_baseline_602eb0e_before_after_comparison(
         "latest_vps_baseline_candidate_digest": BASELINE_602EB0E_CANDIDATE_DIGEST,
         "latest_baseline_raw_json": "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/06-g18-official-s1-benchmark-raw.json",
         "latest_baseline_sha256_verified": (
-            hashlib.sha256(BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            hashlib.sha256(
+                BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             == BASELINE_602EB0E_G18_RAW_SHA256
         ),
         "latest_baseline_slo_35_eval_sha256_verified": (
-            hashlib.sha256(BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            hashlib.sha256(
+                BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(
+                    b"\r\n", b"\n"
+                )
+            ).hexdigest()
             == BASELINE_602EB0E_SLO_35_EVAL_SHA256
         ),
         "historical_vps_baseline_commit_sha": BASELINE_23FD5E4_COMMIT_SHA,
@@ -11661,17 +13971,24 @@ def build_baseline_602eb0e_before_after_comparison(
         "configuration_parity": vs_602["configuration_parity"],
         "before_602eb0e_headline_metrics": vs_602["before_23fd5e4_headline_metrics"],
         "after_headline_metrics": vs_602["after_headline_metrics"],
-        "headline_deltas_after_minus_602eb0e": vs_602["headline_deltas_after_minus_before"],
-        "headline_deltas_after_minus_historical_23fd5e4": vs_hist_23["headline_deltas_after_minus_before"],
+        "headline_deltas_after_minus_602eb0e": vs_602[
+            "headline_deltas_after_minus_before"
+        ],
+        "headline_deltas_after_minus_historical_23fd5e4": vs_hist_23[
+            "headline_deltas_after_minus_before"
+        ],
         "p4_9_2_comparison_vs_602eb0e": vs_602["p4_9_2_comparison"],
         "s1_35_slo_rules_comparison_vs_602eb0e": slo_cmp,
         "three_slipped_rules_in_602eb0e_resolution": three_slipped_resolution,
         "all_three_602eb0e_slipped_rules_resolved": all(
             v["resolved_in_after"] for v in three_slipped_resolution.values()
         ),
-        "zero_regression_vs_602eb0e_32_passing_rules": len(slo_cmp["regressed_slo_ids"]) == 0,
+        "zero_regression_vs_602eb0e_32_passing_rules": len(slo_cmp["regressed_slo_ids"])
+        == 0,
         "historical_23fd5e4_slo_summary": {
-            "before_23fd5e4_passed_count": vs_hist_23["s1_35_slo_rules_comparison"]["before_passed_count"],
+            "before_23fd5e4_passed_count": vs_hist_23["s1_35_slo_rules_comparison"][
+                "before_passed_count"
+            ],
             "before_602eb0e_passed_count": slo_cmp["before_passed_count"],
             "after_passed_count": slo_cmp["after_passed_count"],
             "total_rules": slo_cmp["total_rules"],
@@ -11695,15 +14012,23 @@ def assess_post_602eb0e_candidate_rerun_plan(
 ) -> dict[str, Any]:
     """Assess rerun prerequisites and emit 4-field Owner approval proposal for a post-`602eb0e` T1B candidate while keeping `602eb0e` as latest VPS baseline and `23fd5e4` as historical baseline."""
     clean_digest = str(candidate_digest or "").strip()
-    eff_profile = str(target_configuration_profile or BASELINE_602EB0E_RESOURCE_PROFILE).strip()
+    eff_profile = str(
+        target_configuration_profile or BASELINE_602EB0E_RESOURCE_PROFILE
+    ).strip()
     eff_thresholds_path = thresholds_path or DEFAULT_P4_S1_SLO_SPEC_PATH
-    eff_approval = owner_slo_approval if owner_slo_approval is not None else DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    eff_approval = (
+        owner_slo_approval
+        if owner_slo_approval is not None
+        else DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     eff_t1c = (
         t1c_confirmation
         if t1c_confirmation is not None
         else (RELEASE_DIR / "t1c-candidate-confirmation-receipt.json")
     )
-    eff_receipts = vps_receipts if vps_receipts is not None else BASELINE_602EB0E_RECEIPTS_DIR
+    eff_receipts = (
+        vps_receipts if vps_receipts is not None else BASELINE_602EB0E_RECEIPTS_DIR
+    )
 
     immutability = verify_baseline_602eb0e_immutability()
     cfg_spec = get_staging_resource_profile_spec(eff_profile)
@@ -11715,9 +14040,13 @@ def assess_post_602eb0e_candidate_rerun_plan(
 
     digest_changed = clean_digest != BASELINE_602EB0E_CANDIDATE_DIGEST
     profile_changed = eff_profile != BASELINE_602EB0E_RESOURCE_PROFILE
-    config_sha_changed = cfg_spec["config_spec_sha256"] != BASELINE_602EB0E_CONFIG_SPEC_SHA256
+    config_sha_changed = (
+        cfg_spec["config_spec_sha256"] != BASELINE_602EB0E_CONFIG_SPEC_SHA256
+    )
     slo_sha_changed = slo_sha != LOCKED_P4_S1_SLO_SPEC_SHA256
-    signed_tuple_changed = bool(digest_changed or profile_changed or config_sha_changed or slo_sha_changed)
+    signed_tuple_changed = bool(
+        digest_changed or profile_changed or config_sha_changed or slo_sha_changed
+    )
 
     impacted_receipts: list[str] = []
     if digest_changed:
@@ -11796,7 +14125,9 @@ def assess_post_602eb0e_candidate_rerun_plan(
             "s1_and_profile_parity_with_602eb0e_and_23fd5e4": (
                 eff_profile == BASELINE_602EB0E_RESOURCE_PROFILE and not slo_sha_changed
             ),
-            "target_slipped_slo_ids_from_602eb0e": list(BASELINE_602EB0E_SLIPPED_SLO_IDS),
+            "target_slipped_slo_ids_from_602eb0e": list(
+                BASELINE_602EB0E_SLIPPED_SLO_IDS
+            ),
             "isolated_staging_only_for_migration_and_load": True,
             "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
         },
@@ -11834,13 +14165,17 @@ def build_consolidated_owner_open_gates_input_checklist(
     )
     seven_night_path = REPO_ROOT / seven_night_rel
     seven_night_sha = (
-        hashlib.sha256(seven_night_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        hashlib.sha256(
+            seven_night_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if seven_night_path.is_file()
         else None
     )
     eight_night_path = REPO_ROOT / LOCKED_EIGHT_NIGHT_TIMER_PROOF_REL_PATH
     eight_night_sha = (
-        hashlib.sha256(eight_night_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        hashlib.sha256(
+            eight_night_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if eight_night_path.is_file()
         else None
     )
@@ -11936,23 +14271,42 @@ def emit_post_602eb0e_t1c_and_t1b_handover_packs(
         runner_path=runner_path,
         expected_runner_sha256=expected_runner_sha256,
     )
-    g18_doc = json.loads(official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-    rec_doc = json.loads(reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    g18_doc = json.loads(
+        official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
+    rec_doc = json.loads(
+        reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
     probe_doc = (
-        json.loads(p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         if (p1_p4_probe_raw_json is not None and p1_p4_probe_raw_json.is_file())
         else None
     )
-    prof = str(rec_doc.get("target_configuration_profile") or g18_doc.get("resource_profile") or BASELINE_602EB0E_RESOURCE_PROFILE)
-    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get("s1_slo_spec_evaluation")
+    prof = str(
+        rec_doc.get("target_configuration_profile")
+        or g18_doc.get("resource_profile")
+        or BASELINE_602EB0E_RESOURCE_PROFILE
+    )
+    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get(
+        "s1_slo_spec_evaluation"
+    )
     cmp_602 = build_baseline_602eb0e_before_after_comparison(
         g18_doc,
         after_probe_doc=probe_doc,
         after_s1_slo_eval=s1_eval if isinstance(s1_eval, dict) else None,
         resolved_profile=prof,
     )
-    cmp_602_path = evidence_out_dir / "t1b-comparison-vs-latest-602eb0e-and-historical-23fd5e4.json"
-    cmp_602_path.write_text(json.dumps(cmp_602, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    cmp_602_path = (
+        evidence_out_dir
+        / "t1b-comparison-vs-latest-602eb0e-and-historical-23fd5e4.json"
+    )
+    cmp_602_path.write_text(
+        json.dumps(cmp_602, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     t1b_focused_602 = cmp_602["t1b_targeted_ssr01b_bg02_api02b_and_slipped_rules"]
     t1b_focused_602_path = evidence_out_dir / "t1b-focused-comparison-vs-602eb0e.json"
@@ -11964,7 +14318,9 @@ def emit_post_602eb0e_t1c_and_t1b_handover_packs(
 
     t1c_path = evidence_out_dir / "t1c-g18-acceptance-handover-pack.json"
     if t1c_path.is_file():
-        t1c_doc = json.loads(t1c_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        t1c_doc = json.loads(
+            t1c_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         cmp_602_raw = cmp_602_path.read_bytes().replace(b"\r\n", b"\n")
         foc_602_raw = t1b_focused_602_path.read_bytes().replace(b"\r\n", b"\n")
         t1c_doc["latest_vps_baseline_602eb0e_commit_sha"] = BASELINE_602EB0E_COMMIT_SHA
@@ -11978,7 +14334,11 @@ def emit_post_602eb0e_t1c_and_t1b_handover_packs(
             "bytes_lf": len(foc_602_raw),
             "sha256_lf": hashlib.sha256(foc_602_raw).hexdigest(),
         }
-        t1c_path.write_text(json.dumps(t1c_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        t1c_path.write_text(
+            json.dumps(t1c_doc, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
     sums_lines: list[str] = []
     for f in sorted(evidence_out_dir.iterdir()):
@@ -12000,14 +14360,46 @@ def verify_baseline_bd99619_immutability() -> dict[str, Any]:
     errors: list[str] = []
     checked_files = 0
     locked_targets = (
-        ("receipts_sha256sums", BASELINE_BD99619_RECEIPTS_DIR / "SHA256SUMS.txt", BASELINE_BD99619_RECEIPTS_SHA256SUMS),
-        ("evidence_sha256sums", BASELINE_BD99619_EVIDENCE_DIR / "SHA256SUMS.txt", BASELINE_BD99619_EVIDENCE_SHA256SUMS),
-        ("p1_p4_probe_raw_json", BASELINE_BD99619_PROBE_RAW_JSON_PATH, BASELINE_BD99619_PROBE_RAW_SHA256),
-        ("official_g18_raw_json", BASELINE_BD99619_G18_RAW_JSON_PATH, BASELINE_BD99619_G18_RAW_SHA256),
-        ("official_g18_reconcile_json", BASELINE_BD99619_G18_RECONCILE_JSON_PATH, BASELINE_BD99619_G18_RECONCILE_SHA256),
-        ("evaluate_s1_slo_35_rules_json", BASELINE_BD99619_SLO_35_EVAL_JSON_PATH, BASELINE_BD99619_SLO_35_EVAL_SHA256),
-        ("t1c_handover_pack_json", BASELINE_BD99619_T1C_HANDOVER_PATH, BASELINE_BD99619_T1C_HANDOVER_SHA256),
-        ("t1b_focused_comparison_json", BASELINE_BD99619_T1B_COMPARISON_PATH, BASELINE_BD99619_T1B_COMPARISON_SHA256),
+        (
+            "receipts_sha256sums",
+            BASELINE_BD99619_RECEIPTS_DIR / "SHA256SUMS.txt",
+            BASELINE_BD99619_RECEIPTS_SHA256SUMS,
+        ),
+        (
+            "evidence_sha256sums",
+            BASELINE_BD99619_EVIDENCE_DIR / "SHA256SUMS.txt",
+            BASELINE_BD99619_EVIDENCE_SHA256SUMS,
+        ),
+        (
+            "p1_p4_probe_raw_json",
+            BASELINE_BD99619_PROBE_RAW_JSON_PATH,
+            BASELINE_BD99619_PROBE_RAW_SHA256,
+        ),
+        (
+            "official_g18_raw_json",
+            BASELINE_BD99619_G18_RAW_JSON_PATH,
+            BASELINE_BD99619_G18_RAW_SHA256,
+        ),
+        (
+            "official_g18_reconcile_json",
+            BASELINE_BD99619_G18_RECONCILE_JSON_PATH,
+            BASELINE_BD99619_G18_RECONCILE_SHA256,
+        ),
+        (
+            "evaluate_s1_slo_35_rules_json",
+            BASELINE_BD99619_SLO_35_EVAL_JSON_PATH,
+            BASELINE_BD99619_SLO_35_EVAL_SHA256,
+        ),
+        (
+            "t1c_handover_pack_json",
+            BASELINE_BD99619_T1C_HANDOVER_PATH,
+            BASELINE_BD99619_T1C_HANDOVER_SHA256,
+        ),
+        (
+            "t1b_focused_comparison_json",
+            BASELINE_BD99619_T1B_COMPARISON_PATH,
+            BASELINE_BD99619_T1B_COMPARISON_SHA256,
+        ),
     )
     verified_hashes: dict[str, str | None] = {}
     for label, fpath, expected_sha in locked_targets:
@@ -12020,7 +14412,9 @@ def verify_baseline_bd99619_immutability() -> dict[str, Any]:
         verified_hashes[label] = actual_sha
         checked_files += 1
         if actual_sha != expected_sha:
-            errors.append(f"sha256_mismatch_bd99619:{label}:expected={expected_sha}:got={actual_sha}")
+            errors.append(
+                f"sha256_mismatch_bd99619:{label}:expected={expected_sha}:got={actual_sha}"
+            )
 
     for sums_dir in (BASELINE_BD99619_RECEIPTS_DIR, BASELINE_BD99619_EVIDENCE_DIR):
         sums_file = sums_dir / "SHA256SUMS.txt"
@@ -12036,7 +14430,9 @@ def verify_baseline_bd99619_immutability() -> dict[str, Any]:
             if not entry_path.is_file():
                 errors.append(f"missing_sha256sums_entry:{sums_dir.name}/{rel_name}")
                 continue
-            act_entry_sha = hashlib.sha256(entry_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            act_entry_sha = hashlib.sha256(
+                entry_path.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             checked_files += 1
             if act_entry_sha != exp_entry_sha:
                 errors.append(
@@ -12053,7 +14449,9 @@ def verify_baseline_bd99619_immutability() -> dict[str, Any]:
         "latest_vps_baseline_candidate_commit_sha": BASELINE_BD99619_CANDIDATE_COMMIT_SHA,
         "latest_vps_baseline_candidate_digest": BASELINE_BD99619_CANDIDATE_DIGEST,
         "prior_602eb0e_immutable_verified": hist_602["immutable_verified"],
-        "historical_23fd5e4_immutable_verified": hist_602["historical_23fd5e4_immutable_verified"],
+        "historical_23fd5e4_immutable_verified": hist_602[
+            "historical_23fd5e4_immutable_verified"
+        ],
         "immutable_verified": len(errors) == 0,
         "checked_entries_count": checked_files,
         "verified_hashes": verified_hashes,
@@ -12074,9 +14472,15 @@ def verify_existing_four_field_signature_validity(
 ) -> dict[str, Any]:
     """Verify whether the existing T1C receipt and Owner 4-field signature remain valid for `(digest, profile, config_sha, slo_sha)` or require re-signing."""
     clean_digest = str(candidate_digest or "").strip()
-    eff_profile = str(target_configuration_profile or BASELINE_BD99619_RESOURCE_PROFILE).strip()
+    eff_profile = str(
+        target_configuration_profile or BASELINE_BD99619_RESOURCE_PROFILE
+    ).strip()
     eff_spec_path = thresholds_path or DEFAULT_P4_S1_SLO_SPEC_PATH
-    eff_approval = owner_slo_approval if owner_slo_approval is not None else DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    eff_approval = (
+        owner_slo_approval
+        if owner_slo_approval is not None
+        else DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     eff_t1c = (
         t1c_confirmation
         if t1c_confirmation is not None
@@ -12085,18 +14489,26 @@ def verify_existing_four_field_signature_validity(
 
     cfg_spec = get_staging_resource_profile_spec(eff_profile)
     slo_sha = compute_p4_s1_slo_spec_sha256(eff_spec_path)
-    runner_ver = verify_runtime_benchmark_runner_hash(runner_path, expected_sha256=expected_runner_sha256)
+    runner_ver = verify_runtime_benchmark_runner_hash(
+        runner_path, expected_sha256=expected_runner_sha256
+    )
     imm_bd = verify_baseline_bd99619_immutability()
 
-    t1c_ok, t1c_norm, t1c_errs = verify_t1c_candidate_confirmation(eff_t1c, expected_app_image=clean_digest)
+    t1c_ok, t1c_norm, t1c_errs = verify_t1c_candidate_confirmation(
+        eff_t1c, expected_app_image=clean_digest
+    )
     t1c_file_sha = (
         hashlib.sha256(eff_t1c.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         if isinstance(eff_t1c, Path) and eff_t1c.is_file()
         else None
     )
 
-    owner_doc, owner_doc_sha, owner_load_err = _load_optional_owner_slo_approval(eff_approval)
-    spec_doc = json.loads(eff_spec_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    owner_doc, owner_doc_sha, owner_load_err = _load_optional_owner_slo_approval(
+        eff_approval
+    )
+    spec_doc = json.loads(
+        eff_spec_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
     app_errs: list[str] = [str(owner_load_err)] if owner_load_err else []
     app_info: dict[str, Any] = {}
     slo_col = _resolve_slo_spec_profile_column(eff_profile)
@@ -12115,14 +14527,18 @@ def verify_existing_four_field_signature_validity(
 
     signed_digest = str((owner_doc or {}).get("approved_image_digest") or "").strip()
     signed_profiles = list((owner_doc or {}).get("approved_profiles") or [])
-    signed_cfg_sha = str((owner_doc or {}).get("approved_config_spec_sha256") or "").strip()
+    signed_cfg_sha = str(
+        (owner_doc or {}).get("approved_config_spec_sha256") or ""
+    ).strip()
     signed_slo_sha = str((owner_doc or {}).get("slo_spec_sha256") or "").strip()
 
     digest_changed = signed_digest != clean_digest
     profile_changed = slo_col not in signed_profiles
     config_sha_changed = signed_cfg_sha != cfg_spec["config_spec_sha256"]
     slo_sha_changed = signed_slo_sha != slo_sha
-    any_signed_field_changed = bool(digest_changed or profile_changed or config_sha_changed or slo_sha_changed)
+    any_signed_field_changed = bool(
+        digest_changed or profile_changed or config_sha_changed or slo_sha_changed
+    )
 
     existing_valid = bool(
         t1c_ok
@@ -12172,7 +14588,8 @@ def verify_existing_four_field_signature_validity(
         "t1c_receipt_valid": t1c_ok,
         "t1c_confirmation": t1c_norm,
         "t1c_errors": t1c_errs,
-        "owner_signature_valid": len(app_errs) == 0 and bool(app_info.get("owner_approved_for_profile")),
+        "owner_signature_valid": len(app_errs) == 0
+        and bool(app_info.get("owner_approved_for_profile")),
         "owner_approval_errors": app_errs,
         "runtime_runner_verification": runner_ver,
         "existing_signature_valid_for_official_g18": existing_valid,
@@ -12212,7 +14629,8 @@ def build_baseline_bd99619_before_after_comparison(
             "comparison_mode": "p1_p4_s1_short_probe",
             "latest_vps_baseline_commit_sha": BASELINE_BD99619_COMMIT_SHA,
             "latest_vps_baseline_candidate_digest": BASELINE_BD99619_CANDIDATE_DIGEST,
-            "latest_baseline_sha256_verified": vs_bd["baseline_raw_sha256"] == BASELINE_BD99619_PROBE_RAW_SHA256,
+            "latest_baseline_sha256_verified": vs_bd["baseline_raw_sha256"]
+            == BASELINE_BD99619_PROBE_RAW_SHA256,
             "before_bd99619_metrics": vs_bd["before_23fd5e4_metrics"],
             "after_measured_metrics": vs_bd["after_measured_metrics"],
             "deltas_after_minus_bd99619": vs_bd["deltas_after_minus_before"],
@@ -12220,16 +14638,37 @@ def build_baseline_bd99619_before_after_comparison(
         }
 
     bbd_g18 = (
-        json.loads(BASELINE_BD99619_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            BASELINE_BD99619_G18_RAW_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         if BASELINE_BD99619_G18_RAW_JSON_PATH.is_file()
         else {}
     )
     a_doc = after_report_doc if isinstance(after_report_doc, dict) else {}
-    b_api01c = (((bbd_g18.get("peak_40_staff_concurrent_wave") or {}).get("scenario_summaries") or {}).get("my_customers_worklist_api")) or {}
-    a_api01c = (((a_doc.get("peak_40_staff_concurrent_wave") or {}).get("scenario_summaries") or {}).get("my_customers_worklist_api")) or {}
+    b_api01c = (
+        (
+            (bbd_g18.get("peak_40_staff_concurrent_wave") or {}).get(
+                "scenario_summaries"
+            )
+            or {}
+        ).get("my_customers_worklist_api")
+    ) or {}
+    a_api01c = (
+        (
+            (a_doc.get("peak_40_staff_concurrent_wave") or {}).get("scenario_summaries")
+            or {}
+        ).get("my_customers_worklist_api")
+    ) or {}
 
     def _d(av: Any, bv: Any) -> float | None:
-        if isinstance(av, (int, float)) and not isinstance(av, bool) and isinstance(bv, (int, float)) and not isinstance(bv, bool):
+        if (
+            isinstance(av, (int, float))
+            and not isinstance(av, bool)
+            and isinstance(bv, (int, float))
+            and not isinstance(bv, bool)
+        ):
             return round(float(av) - float(bv), 3)
         return None
 
@@ -12248,11 +14687,15 @@ def build_baseline_bd99619_before_after_comparison(
         "latest_vps_baseline_candidate_digest": BASELINE_BD99619_CANDIDATE_DIGEST,
         "latest_baseline_raw_json": "deploy/ops/evidence/p4-g18-acceptance-d3e35f81-capped-20261117/06-g18-official-s1-benchmark-raw.json",
         "latest_baseline_sha256_verified": (
-            hashlib.sha256(BASELINE_BD99619_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            hashlib.sha256(
+                BASELINE_BD99619_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             == BASELINE_BD99619_G18_RAW_SHA256
         ),
         "prior_602eb0e_sha256_verified": vs_602["latest_baseline_sha256_verified"],
-        "historical_23fd5e4_sha256_verified": vs_602["historical_23fd5e4_sha256_verified"],
+        "historical_23fd5e4_sha256_verified": vs_602[
+            "historical_23fd5e4_sha256_verified"
+        ],
         "configuration_parity": vs_bd["configuration_parity"],
         "api_01c_c40_comparison_vs_bd99619": {
             "slo_id": "API-01C",
@@ -12261,11 +14704,15 @@ def build_baseline_bd99619_before_after_comparison(
             "after_p50_ms": a_api01c.get("p50_ms"),
             "before_bd99619_p95_ms": b_api01c.get("p95_ms"),
             "after_p95_ms": a_api01c.get("p95_ms"),
-            "delta_vs_bd99619_p95_ms": _d(a_api01c.get("p95_ms"), b_api01c.get("p95_ms")),
+            "delta_vs_bd99619_p95_ms": _d(
+                a_api01c.get("p95_ms"), b_api01c.get("p95_ms")
+            ),
             "max_p95_threshold_ms": 800.0,
             "before_bd99619_p99_ms": b_api01c.get("p99_ms"),
             "after_p99_ms": a_api01c.get("p99_ms"),
-            "delta_vs_bd99619_p99_ms": _d(a_api01c.get("p99_ms"), b_api01c.get("p99_ms")),
+            "delta_vs_bd99619_p99_ms": _d(
+                a_api01c.get("p99_ms"), b_api01c.get("p99_ms")
+            ),
             "max_p99_threshold_ms": 1100.0,
             "before_bd99619_max_ms": b_api01c.get("max_ms"),
             "after_max_ms": a_api01c.get("max_ms"),
@@ -12276,7 +14723,9 @@ def build_baseline_bd99619_before_after_comparison(
         },
         "before_bd99619_headline_metrics": vs_bd["before_23fd5e4_headline_metrics"],
         "after_headline_metrics": vs_bd["after_headline_metrics"],
-        "headline_deltas_after_minus_bd99619": vs_bd["headline_deltas_after_minus_before"],
+        "headline_deltas_after_minus_bd99619": vs_bd[
+            "headline_deltas_after_minus_before"
+        ],
         "p4_9_2_comparison_vs_bd99619": vs_bd["p4_9_2_comparison"],
         "s1_35_slo_rules_comparison_vs_bd99619": slo_cmp,
         "comparison_vs_602eb0e_and_23fd5e4": vs_602,
@@ -12304,27 +14753,47 @@ def emit_post_bd99619_t1c_and_t1b_handover_packs(
         runner_path=runner_path,
         expected_runner_sha256=expected_runner_sha256,
     )
-    g18_doc = json.loads(official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-    rec_doc = json.loads(reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    g18_doc = json.loads(
+        official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
+    rec_doc = json.loads(
+        reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
     probe_doc = (
-        json.loads(p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         if (p1_p4_probe_raw_json is not None and p1_p4_probe_raw_json.is_file())
         else None
     )
-    prof = str(rec_doc.get("target_configuration_profile") or g18_doc.get("resource_profile") or BASELINE_BD99619_RESOURCE_PROFILE)
-    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get("s1_slo_spec_evaluation")
+    prof = str(
+        rec_doc.get("target_configuration_profile")
+        or g18_doc.get("resource_profile")
+        or BASELINE_BD99619_RESOURCE_PROFILE
+    )
+    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get(
+        "s1_slo_spec_evaluation"
+    )
     cmp_bd = build_baseline_bd99619_before_after_comparison(
         g18_doc,
         after_probe_doc=probe_doc,
         after_s1_slo_eval=s1_eval if isinstance(s1_eval, dict) else None,
         resolved_profile=prof,
     )
-    cmp_bd_path = evidence_out_dir / "comparison-vs-latest-bd99619-and-prior-baselines.json"
-    cmp_bd_path.write_text(json.dumps(cmp_bd, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    cmp_bd_path = (
+        evidence_out_dir / "comparison-vs-latest-bd99619-and-prior-baselines.json"
+    )
+    cmp_bd_path.write_text(
+        json.dumps(cmp_bd, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     t1c_path = evidence_out_dir / "t1c-g18-acceptance-handover-pack.json"
     if t1c_path.is_file():
-        t1c_doc = json.loads(t1c_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        t1c_doc = json.loads(
+            t1c_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         cmp_bd_raw = cmp_bd_path.read_bytes().replace(b"\r\n", b"\n")
         t1c_doc["latest_vps_baseline_bd99619_commit_sha"] = BASELINE_BD99619_COMMIT_SHA
         t1c_doc["comparison_vs_bd99619_ref"] = {
@@ -12339,7 +14808,11 @@ def emit_post_bd99619_t1c_and_t1b_handover_packs(
                 "bytes_lf": len(diag_raw),
                 "sha256_lf": hashlib.sha256(diag_raw).hexdigest(),
             }
-        t1c_path.write_text(json.dumps(t1c_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        t1c_path.write_text(
+            json.dumps(t1c_doc, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
     sums_lines: list[str] = []
     for f in sorted(evidence_out_dir.iterdir()):
@@ -12386,7 +14859,8 @@ def build_baseline_35f512c_before_after_comparison(
             "comparison_mode": "p1_p4_s1_short_probe",
             "accepted_vps_35f512c_commit_sha": BASELINE_35F512C_COMMIT_SHA,
             "accepted_vps_35f512c_candidate_digest": BASELINE_35F512C_CANDIDATE_DIGEST,
-            "accepted_35f512c_sha256_verified": vs_35["baseline_raw_sha256"] == BASELINE_35F512C_PROBE_RAW_SHA256,
+            "accepted_35f512c_sha256_verified": vs_35["baseline_raw_sha256"]
+            == BASELINE_35F512C_PROBE_RAW_SHA256,
             "before_35f512c_metrics": vs_35["before_23fd5e4_metrics"],
             "after_measured_metrics": vs_35["after_measured_metrics"],
             "deltas_after_minus_35f512c": vs_35["deltas_after_minus_before"],
@@ -12394,16 +14868,37 @@ def build_baseline_35f512c_before_after_comparison(
         }
 
     b35_g18 = (
-        json.loads(BASELINE_35F512C_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            BASELINE_35F512C_G18_RAW_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         if BASELINE_35F512C_G18_RAW_JSON_PATH.is_file()
         else {}
     )
     a_doc = after_report_doc if isinstance(after_report_doc, dict) else {}
-    b_api01c = (((b35_g18.get("peak_40_staff_concurrent_wave") or {}).get("scenario_summaries") or {}).get("my_customers_worklist_api")) or {}
-    a_api01c = (((a_doc.get("peak_40_staff_concurrent_wave") or {}).get("scenario_summaries") or {}).get("my_customers_worklist_api")) or {}
+    b_api01c = (
+        (
+            (b35_g18.get("peak_40_staff_concurrent_wave") or {}).get(
+                "scenario_summaries"
+            )
+            or {}
+        ).get("my_customers_worklist_api")
+    ) or {}
+    a_api01c = (
+        (
+            (a_doc.get("peak_40_staff_concurrent_wave") or {}).get("scenario_summaries")
+            or {}
+        ).get("my_customers_worklist_api")
+    ) or {}
 
     def _d(av: Any, bv: Any) -> float | None:
-        if isinstance(av, (int, float)) and not isinstance(av, bool) and isinstance(bv, (int, float)) and not isinstance(bv, bool):
+        if (
+            isinstance(av, (int, float))
+            and not isinstance(av, bool)
+            and isinstance(bv, (int, float))
+            and not isinstance(bv, bool)
+        ):
             return round(float(av) - float(bv), 3)
         return None
 
@@ -12421,7 +14916,9 @@ def build_baseline_35f512c_before_after_comparison(
         "accepted_vps_35f512c_candidate_digest": BASELINE_35F512C_CANDIDATE_DIGEST,
         "accepted_35f512c_raw_json": "deploy/ops/evidence/p4-g18-confirmation-d3e35f81-capped-20261117/06-g18-official-s1-benchmark-raw.json",
         "accepted_35f512c_sha256_verified": (
-            hashlib.sha256(BASELINE_35F512C_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            hashlib.sha256(
+                BASELINE_35F512C_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             == BASELINE_35F512C_G18_RAW_SHA256
         ),
         "configuration_parity": vs_35["configuration_parity"],
@@ -12430,26 +14927,36 @@ def build_baseline_35f512c_before_after_comparison(
             "scenario_key": "my_customers_worklist_api_c40",
             "before_35f512c_p50_ms": b_api01c.get("p50_ms"),
             "after_p50_ms": a_api01c.get("p50_ms"),
-            "delta_vs_35f512c_p50_ms": _d(a_api01c.get("p50_ms"), b_api01c.get("p50_ms")),
+            "delta_vs_35f512c_p50_ms": _d(
+                a_api01c.get("p50_ms"), b_api01c.get("p50_ms")
+            ),
             "before_35f512c_p95_ms": b_api01c.get("p95_ms"),
             "after_p95_ms": a_api01c.get("p95_ms"),
-            "delta_vs_35f512c_p95_ms": _d(a_api01c.get("p95_ms"), b_api01c.get("p95_ms")),
+            "delta_vs_35f512c_p95_ms": _d(
+                a_api01c.get("p95_ms"), b_api01c.get("p95_ms")
+            ),
             "max_p95_threshold_ms": 800.0,
             "before_35f512c_p99_ms": b_api01c.get("p99_ms"),
             "after_p99_ms": a_api01c.get("p99_ms"),
-            "delta_vs_35f512c_p99_ms": _d(a_api01c.get("p99_ms"), b_api01c.get("p99_ms")),
+            "delta_vs_35f512c_p99_ms": _d(
+                a_api01c.get("p99_ms"), b_api01c.get("p99_ms")
+            ),
             "max_p99_threshold_ms": 1100.0,
             "before_35f512c_max_ms": b_api01c.get("max_ms"),
             "after_max_ms": a_api01c.get("max_ms"),
             "before_35f512c_throughput_rps": b_api01c.get("throughput_rps"),
             "after_throughput_rps": a_api01c.get("throughput_rps"),
-            "delta_vs_35f512c_throughput_rps": _d(a_api01c.get("throughput_rps"), b_api01c.get("throughput_rps")),
+            "delta_vs_35f512c_throughput_rps": _d(
+                a_api01c.get("throughput_rps"), b_api01c.get("throughput_rps")
+            ),
             "after_error_count": a_api01c.get("error_count"),
             "passed": api01c_passed,
         },
         "before_35f512c_headline_metrics": vs_35["before_23fd5e4_headline_metrics"],
         "after_headline_metrics": vs_35["after_headline_metrics"],
-        "headline_deltas_after_minus_35f512c": vs_35["headline_deltas_after_minus_before"],
+        "headline_deltas_after_minus_35f512c": vs_35[
+            "headline_deltas_after_minus_before"
+        ],
         "p4_9_2_comparison_vs_35f512c": vs_35["p4_9_2_comparison"],
         "s1_35_slo_rules_comparison_vs_35f512c": vs_35["s1_35_slo_rules_comparison"],
         "prior_baselines_bd99619_602eb0e_23fd5e4": vs_bd,
@@ -12469,7 +14976,9 @@ def emit_post_35f512c_t1c_and_t1b_handover_packs(
     """Emit T1C acceptance handover pack (raw JSON, checksums, effective runtime config, receipts) and T1B API-01C comparison table vs VPS confirmation run `35f512c`."""
     dual_imm = verify_baseline_35f512c_and_bd99619_immutability()
     if not dual_imm["immutable_verified"]:
-        raise RuntimeError(f"Dual 35f512c/bd99619 immutability check failed: {dual_imm['errors']}")
+        raise RuntimeError(
+            f"Dual 35f512c/bd99619 immutability check failed: {dual_imm['errors']}"
+        )
 
     base_res = emit_post_bd99619_t1c_and_t1b_handover_packs(
         evidence_out_dir=evidence_out_dir,
@@ -12480,15 +14989,27 @@ def emit_post_35f512c_t1c_and_t1b_handover_packs(
         runner_path=runner_path,
         expected_runner_sha256=expected_runner_sha256,
     )
-    g18_doc = json.loads(official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-    rec_doc = json.loads(reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    g18_doc = json.loads(
+        official_g18_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
+    rec_doc = json.loads(
+        reconcile_summary_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    )
     probe_doc = (
-        json.loads(p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        json.loads(
+            p1_p4_probe_raw_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         if (p1_p4_probe_raw_json is not None and p1_p4_probe_raw_json.is_file())
         else None
     )
-    prof = str(rec_doc.get("target_configuration_profile") or g18_doc.get("resource_profile") or BASELINE_35F512C_RESOURCE_PROFILE)
-    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get("s1_slo_spec_evaluation")
+    prof = str(
+        rec_doc.get("target_configuration_profile")
+        or g18_doc.get("resource_profile")
+        or BASELINE_35F512C_RESOURCE_PROFILE
+    )
+    s1_eval = rec_doc.get("s1_slo_bundle_evaluation") or rec_doc.get(
+        "s1_slo_spec_evaluation"
+    )
     cmp_35 = build_baseline_35f512c_before_after_comparison(
         g18_doc,
         after_probe_doc=probe_doc,
@@ -12496,14 +15017,20 @@ def emit_post_35f512c_t1c_and_t1b_handover_packs(
         resolved_profile=prof,
     )
     cmp_35_path = evidence_out_dir / "t1b-api01c-comparison-vs-35f512c.json"
-    cmp_35_path.write_bytes((json.dumps(cmp_35, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    cmp_35_path.write_bytes(
+        (json.dumps(cmp_35, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     t1c_path = evidence_out_dir / "t1c-g18-acceptance-handover-pack.json"
     if t1c_path.is_file():
-        t1c_doc = json.loads(t1c_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        t1c_doc = json.loads(
+            t1c_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         t1c_doc["accepted_vps_35f512c_commit_sha"] = BASELINE_35F512C_COMMIT_SHA
         t1c_doc["t1b_api01c_comparison_vs_35f512c_ref"] = _file_ref_entry(cmp_35_path)
-        t1c_path.write_bytes((json.dumps(t1c_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        t1c_path.write_bytes(
+            (json.dumps(t1c_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        )
 
     sums_lines: list[str] = []
     for f in sorted(evidence_out_dir.iterdir()):
@@ -12514,7 +15041,9 @@ def emit_post_35f512c_t1c_and_t1b_handover_packs(
     sums_raw = ("\n".join(sums_lines) + "\n").encode("utf-8")
     sums_path.write_bytes(sums_raw)
 
-    base_res["t1b_api01c_comparison_vs_35f512c_path"] = _file_ref_entry(cmp_35_path)["path"]
+    base_res["t1b_api01c_comparison_vs_35f512c_path"] = _file_ref_entry(cmp_35_path)[
+        "path"
+    ]
     base_res["sha256sums_sha256"] = hashlib.sha256(sums_raw).hexdigest()
     return base_res
 
@@ -12524,16 +15053,56 @@ def verify_baseline_35f512c_and_bd99619_immutability() -> dict[str, Any]:
     errors: list[str] = []
     checked_35f512c = 0
     locked_35f512c = (
-        ("confirmation_sha256sums", BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt", BASELINE_35F512C_EVIDENCE_SHA256SUMS),
-        ("api01c_c40_diagnostic_json", BASELINE_35F512C_API01C_DIAG_PATH, BASELINE_35F512C_API01C_DIAG_SHA256),
-        ("p1_p4_probe_raw_json", BASELINE_35F512C_PROBE_RAW_JSON_PATH, BASELINE_35F512C_PROBE_RAW_SHA256),
-        ("p1_p4_effective_runtime_config_json", BASELINE_35F512C_PROBE_EFFECTIVE_CONFIG_PATH, BASELINE_35F512C_PROBE_EFFECTIVE_CONFIG_SHA256),
-        ("official_g18_raw_json", BASELINE_35F512C_G18_RAW_JSON_PATH, BASELINE_35F512C_G18_RAW_SHA256),
-        ("official_g18_reconcile_json", BASELINE_35F512C_G18_RECONCILE_JSON_PATH, BASELINE_35F512C_G18_RECONCILE_SHA256),
-        ("evaluate_s1_slo_35_rules_json", BASELINE_35F512C_SLO_35_EVAL_JSON_PATH, BASELINE_35F512C_SLO_35_EVAL_SHA256),
-        ("g18_effective_runtime_config_json", BASELINE_35F512C_G18_EFFECTIVE_CONFIG_PATH, BASELINE_35F512C_G18_EFFECTIVE_CONFIG_SHA256),
-        ("t1c_handover_pack_json", BASELINE_35F512C_T1C_HANDOVER_PATH, BASELINE_35F512C_T1C_HANDOVER_SHA256),
-        ("comparison_vs_bd99619_json", BASELINE_35F512C_VS_BD99619_CMP_PATH, BASELINE_35F512C_VS_BD99619_CMP_SHA256),
+        (
+            "confirmation_sha256sums",
+            BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt",
+            BASELINE_35F512C_EVIDENCE_SHA256SUMS,
+        ),
+        (
+            "api01c_c40_diagnostic_json",
+            BASELINE_35F512C_API01C_DIAG_PATH,
+            BASELINE_35F512C_API01C_DIAG_SHA256,
+        ),
+        (
+            "p1_p4_probe_raw_json",
+            BASELINE_35F512C_PROBE_RAW_JSON_PATH,
+            BASELINE_35F512C_PROBE_RAW_SHA256,
+        ),
+        (
+            "p1_p4_effective_runtime_config_json",
+            BASELINE_35F512C_PROBE_EFFECTIVE_CONFIG_PATH,
+            BASELINE_35F512C_PROBE_EFFECTIVE_CONFIG_SHA256,
+        ),
+        (
+            "official_g18_raw_json",
+            BASELINE_35F512C_G18_RAW_JSON_PATH,
+            BASELINE_35F512C_G18_RAW_SHA256,
+        ),
+        (
+            "official_g18_reconcile_json",
+            BASELINE_35F512C_G18_RECONCILE_JSON_PATH,
+            BASELINE_35F512C_G18_RECONCILE_SHA256,
+        ),
+        (
+            "evaluate_s1_slo_35_rules_json",
+            BASELINE_35F512C_SLO_35_EVAL_JSON_PATH,
+            BASELINE_35F512C_SLO_35_EVAL_SHA256,
+        ),
+        (
+            "g18_effective_runtime_config_json",
+            BASELINE_35F512C_G18_EFFECTIVE_CONFIG_PATH,
+            BASELINE_35F512C_G18_EFFECTIVE_CONFIG_SHA256,
+        ),
+        (
+            "t1c_handover_pack_json",
+            BASELINE_35F512C_T1C_HANDOVER_PATH,
+            BASELINE_35F512C_T1C_HANDOVER_SHA256,
+        ),
+        (
+            "comparison_vs_bd99619_json",
+            BASELINE_35F512C_VS_BD99619_CMP_PATH,
+            BASELINE_35F512C_VS_BD99619_CMP_SHA256,
+        ),
     )
     verified_35f512c: dict[str, str | None] = {}
     for label, fpath, expected_sha in locked_35f512c:
@@ -12546,7 +15115,9 @@ def verify_baseline_35f512c_and_bd99619_immutability() -> dict[str, Any]:
         verified_35f512c[label] = actual_sha
         checked_35f512c += 1
         if actual_sha != expected_sha:
-            errors.append(f"sha256_mismatch_35f512c:{label}:expected={expected_sha}:got={actual_sha}")
+            errors.append(
+                f"sha256_mismatch_35f512c:{label}:expected={expected_sha}:got={actual_sha}"
+            )
 
     sums_file = BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt"
     if sums_file.is_file():
@@ -12560,14 +15131,19 @@ def verify_baseline_35f512c_and_bd99619_immutability() -> dict[str, Any]:
             if not entry_path.is_file():
                 errors.append(f"missing_35f512c_sha256sums_entry:{rel_name}")
                 continue
-            act_entry_sha = hashlib.sha256(entry_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            act_entry_sha = hashlib.sha256(
+                entry_path.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             checked_35f512c += 1
             if act_entry_sha != exp_entry_sha:
                 errors.append(
                     f"sha256sums_35f512c_entry_mismatch:{rel_name}:expected={exp_entry_sha}:got={act_entry_sha}"
                 )
 
-    disjoint_dirs = BASELINE_35F512C_EVIDENCE_DIR.resolve() != BASELINE_BD99619_EVIDENCE_DIR.resolve()
+    disjoint_dirs = (
+        BASELINE_35F512C_EVIDENCE_DIR.resolve()
+        != BASELINE_BD99619_EVIDENCE_DIR.resolve()
+    )
     if not disjoint_dirs:
         errors.append("confirmation_35f512c_and_bd99619_evidence_dirs_collide")
 
@@ -12588,8 +15164,12 @@ def verify_baseline_35f512c_and_bd99619_immutability() -> dict[str, Any]:
         "confirmation_35f512c_checked_entries": checked_35f512c,
         "initial_bd99619_checked_entries": bd99_imm["checked_entries_count"],
         "bd99619_immutable_verified": bd99_imm["immutable_verified"],
-        "prior_602eb0e_immutable_verified": bd99_imm["prior_602eb0e_immutable_verified"],
-        "historical_23fd5e4_immutable_verified": bd99_imm["historical_23fd5e4_immutable_verified"],
+        "prior_602eb0e_immutable_verified": bd99_imm[
+            "prior_602eb0e_immutable_verified"
+        ],
+        "historical_23fd5e4_immutable_verified": bd99_imm[
+            "historical_23fd5e4_immutable_verified"
+        ],
         "immutable_verified": len(errors) == 0,
         "verified_35f512c_hashes": verified_35f512c,
         "verified_bd99619_hashes": bd99_imm["verified_hashes"],
@@ -12617,9 +15197,13 @@ def build_t1c_35f512c_and_bd99619_separated_dispatch_dossier(
     """Build T1C handover dossier for `35f512c` with strictly separated raw JSON, effective runtime configs, and checksums of the confirmation run (`35f512c`) and initial run (`bd99619`)."""
     dual_imm = verify_baseline_35f512c_and_bd99619_immutability()
     if not dual_imm["immutable_verified"]:
-        raise RuntimeError(f"Dual 35f512c/bd99619 immutability verification failed: {dual_imm['errors']}")
+        raise RuntimeError(
+            f"Dual 35f512c/bd99619 immutability verification failed: {dual_imm['errors']}"
+        )
 
-    runner_ver = verify_runtime_benchmark_runner_hash(expected_sha256=LOCKED_P4_BENCHMARK_RUNNER_SHA256)
+    runner_ver = verify_runtime_benchmark_runner_hash(
+        expected_sha256=LOCKED_P4_BENCHMARK_RUNNER_SHA256
+    )
     dossier: dict[str, Any] = {
         "schema_version": "cskh-p4-t1c-dispatch-35f512c-and-bd99619-separated-v1",
         "dispatched_at_utc": utc_now_iso(),
@@ -12632,7 +15216,9 @@ def build_t1c_35f512c_and_bd99619_separated_dispatch_dossier(
         "resource_profile": BASELINE_35F512C_RESOURCE_PROFILE,
         "config_spec_sha256": BASELINE_35F512C_CONFIG_SPEC_SHA256,
         "slo_spec_sha256": LOCKED_P4_S1_SLO_SPEC_SHA256,
-        "t1c_confirmation_receipt": _file_ref_entry(RELEASE_DIR / "t1c-candidate-confirmation-receipt.json"),
+        "t1c_confirmation_receipt": _file_ref_entry(
+            RELEASE_DIR / "t1c-candidate-confirmation-receipt.json"
+        ),
         "owner_4_field_approval": _file_ref_entry(DEFAULT_P4_S1_SLO_APPROVAL_PATH),
         "runtime_runner_verification": runner_ver,
         "dual_immutability_and_separation_proof": dual_imm,
@@ -12644,20 +15230,40 @@ def build_t1c_35f512c_and_bd99619_separated_dispatch_dossier(
             "s1_35_slo_verdict": "35/35 PASS",
             "api_01c_c40_p95_ms": 479.012,
             "raw_json_files": {
-                "official_g18_s1_benchmark_raw_json": _file_ref_entry(BASELINE_35F512C_G18_RAW_JSON_PATH),
-                "p1_p4_s1_short_probe_raw_json": _file_ref_entry(BASELINE_35F512C_PROBE_RAW_JSON_PATH),
-                "g18_reconcile_summary_json": _file_ref_entry(BASELINE_35F512C_G18_RECONCILE_JSON_PATH),
-                "evaluate_s1_slo_35_rules_json": _file_ref_entry(BASELINE_35F512C_SLO_35_EVAL_JSON_PATH),
-                "api01c_c40_isolated_diagnostic_json": _file_ref_entry(BASELINE_35F512C_API01C_DIAG_PATH),
+                "official_g18_s1_benchmark_raw_json": _file_ref_entry(
+                    BASELINE_35F512C_G18_RAW_JSON_PATH
+                ),
+                "p1_p4_s1_short_probe_raw_json": _file_ref_entry(
+                    BASELINE_35F512C_PROBE_RAW_JSON_PATH
+                ),
+                "g18_reconcile_summary_json": _file_ref_entry(
+                    BASELINE_35F512C_G18_RECONCILE_JSON_PATH
+                ),
+                "evaluate_s1_slo_35_rules_json": _file_ref_entry(
+                    BASELINE_35F512C_SLO_35_EVAL_JSON_PATH
+                ),
+                "api01c_c40_isolated_diagnostic_json": _file_ref_entry(
+                    BASELINE_35F512C_API01C_DIAG_PATH
+                ),
             },
             "effective_runtime_configs": {
-                "g18_effective_runtime_config": _file_ref_entry(BASELINE_35F512C_G18_EFFECTIVE_CONFIG_PATH),
-                "p1_p4_effective_runtime_config": _file_ref_entry(BASELINE_35F512C_PROBE_EFFECTIVE_CONFIG_PATH),
+                "g18_effective_runtime_config": _file_ref_entry(
+                    BASELINE_35F512C_G18_EFFECTIVE_CONFIG_PATH
+                ),
+                "p1_p4_effective_runtime_config": _file_ref_entry(
+                    BASELINE_35F512C_PROBE_EFFECTIVE_CONFIG_PATH
+                ),
             },
             "checksums_and_handover_index": {
-                "sha256sums_txt": _file_ref_entry(BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt"),
-                "t1c_handover_pack_json": _file_ref_entry(BASELINE_35F512C_T1C_HANDOVER_PATH),
-                "comparison_vs_bd99619_json": _file_ref_entry(BASELINE_35F512C_VS_BD99619_CMP_PATH),
+                "sha256sums_txt": _file_ref_entry(
+                    BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt"
+                ),
+                "t1c_handover_pack_json": _file_ref_entry(
+                    BASELINE_35F512C_T1C_HANDOVER_PATH
+                ),
+                "comparison_vs_bd99619_json": _file_ref_entry(
+                    BASELINE_35F512C_VS_BD99619_CMP_PATH
+                ),
             },
         },
         "separated_initial_run_bd99619": {
@@ -12668,33 +15274,52 @@ def build_t1c_35f512c_and_bd99619_separated_dispatch_dossier(
             "s1_35_slo_verdict": "34/35 PASS (sole slip API-01C p95 = 807.599 ms > 800.0 ms)",
             "api_01c_c40_p95_ms": 807.599,
             "raw_json_files": {
-                "official_g18_s1_benchmark_raw_json": _file_ref_entry(BASELINE_BD99619_G18_RAW_JSON_PATH),
-                "p1_p4_s1_short_probe_raw_json": _file_ref_entry(BASELINE_BD99619_PROBE_RAW_JSON_PATH),
-                "g18_reconcile_summary_json": _file_ref_entry(BASELINE_BD99619_G18_RECONCILE_JSON_PATH),
-                "evaluate_s1_slo_35_rules_json": _file_ref_entry(BASELINE_BD99619_SLO_35_EVAL_JSON_PATH),
+                "official_g18_s1_benchmark_raw_json": _file_ref_entry(
+                    BASELINE_BD99619_G18_RAW_JSON_PATH
+                ),
+                "p1_p4_s1_short_probe_raw_json": _file_ref_entry(
+                    BASELINE_BD99619_PROBE_RAW_JSON_PATH
+                ),
+                "g18_reconcile_summary_json": _file_ref_entry(
+                    BASELINE_BD99619_G18_RECONCILE_JSON_PATH
+                ),
+                "evaluate_s1_slo_35_rules_json": _file_ref_entry(
+                    BASELINE_BD99619_SLO_35_EVAL_JSON_PATH
+                ),
             },
             "effective_runtime_configs": {
                 "g18_effective_runtime_config": _file_ref_entry(
                     BASELINE_BD99619_EVIDENCE_DIR / "effective-runtime-config-g18.json"
                 ),
                 "p1_p4_effective_runtime_config": _file_ref_entry(
-                    BASELINE_BD99619_EVIDENCE_DIR / "05-p1-p4-effective-runtime-config.json"
+                    BASELINE_BD99619_EVIDENCE_DIR
+                    / "05-p1-p4-effective-runtime-config.json"
                 ),
             },
             "checksums_and_handover_index": {
-                "g18_sha256sums_txt": _file_ref_entry(BASELINE_BD99619_EVIDENCE_DIR / "SHA256SUMS.txt"),
+                "g18_sha256sums_txt": _file_ref_entry(
+                    BASELINE_BD99619_EVIDENCE_DIR / "SHA256SUMS.txt"
+                ),
                 "g03_g05_and_migration_sha256sums_txt": _file_ref_entry(
                     BASELINE_BD99619_RECEIPTS_DIR / "SHA256SUMS.txt"
                 ),
-                "t1c_handover_pack_json": _file_ref_entry(BASELINE_BD99619_T1C_HANDOVER_PATH),
-                "t1b_focused_comparison_vs_602eb0e_json": _file_ref_entry(BASELINE_BD99619_T1B_COMPARISON_PATH),
+                "t1c_handover_pack_json": _file_ref_entry(
+                    BASELINE_BD99619_T1C_HANDOVER_PATH
+                ),
+                "t1b_focused_comparison_vs_602eb0e_json": _file_ref_entry(
+                    BASELINE_BD99619_T1B_COMPARISON_PATH
+                ),
             },
         },
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(dossier, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(dossier, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return dossier
 
 
@@ -12714,7 +15339,9 @@ def assess_post_35f512c_candidate_staging_readiness(
 ) -> dict[str, Any]:
     """Prepare conditional Staging acceptance readiness for a post-`35f512c` candidate digest (e.g. `caf6a8ef...`), strictly gated on fresh T1C receipt and Owner 4-field approval without mutating active `d3e35f81` files."""
     clean_digest = str(candidate_digest or "").strip()
-    eff_profile = str(target_configuration_profile or BASELINE_35F512C_RESOURCE_PROFILE).strip()
+    eff_profile = str(
+        target_configuration_profile or BASELINE_35F512C_RESOURCE_PROFILE
+    ).strip()
     eff_spec_path = thresholds_path or DEFAULT_P4_S1_SLO_SPEC_PATH
     dual_imm = verify_baseline_35f512c_and_bd99619_immutability()
 
@@ -12749,9 +15376,13 @@ def assess_post_35f512c_candidate_staging_readiness(
         and gate_eval.get("measurement_allowed") is True
     )
 
-    short_dig = clean_digest.split("sha256:")[-1][:8] if "sha256:" in clean_digest else "cand"
+    short_dig = (
+        clean_digest.split("sha256:")[-1][:8] if "sha256:" in clean_digest else "cand"
+    )
     planned_rec_dir = f"deploy/ops/evidence/p4-candidate-{short_dig}-capped-20261117"
-    planned_g18_dir = f"deploy/ops/evidence/p4-g18-acceptance-{short_dig}-capped-20261117"
+    planned_g18_dir = (
+        f"deploy/ops/evidence/p4-g18-acceptance-{short_dig}-capped-20261117"
+    )
 
     res: dict[str, Any] = {
         "schema_version": "cskh-p4-post-35f512c-candidate-staging-readiness-v1",
@@ -12766,16 +15397,24 @@ def assess_post_35f512c_candidate_staging_readiness(
                 else None
             ),
             "target_configuration_profile": eff_profile,
-            "config_spec_sha256": sig_state["requested_four_fields"]["config_spec_sha256"],
+            "config_spec_sha256": sig_state["requested_four_fields"][
+                "config_spec_sha256"
+            ],
             "slo_spec_sha256": sig_state["requested_four_fields"]["slo_spec_sha256"],
-            "runner_sha256": sig_state["runtime_runner_verification"]["actual_sha256_lf"],
+            "runner_sha256": sig_state["runtime_runner_verification"][
+                "actual_sha256_lf"
+            ],
             "runner_verified": sig_state["runtime_runner_verification"]["verified"],
         },
         "active_d3e35f81_governance_files_preserved": {
             "active_approval_path": "deploy/release/p4-s1-slo-approval.json",
-            "active_approval_sha256": sig_state["signed_four_fields_on_disk"]["approval_doc_sha256"],
+            "active_approval_sha256": sig_state["signed_four_fields_on_disk"][
+                "approval_doc_sha256"
+            ],
             "active_t1c_receipt_path": "deploy/release/t1c-candidate-confirmation-receipt.json",
-            "active_t1c_receipt_sha256": sig_state["signed_four_fields_on_disk"]["t1c_receipt_sha256"],
+            "active_t1c_receipt_sha256": sig_state["signed_four_fields_on_disk"][
+                "t1c_receipt_sha256"
+            ],
         },
         "signature_and_t1c_validity_for_candidate": {
             "t1c_receipt_valid_for_candidate": sig_state["t1c_receipt_valid"],
@@ -12785,7 +15424,9 @@ def assess_post_35f512c_candidate_staging_readiness(
             "changes_vs_active_signature": sig_state["changes_vs_existing_signature"],
             "re_signoff_required": sig_state["re_signoff_required"],
         },
-        "prepared_owner_4_field_proposal": sig_state["new_owner_proposal_if_re_signoff_required"],
+        "prepared_owner_4_field_proposal": sig_state[
+            "new_owner_proposal_if_re_signoff_required"
+        ],
         "g03_g05_and_pre_measurement_gate": gate_eval,
         "ready_for_staging_acceptance_execution": ready_to_execute,
         "gate_status": (
@@ -12807,7 +15448,11 @@ def assess_post_35f512c_candidate_staging_readiness(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(res, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return res
 
 
@@ -12833,7 +15478,9 @@ def _is_non_placeholder_str(val: Any) -> bool:
     return not any(tok in low for tok in bad_tokens)
 
 
-def _parse_iso8601_utc(ts_raw: Any, *, require_timezone: bool = False) -> datetime | None:
+def _parse_iso8601_utc(
+    ts_raw: Any, *, require_timezone: bool = False
+) -> datetime | None:
     if not _is_non_placeholder_str(ts_raw):
         return None
     s = str(ts_raw).strip()
@@ -12859,7 +15506,9 @@ def _max_iso8601_utc(*values: Any, require_timezone: bool = False) -> datetime |
             flat.append(item)
     parsed = [
         dt
-        for dt in (_parse_iso8601_utc(v, require_timezone=require_timezone) for v in flat)
+        for dt in (
+            _parse_iso8601_utc(v, require_timezone=require_timezone) for v in flat
+        )
         if dt is not None
     ]
     return max(parsed) if parsed else None
@@ -12874,7 +15523,11 @@ def _strip_hashes_for_phone_scan(txt: str) -> str:
 
 def _extract_g07_upload_verification_timestamps(off_doc: dict[str, Any]) -> list[Any]:
     """Collect every applicable G07 upload, remote checksum readback, and retention confirmation timestamp (`F-G24-05`)."""
-    ret_sec = off_doc.get("retention_policy") if isinstance(off_doc.get("retention_policy"), dict) else {}
+    ret_sec = (
+        off_doc.get("retention_policy")
+        if isinstance(off_doc.get("retention_policy"), dict)
+        else {}
+    )
     return [
         off_doc.get("verified_at_utc"),
         off_doc.get("uploaded_at_utc"),
@@ -12907,7 +15560,11 @@ def _extract_g07_escrow_verification_timestamps(esc_doc: dict[str, Any]) -> list
 def _extract_g19_verification_timestamps(wh_doc: dict[str, Any]) -> list[Any]:
     """Collect every applicable G19 dispatch, receipt, and operator channel-arrival confirmation timestamp (`F-G24-05`)."""
     rec_sec = wh_doc.get("receipt") if isinstance(wh_doc.get("receipt"), dict) else {}
-    env_sec = wh_doc.get("alert_envelope") if isinstance(wh_doc.get("alert_envelope"), dict) else {}
+    env_sec = (
+        wh_doc.get("alert_envelope")
+        if isinstance(wh_doc.get("alert_envelope"), dict)
+        else {}
+    )
     return [
         wh_doc.get("received_at_utc"),
         wh_doc.get("operator_confirmed_received_at_utc"),
@@ -12960,14 +15617,21 @@ def evaluate_priority_open_ops_gates(
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     """Deterministically evaluate and package priority operational gates `G07`, `G19`, `G22`, and `G24` (enforcing 9-night & 8-night timer reuse, 14d/8w/3m retention, offsite checksum + independent key escrow, approved webhook HTTP 2xx + channel arrival confirmation, isolated Staging UAT F01-F30 on locked digest with 4 role signatures, and 10/10 SOP items + G24 SOP sign-off strictly AFTER live G07 & G19)."""
-    eff_timer_path = eight_night_timer_receipt_path or (REPO_ROOT / LOCKED_EIGHT_NIGHT_TIMER_PROOF_REL_PATH)
-    eff_nine_path = nine_night_timer_receipt_path or (REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH)
-    eff_offsite_env = offsite_backup_env_path or Path("/etc/crm-cskh/offsite-backup.env")
+    eff_timer_path = eight_night_timer_receipt_path or (
+        REPO_ROOT / LOCKED_EIGHT_NIGHT_TIMER_PROOF_REL_PATH
+    )
+    eff_nine_path = nine_night_timer_receipt_path or (
+        REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
+    )
+    eff_offsite_env = offsite_backup_env_path or Path(
+        "/etc/crm-cskh/offsite-backup.env"
+    )
     eff_alert_env = alerting_env_path or Path("/etc/crm-cskh/alerting.env")
     clean_locked = str(locked_release_digest).strip() if locked_release_digest else ""
     eff_locked_digest = (
         clean_locked
-        if clean_locked and clean_locked.upper() not in ("UNDECIDED", "NOT_YET_LOCKED", "PENDING")
+        if clean_locked
+        and clean_locked.upper() not in ("UNDECIDED", "NOT_YET_LOCKED", "PENDING")
         else None
     )
 
@@ -12975,17 +15639,23 @@ def evaluate_priority_open_ops_gates(
     g07_errors: list[str] = []
     timer_sha: str | None = None
     if eff_timer_path.is_file():
-        timer_sha = hashlib.sha256(eff_timer_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        timer_sha = hashlib.sha256(
+            eff_timer_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if timer_sha != LOCKED_EIGHT_NIGHT_TIMER_PROOF_SHA256:
             g07_errors.append(
                 f"eight_night_timer_sha256_mismatch:expected={LOCKED_EIGHT_NIGHT_TIMER_PROOF_SHA256}:got={timer_sha}"
             )
     else:
-        g07_errors.append(f"missing_eight_night_timer_proof:{eff_timer_path.as_posix()}")
+        g07_errors.append(
+            f"missing_eight_night_timer_proof:{eff_timer_path.as_posix()}"
+        )
 
     nine_timer_sha: str | None = None
     if eff_nine_path.is_file():
-        nine_timer_sha = hashlib.sha256(eff_nine_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        nine_timer_sha = hashlib.sha256(
+            eff_nine_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if nine_timer_sha != LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256:
             g07_errors.append(
                 f"nine_night_timer_sha256_mismatch:expected={LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256}:got={nine_timer_sha}"
@@ -13000,10 +15670,20 @@ def evaluate_priority_open_ops_gates(
         loc_lbl = env_map.get("CSKH_OFFSITE_LOCATION_LABEL", "")
         dest_host = env_map.get("CSKH_OFFSITE_DESTINATION_HOST_OR_BUCKET", "")
         dom_att = env_map.get("CSKH_OFFSITE_FAILURE_DOMAIN_ATTESTATION", "")
-        up_cmd = env_map.get("CSKH_OFFSITE_UPLOAD_CMD", "") or env_map.get("CSKH_OFFSITE_TARGET_DIR", "")
+        up_cmd = env_map.get("CSKH_OFFSITE_UPLOAD_CMD", "") or env_map.get(
+            "CSKH_OFFSITE_TARGET_DIR", ""
+        )
         if "CSKH_RETENTION_14D_8W_3M_CONFIRMED" in env_map:
-            env_ret_confirmed = env_map["CSKH_RETENTION_14D_8W_3M_CONFIRMED"].strip().lower() in ("true", "1", "yes")
-        if all(_is_non_placeholder_str(x) for x in (loc_lbl, dest_host, dom_att, up_cmd)) and "103.77.208.186" not in dest_host:
+            env_ret_confirmed = env_map[
+                "CSKH_RETENTION_14D_8W_3M_CONFIRMED"
+            ].strip().lower() in ("true", "1", "yes")
+        if (
+            all(
+                _is_non_placeholder_str(x)
+                for x in (loc_lbl, dest_host, dom_att, up_cmd)
+            )
+            and "103.77.208.186" not in dest_host
+        ):
             offsite_env_ok = True
         else:
             g07_errors.append("invalid_or_same_host_offsite_backup_env")
@@ -13013,20 +15693,33 @@ def evaluate_priority_open_ops_gates(
     offsite_receipt_ok = False
     g07_offsite_ts: datetime | None = None
     off_ret_confirmed: bool | None = None
-    if offsite_upload_receipt_path is not None and offsite_upload_receipt_path.is_file():
-        off_doc = json.loads(offsite_upload_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    if (
+        offsite_upload_receipt_path is not None
+        and offsite_upload_receipt_path.is_file()
+    ):
+        off_doc = json.loads(
+            offsite_upload_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         arch_sha = str(off_doc.get("archive_sha256") or "")
         rem_sha = str(
             off_doc.get("offsite_sha256")
             or off_doc.get("remote_verified_sha256")
-            or (arch_sha if off_doc.get("status") == "OFFSITE_COPY_HASH_VERIFIED" else "")
+            or (
+                arch_sha
+                if off_doc.get("status") == "OFFSITE_COPY_HASH_VERIFIED"
+                else ""
+            )
         )
         g07_offsite_ts = _max_iso8601_utc(
             _extract_g07_upload_verification_timestamps(off_doc),
             require_timezone=True,
         )
         if "retention_14d_8w_3m_confirmed" in off_doc:
-            off_ret_confirmed = bool(off_doc.get("retention_14d_8w_3m_confirmed") is True)
+            off_ret_confirmed = bool(
+                off_doc.get("retention_14d_8w_3m_confirmed") is True
+            )
         elif str(off_doc.get("retention_policy") or "").strip() == "14d/8w/3m":
             off_ret_confirmed = True
         periodic_ok = bool(
@@ -13057,15 +15750,20 @@ def evaluate_priority_open_ops_gates(
     g07_escrow_ts: datetime | None = None
     esc_ret_confirmed: bool | None = None
     if key_escrow_receipt_path is not None and key_escrow_receipt_path.is_file():
-        esc_doc = json.loads(key_escrow_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        esc_doc = json.loads(
+            key_escrow_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         g07_escrow_ts = _max_iso8601_utc(
             _extract_g07_escrow_verification_timestamps(esc_doc),
             require_timezone=True,
         )
         if "retention_14d_8w_3m_confirmed" in esc_doc:
-            esc_ret_confirmed = bool(esc_doc.get("retention_14d_8w_3m_confirmed") is True)
+            esc_ret_confirmed = bool(
+                esc_doc.get("retention_14d_8w_3m_confirmed") is True
+            )
         escrow_verified_flag = bool(
-            esc_doc.get("escrow_verified") is True or esc_doc.get("status") == "SEPARATE_KEY_ESCROW_VERIFIED"
+            esc_doc.get("escrow_verified") is True
+            or esc_doc.get("status") == "SEPARATE_KEY_ESCROW_VERIFIED"
         )
         disjoint_flag = bool(
             esc_doc.get("disjoint_from_vps_and_offsite") is True
@@ -13081,7 +15779,12 @@ def evaluate_priority_open_ops_gates(
         site_key_flag = bool(esc_doc.get("site_encryption_key_escrowed") is True)
         no_raw_key_leak = esc_doc.get("raw_key_material_stored_in_receipt") is not True
         escrow_vault_and_keys_ok = bool(
-            escrow_verified_flag and disjoint_flag and bk_key_flag and site_key_flag and no_raw_key_leak and g07_escrow_ts is not None
+            escrow_verified_flag
+            and disjoint_flag
+            and bk_key_flag
+            and site_key_flag
+            and no_raw_key_leak
+            and g07_escrow_ts is not None
         )
         escrow_custodian_ok = _is_non_placeholder_str(
             esc_doc.get("custodian_signed_by") or esc_doc.get("custodian_confirmed_by")
@@ -13093,9 +15796,15 @@ def evaluate_priority_open_ops_gates(
     else:
         g07_errors.append("missing_independent_key_escrow_receipt")
 
-    ret_flags = [x for x in (env_ret_confirmed, off_ret_confirmed, esc_ret_confirmed) if x is not None]
+    ret_flags = [
+        x
+        for x in (env_ret_confirmed, off_ret_confirmed, esc_ret_confirmed)
+        if x is not None
+    ]
     retention_14d_8w_3m_verified = bool(ret_flags and all(ret_flags))
-    if any(x is False for x in ret_flags) or (require_14d_8w_3m_confirmation and not retention_14d_8w_3m_verified):
+    if any(x is False for x in ret_flags) or (
+        require_14d_8w_3m_confirmation and not retention_14d_8w_3m_verified
+    ):
         g07_errors.append("owner_retention_policy_14d_8w_3m_not_confirmed")
 
     g07_missing_inputs: list[str] = []
@@ -13116,13 +15825,21 @@ def evaluate_priority_open_ops_gates(
             g07_missing_inputs.append(
                 "Kho lưu ký khóa độc lập (tách rời VPS và đích offsite) chứa `backup-key` & `encryption_key` kèm xác nhận của người giữ khóa (`custodian_signed_by`)."
             )
-    if not retention_14d_8w_3m_verified and (require_14d_8w_3m_confirmation or any(x is False for x in ret_flags)):
+    if not retention_14d_8w_3m_verified and (
+        require_14d_8w_3m_confirmation or any(x is False for x in ret_flags)
+    ):
         g07_missing_inputs.append(
             "Xác nhận của Owner về chính sách thời hạn lưu giữ GFS `14 ngày / 8 tuần / 3 tháng` (`retention_14d_8w_3m_confirmed = true`)."
         )
 
-    g07_passed = len(g07_errors) == 0 and offsite_env_ok and offsite_receipt_ok and escrow_ok
-    g07_verified_dt = max(dt for dt in (g07_offsite_ts, g07_escrow_ts) if dt is not None) if (g07_offsite_ts and g07_escrow_ts) else None
+    g07_passed = (
+        len(g07_errors) == 0 and offsite_env_ok and offsite_receipt_ok and escrow_ok
+    )
+    g07_verified_dt = (
+        max(dt for dt in (g07_offsite_ts, g07_escrow_ts) if dt is not None)
+        if (g07_offsite_ts and g07_escrow_ts)
+        else None
+    )
 
     # --- Gate G19 ---
     g19_errors: list[str] = []
@@ -13151,21 +15868,36 @@ def evaluate_priority_open_ops_gates(
     channel_arrival_ok = False
     g19_verified_dt: datetime | None = None
     if alert_webhook_receipt_path is not None and alert_webhook_receipt_path.is_file():
-        raw_wh_text = alert_webhook_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        raw_wh_text = (
+            alert_webhook_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         wh_doc = json.loads(raw_wh_text)
-        env_sec = wh_doc.get("alert_envelope") if isinstance(wh_doc.get("alert_envelope"), dict) else {}
-        rec_sec = wh_doc.get("receipt") if isinstance(wh_doc.get("receipt"), dict) else {}
+        env_sec = (
+            wh_doc.get("alert_envelope")
+            if isinstance(wh_doc.get("alert_envelope"), dict)
+            else {}
+        )
+        rec_sec = (
+            wh_doc.get("receipt") if isinstance(wh_doc.get("receipt"), dict) else {}
+        )
         http_st = int(wh_doc.get("http_status") or rec_sec.get("http_status") or 0)
         g19_sent_dt = _parse_iso8601_utc(
             wh_doc.get("sent_at_utc") or env_sec.get("timestamp_utc"),
             require_timezone=True,
         )
         g19_recv_dt = _parse_iso8601_utc(
-            wh_doc.get("received_at_utc") or wh_doc.get("operator_confirmed_received_at_utc"),
+            wh_doc.get("received_at_utc")
+            or wh_doc.get("operator_confirmed_received_at_utc"),
             require_timezone=True,
         )
         g19_ts_order_ok = True
-        if g19_sent_dt is not None and g19_recv_dt is not None and g19_recv_dt < g19_sent_dt:
+        if (
+            g19_sent_dt is not None
+            and g19_recv_dt is not None
+            and g19_recv_dt < g19_sent_dt
+        ):
             g19_ts_order_ok = False
             g19_errors.append(
                 f"g19_received_at_earlier_than_sent_at:received={g19_recv_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}<sent={g19_sent_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}"
@@ -13174,8 +15906,13 @@ def evaluate_priority_open_ops_gates(
             _extract_g19_verification_timestamps(wh_doc),
             require_timezone=True,
         )
-        alert_code_str = str(wh_doc.get("alert_code") or env_sec.get("alert_code") or "").strip()
-        if "channel_arrival_confirmed" in wh_doc or "channel_arrival_confirmed" in rec_sec:
+        alert_code_str = str(
+            wh_doc.get("alert_code") or env_sec.get("alert_code") or ""
+        ).strip()
+        if (
+            "channel_arrival_confirmed" in wh_doc
+            or "channel_arrival_confirmed" in rec_sec
+        ):
             chan_val = (
                 wh_doc.get("channel_arrival_confirmed")
                 if "channel_arrival_confirmed" in wh_doc
@@ -13193,8 +15930,14 @@ def evaluate_priority_open_ops_gates(
             wh_doc.get("zero_pii_and_secrets_verified") is True
             or (
                 rec_sec.get("status") == "DELIVERED"
-                and "<REDACTED_WEBHOOK_PATH>" in str(rec_sec.get("webhook_redacted") or "")
-                and len(health_tool.PHONE_RE.findall(_strip_hashes_for_phone_scan(raw_wh_text))) == 0
+                and "<REDACTED_WEBHOOK_PATH>"
+                in str(rec_sec.get("webhook_redacted") or "")
+                and len(
+                    health_tool.PHONE_RE.findall(
+                        _strip_hashes_for_phone_scan(raw_wh_text)
+                    )
+                )
+                == 0
             )
         )
         if (
@@ -13212,9 +15955,13 @@ def evaluate_priority_open_ops_gates(
 
     g19_missing_inputs: list[str] = []
     if not op_contact_ok:
-        g19_missing_inputs.append("Chỉ định người trực nhận cảnh báo (`CSKH_OPERATOR_CONTACT` trong `/etc/crm-cskh/alerting.env`).")
+        g19_missing_inputs.append(
+            "Chỉ định người trực nhận cảnh báo (`CSKH_OPERATOR_CONTACT` trong `/etc/crm-cskh/alerting.env`)."
+        )
     if not wh_url_ok:
-        g19_missing_inputs.append("Địa chỉ HTTPS Webhook đã được Owner phê duyệt (`CSKH_ALERT_WEBHOOK_URL` trong `/etc/crm-cskh/alerting.env`).")
+        g19_missing_inputs.append(
+            "Địa chỉ HTTPS Webhook đã được Owner phê duyệt (`CSKH_ALERT_WEBHOOK_URL` trong `/etc/crm-cskh/alerting.env`)."
+        )
     if not webhook_receipt_ok:
         g19_missing_inputs.append(
             "Biên nhận gửi `ALT-TEST-SYNTHETIC` qua HTTPS Webhook đã duyệt đạt `HTTP 2xx` (đã khử PII/bí mật) và xác nhận cảnh báo đã xuất hiện ở kênh nhận (`channel_arrival_confirmed = true`)."
@@ -13224,7 +15971,12 @@ def evaluate_priority_open_ops_gates(
             "Xác nhận cảnh báo `ALT-TEST-SYNTHETIC` đã xuất hiện ở kênh nhận (`channel_arrival_confirmed = true`) — mã `HTTP 2xx` đã thu thành công."
         )
 
-    g19_passed = len(g19_errors) == 0 and alert_env_ok and webhook_receipt_ok and channel_arrival_ok
+    g19_passed = (
+        len(g19_errors) == 0
+        and alert_env_ok
+        and webhook_receipt_ok
+        and channel_arrival_ok
+    )
 
     # --- Gate G22 ---
     g22_errors: list[str] = []
@@ -13237,8 +15989,15 @@ def evaluate_priority_open_ops_gates(
     if require_explicit_release_digest_lock and not eff_locked_digest:
         g22_errors.append("missing_owner_locked_release_digest")
 
-    if uat_f01_f30_signed_json_path is not None and uat_f01_f30_signed_json_path.is_file():
-        uat_doc = json.loads(uat_f01_f30_signed_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    if (
+        uat_f01_f30_signed_json_path is not None
+        and uat_f01_f30_signed_json_path.is_file()
+    ):
+        uat_doc = json.loads(
+            uat_f01_f30_signed_json_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         g22_sec = uat_doc.get("gate_g22_uat_f01_f30_and_role_signoff") or uat_doc
         tgt_sec = uat_doc.get("target_candidate_for_staging_uat") or {}
         raw_udig = (
@@ -13248,30 +16007,42 @@ def evaluate_priority_open_ops_gates(
         )
         if _is_non_placeholder_str(raw_udig):
             uat_digest_tested = str(raw_udig).strip()
-        raw_act_dig = g22_sec.get("actual_running_digest") or uat_doc.get("actual_running_digest")
+        raw_act_dig = g22_sec.get("actual_running_digest") or uat_doc.get(
+            "actual_running_digest"
+        )
         if eff_locked_digest:
             if uat_digest_tested != eff_locked_digest:
                 g22_errors.append(
                     f"uat_digest_mismatch_with_locked_release_digest:expected={eff_locked_digest}:got={uat_digest_tested}"
                 )
-            if _is_non_placeholder_str(raw_act_dig) and str(raw_act_dig).strip() != eff_locked_digest:
+            if (
+                _is_non_placeholder_str(raw_act_dig)
+                and str(raw_act_dig).strip() != eff_locked_digest
+            ):
                 g22_errors.append(
                     f"uat_actual_running_digest_mismatch:expected={eff_locked_digest}:got={str(raw_act_dig).strip()}"
                 )
-            iso_flag = g22_sec.get("isolated_staging_verified", uat_doc.get("isolated_staging_verified", True))
+            iso_flag = g22_sec.get(
+                "isolated_staging_verified",
+                uat_doc.get("isolated_staging_verified", True),
+            )
             if iso_flag is not True:
                 g22_errors.append("uat_not_executed_on_isolated_staging")
             else:
                 uat_isolated_staging_ok = uat_digest_tested == eff_locked_digest
         else:
-            uat_isolated_staging_ok = bool(g22_sec.get("isolated_staging_verified", True)) and not require_explicit_release_digest_lock
+            uat_isolated_staging_ok = (
+                bool(g22_sec.get("isolated_staging_verified", True))
+                and not require_explicit_release_digest_lock
+            )
 
         matrix = g22_sec.get("f01_to_f30_execution_matrix") or []
         expected_ids = {f"F{i:02d}" for i in range(1, 31)}
         passed_ids = {
             str(r.get("case_id"))
             for r in matrix
-            if isinstance(r, dict) and str(r.get("human_uat_verdict") or "").upper() == "PASS"
+            if isinstance(r, dict)
+            and str(r.get("human_uat_verdict") or "").upper() == "PASS"
         }
         failed_rows = [
             r
@@ -13294,13 +16065,24 @@ def evaluate_priority_open_ops_gates(
         passed_f_cases_count = len(expected_ids & passed_ids)
         missing_f_ids = sorted(expected_ids - passed_ids)
         if missing_f_ids:
-            g22_errors.append(f"uat_cases_not_human_passed:{','.join(missing_f_ids[:5])}:count={len(missing_f_ids)}")
+            g22_errors.append(
+                f"uat_cases_not_human_passed:{','.join(missing_f_ids[:5])}:count={len(missing_f_ids)}"
+            )
 
-        role_records = g22_sec.get("four_role_signoffs") or g22_sec.get("role_signoffs") or g22_sec.get("role_signoff_slots") or []
+        role_records = (
+            g22_sec.get("four_role_signoffs")
+            or g22_sec.get("role_signoffs")
+            or g22_sec.get("role_signoff_slots")
+            or []
+        )
         by_role: dict[str, dict[str, Any]] = {}
         for rr in role_records:
             if isinstance(rr, dict) and rr.get("role_id"):
-                norm_role = "TEAM_LEAD" if str(rr["role_id"]) == "LEADER" else str(rr["role_id"])
+                norm_role = (
+                    "TEAM_LEAD"
+                    if str(rr["role_id"]) == "LEADER"
+                    else str(rr["role_id"])
+                )
                 by_role[norm_role] = rr
         distinct_accounts: set[str] = set()
         distinct_human_names: set[str] = set()
@@ -13315,7 +16097,10 @@ def evaluate_priority_open_ops_gates(
             s_at = _parse_iso8601_utc(rr.get("signed_at"))
             if _is_non_placeholder_str(h_name):
                 distinct_human_names.add(str(h_name).strip().lower())
-            if _is_non_placeholder_str(f_acc) and str(f_acc).strip().lower() != "administrator":
+            if (
+                _is_non_placeholder_str(f_acc)
+                and str(f_acc).strip().lower() != "administrator"
+            ):
                 distinct_accounts.add(str(f_acc).strip().lower())
             if (
                 _is_non_placeholder_str(h_name)
@@ -13331,7 +16116,9 @@ def evaluate_priority_open_ops_gates(
         distinct_humans_count = len(distinct_human_names)
         if failed_rows and signed_roles_found:
             g22_errors.append("cannot_sign_off_while_uat_cases_failed")
-        if len(signed_roles_found) == 4 and (distinct_accounts_count < 4 or distinct_humans_count < 4):
+        if len(signed_roles_found) == 4 and (
+            distinct_accounts_count < 4 or distinct_humans_count < 4
+        ):
             g22_errors.append("four_roles_must_use_four_distinct_named_accounts")
     else:
         g22_errors.append("missing_four_role_signed_uat_f01_f30_dossier")
@@ -13342,9 +16129,13 @@ def evaluate_priority_open_ops_gates(
             "Quyết định chốt chính thức `digest` phát hành cuối cùng (`sha256:d3e35f81...` hoặc `sha256:caf6a8ef...` kèm biên nhận T1C & phê duyệt Owner tương ứng) để dựng Staging cô lập cho UAT."
         )
     elif eff_locked_digest and not uat_isolated_staging_ok:
-        g22_missing_inputs.append(f"Thực hiện UAT trên Staging cô lập khớp đúng digest phát hành đã chốt (`{eff_locked_digest}`).")
+        g22_missing_inputs.append(
+            f"Thực hiện UAT trên Staging cô lập khớp đúng digest phát hành đã chốt (`{eff_locked_digest}`)."
+        )
     if passed_f_cases_count < 30:
-        g22_missing_inputs.append(f"Kết quả nghiệm thu thực tế đạt `30/30` ca `F01–F30` trên Staging cô lập (hiện đạt `{passed_f_cases_count}/30`).")
+        g22_missing_inputs.append(
+            f"Kết quả nghiệm thu thực tế đạt `30/30` ca `F01–F30` trên Staging cô lập (hiện đạt `{passed_f_cases_count}/30`)."
+        )
     missing_roles = [r for r in G22_REQUIRED_FOUR_ROLES if r not in signed_roles_found]
     if missing_roles:
         g22_missing_inputs.append(
@@ -13355,12 +16146,18 @@ def evaluate_priority_open_ops_gates(
             "Bốn tài khoản Frappe riêng & bốn đại diện nhân sự độc lập (không dùng chung tài khoản hoặc `Administrator`) cho `BOD`, `Quản trị CRM`, `Trưởng nhóm`, và `Nhân viên`."
         )
 
-    g22_passed = len(g22_errors) == 0 and passed_f_cases_count == 30 and len(signed_roles_found) == 4
+    g22_passed = (
+        len(g22_errors) == 0
+        and passed_f_cases_count == 30
+        and len(signed_roles_found) == 4
+    )
 
     # --- Gate G24 (Strictly gated on live G07 == PASS and G19 == PASS + 10/10 SOP items) ---
     g24_errors: list[str] = []
     if not (g07_passed and g19_passed):
-        g24_errors.append("prerequisite_live_g07_offsite_and_g19_alerting_must_pass_before_g24_signoff")
+        g24_errors.append(
+            "prerequisite_live_g07_offsite_and_g19_alerting_must_pass_before_g24_signoff"
+        )
 
     g24_signed_dt: datetime | None = None
     sop_completed_items: int | None = None
@@ -13368,9 +16165,18 @@ def evaluate_priority_open_ops_gates(
     g24_owner_desig_ok = False
     g24_ssh_access_ok = False
     g24_owner_countersig_ok = False
-    if sop_handover_signed_json_path is not None and sop_handover_signed_json_path.is_file():
-        sop_doc = json.loads(sop_handover_signed_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-        g24_sec = sop_doc.get("gate_g24_primary_operator_sop_handover_record") or sop_doc
+    if (
+        sop_handover_signed_json_path is not None
+        and sop_handover_signed_json_path.is_file()
+    ):
+        sop_doc = json.loads(
+            sop_handover_signed_json_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        g24_sec = (
+            sop_doc.get("gate_g24_primary_operator_sop_handover_record") or sop_doc
+        )
         op_info = g24_sec.get("primary_on_call_operator") or {}
         sigs = g24_sec.get("signatures") or {}
         g24_signed_dt = _parse_iso8601_utc(
@@ -13384,19 +16190,27 @@ def evaluate_priority_open_ops_gates(
             sop_completed_items = 10
         elif isinstance(g24_sec.get("sop_checklist_items"), list):
             sop_completed_items = sum(
-                1 for it in g24_sec["sop_checklist_items"] if isinstance(it, dict) and it.get("completed") is True
+                1
+                for it in g24_sec["sop_checklist_items"]
+                if isinstance(it, dict) and it.get("completed") is True
             )
 
         if (sop_completed_items is not None and sop_completed_items < 10) or (
             require_10_of_10_sop_items and sop_completed_items != 10
         ):
-            g24_errors.append(f"sop_10_of_10_items_not_completed:got={sop_completed_items}")
+            g24_errors.append(
+                f"sop_10_of_10_items_not_completed:got={sop_completed_items}"
+            )
 
         # F-G24-01: Explicit Owner designation evidence (zero implicit default)
         owner_desig_sec = (
             g24_sec.get("owner_designation")
             if isinstance(g24_sec.get("owner_designation"), dict)
-            else (op_info.get("owner_designation") if isinstance(op_info.get("owner_designation"), dict) else {})
+            else (
+                op_info.get("owner_designation")
+                if isinstance(op_info.get("owner_designation"), dict)
+                else {}
+            )
         )
         desig_by = str(
             owner_desig_sec.get("designated_by")
@@ -13425,7 +16239,9 @@ def evaluate_priority_open_ops_gates(
             and owner_desig_sec.get("owner_designation_verified") is not False
         )
         if require_owner_designation_evidence and not g24_owner_desig_ok:
-            g24_errors.append("missing_or_unverified_owner_designation_evidence_for_primary_operator")
+            g24_errors.append(
+                "missing_or_unverified_owner_designation_evidence_for_primary_operator"
+            )
 
         # F-G24-02: SSH public key/fingerprint verified against authorized_keys on target VPS & SSH account
         ssh_ver_sec = (
@@ -13437,8 +16253,14 @@ def evaluate_priority_open_ops_gates(
                 else {}
             )
         )
-        ssh_vps = str(ssh_ver_sec.get("designated_vps_host") or op_info.get("vps_host") or "").strip()
-        ssh_acct = str(ssh_ver_sec.get("designated_ssh_account") or op_info.get("ssh_account") or "").strip()
+        ssh_vps = str(
+            ssh_ver_sec.get("designated_vps_host") or op_info.get("vps_host") or ""
+        ).strip()
+        ssh_acct = str(
+            ssh_ver_sec.get("designated_ssh_account")
+            or op_info.get("ssh_account")
+            or ""
+        ).strip()
         ssh_ver_flag = (
             op_info.get("ssh_access_verified")
             if "ssh_access_verified" in op_info
@@ -13451,7 +16273,9 @@ def evaluate_priority_open_ops_gates(
             and op_info.get("authorized_keys_verified_on_host") is not False
         )
         if require_ssh_access_verification and not g24_ssh_access_ok:
-            g24_errors.append("ssh_access_not_verified_against_authorized_keys_on_target_vps_and_account")
+            g24_errors.append(
+                "ssh_access_not_verified_against_authorized_keys_on_target_vps_and_account"
+            )
 
         if (
             _is_non_placeholder_str(op_info.get("full_name"))
@@ -13462,7 +16286,12 @@ def evaluate_priority_open_ops_gates(
             and g24_signed_dt is not None
         ):
             op_identity_and_sig_ok = True
-            if g07_passed and g19_passed and g07_verified_dt is not None and g19_verified_dt is not None:
+            if (
+                g07_passed
+                and g19_passed
+                and g07_verified_dt is not None
+                and g19_verified_dt is not None
+            ):
                 prereq_latest = max(g07_verified_dt, g19_verified_dt)
                 if g24_signed_dt <= prereq_latest:
                     op_identity_and_sig_ok = False
@@ -13470,36 +16299,55 @@ def evaluate_priority_open_ops_gates(
                         f"g24_signed_not_strictly_after_live_g07_g19_operational:signed_at={g24_signed_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}:prereq_at={prereq_latest.strftime('%Y-%m-%dT%H:%M:%SZ')}"
                     )
         else:
-            g24_errors.append("incomplete_primary_on_call_operator_identity_or_signature")
+            g24_errors.append(
+                "incomplete_primary_on_call_operator_identity_or_signature"
+            )
 
         # F-G24-03: Owner / T0 counter-signature required per docs/p4/operations-sop.md §7.2 (Secondary Operator remains optional)
         own_sig = sigs.get("owner_t0_approval_signature")
-        own_dt = _parse_iso8601_utc(sigs.get("owner_t0_approved_at"), require_timezone=True)
+        own_dt = _parse_iso8601_utc(
+            sigs.get("owner_t0_approved_at"), require_timezone=True
+        )
         if _is_non_placeholder_str(own_sig) and own_dt is not None:
             own_time_ok = True
-            if g07_passed and g19_passed and g07_verified_dt is not None and g19_verified_dt is not None:
+            if (
+                g07_passed
+                and g19_passed
+                and g07_verified_dt is not None
+                and g19_verified_dt is not None
+            ):
                 prereq_latest = max(g07_verified_dt, g19_verified_dt)
                 if own_dt <= prereq_latest:
                     own_time_ok = False
-                    g24_errors.append("owner_t0_countersigned_not_strictly_after_live_g07_g19")
+                    g24_errors.append(
+                        "owner_t0_countersigned_not_strictly_after_live_g07_g19"
+                    )
             if g24_signed_dt is not None and own_dt < g24_signed_dt:
                 own_time_ok = False
-                g24_errors.append("owner_t0_countersigned_before_primary_operator_signature")
+                g24_errors.append(
+                    "owner_t0_countersigned_before_primary_operator_signature"
+                )
             g24_owner_countersig_ok = own_time_ok
         elif require_owner_countersignature:
-            g24_errors.append("missing_or_invalid_owner_t0_countersignature_per_sop_7_2")
+            g24_errors.append(
+                "missing_or_invalid_owner_t0_countersignature_per_sop_7_2"
+            )
     else:
         g24_errors.append("missing_primary_oncall_signed_sop_handover_record")
 
     eff_sop_count = sop_completed_items if sop_completed_items is not None else 9
     g24_missing_inputs: list[str] = []
     if not (g07_passed and g19_passed):
-        prereq_waiting = [g for g, ok in (("G07", g07_passed), ("G19", g19_passed)) if not ok]
+        prereq_waiting = [
+            g for g, ok in (("G07", g07_passed), ("G19", g19_passed)) if not ok
+        ]
         g24_missing_inputs.append(
             f"Điều kiện tiên quyết bắt buộc: `{', '.join(prereq_waiting)}` phải vận hành thực tế (`PASS`) trước khi nghiệm thu mục SOP thứ 10 và ký bàn giao `G24`."
         )
     if eff_sop_count < 10:
-        g24_missing_inputs.append(f"Hoàn tất mục SOP còn lại để đạt đủ `10/10` mục SOP (hiện đạt `{eff_sop_count}/10`).")
+        g24_missing_inputs.append(
+            f"Hoàn tất mục SOP còn lại để đạt đủ `10/10` mục SOP (hiện đạt `{eff_sop_count}/10`)."
+        )
     if require_owner_designation_evidence and not g24_owner_desig_ok:
         g24_missing_inputs.append(
             "Bằng chứng chỉ định **Người trực chính** từ Owner (`owner_designated_by`, `owner_designated_at`, `owner_designation_ref`; không mặc định tự điền)."
@@ -13529,13 +16377,19 @@ def evaluate_priority_open_ops_gates(
         "schema_version": "cskh-p4-priority-open-ops-gates-evaluation-v1",
         "evaluated_at_utc": utc_now_iso(),
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
-        "all_four_ops_gates_passed": bool(g07_passed and g19_passed and g22_passed and g24_passed),
+        "all_four_ops_gates_passed": bool(
+            g07_passed and g19_passed and g22_passed and g24_passed
+        ),
         "gates": {
             "G07": {
-                "status": "PASS" if g07_passed else "BLOCKED_AWAITING_OWNER_OFFSITE_ENV_AND_KEY_ESCROW",
-                "nine_night_timer_proof_reused": nine_timer_sha == LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256,
+                "status": "PASS"
+                if g07_passed
+                else "BLOCKED_AWAITING_OWNER_OFFSITE_ENV_AND_KEY_ESCROW",
+                "nine_night_timer_proof_reused": nine_timer_sha
+                == LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256,
                 "nine_night_timer_proof_sha256": nine_timer_sha,
-                "eight_night_timer_proof_reused": timer_sha == LOCKED_EIGHT_NIGHT_TIMER_PROOF_SHA256,
+                "eight_night_timer_proof_reused": timer_sha
+                == LOCKED_EIGHT_NIGHT_TIMER_PROOF_SHA256,
                 "eight_night_timer_proof_sha256": timer_sha,
                 "retention_14d_8w_3m_confirmed": retention_14d_8w_3m_verified,
                 "offsite_env_verified": offsite_env_ok,
@@ -13545,7 +16399,9 @@ def evaluate_priority_open_ops_gates(
                 "errors": g07_errors,
             },
             "G19": {
-                "status": "PASS" if g19_passed else "BLOCKED_AWAITING_OWNER_APPROVED_WEBHOOK",
+                "status": "PASS"
+                if g19_passed
+                else "BLOCKED_AWAITING_OWNER_APPROVED_WEBHOOK",
                 "alerting_env_verified": alert_env_ok,
                 "approved_webhook_receipt_verified": webhook_receipt_ok,
                 "channel_arrival_confirmed": channel_arrival_ok,
@@ -13553,7 +16409,9 @@ def evaluate_priority_open_ops_gates(
                 "errors": g19_errors,
             },
             "G22": {
-                "status": "PASS" if g22_passed else "BLOCKED_AWAITING_4_ROLE_SIGNED_UAT_F01_F30",
+                "status": "PASS"
+                if g22_passed
+                else "BLOCKED_AWAITING_4_ROLE_SIGNED_UAT_F01_F30",
                 "locked_release_digest_required": eff_locked_digest,
                 "uat_digest_tested": uat_digest_tested,
                 "isolated_staging_digest_matched": uat_isolated_staging_ok,
@@ -13581,8 +16439,12 @@ def evaluate_priority_open_ops_gates(
                     )
                 ),
                 "prerequisite_g07_and_g19_live": bool(g07_passed and g19_passed),
-                "g07_verified_at_utc": g07_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g07_verified_dt else None,
-                "g19_verified_at_utc": g19_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g19_verified_dt else None,
+                "g07_verified_at_utc": g07_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if g07_verified_dt
+                else None,
+                "g19_verified_at_utc": g19_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if g19_verified_dt
+                else None,
                 "both_prerequisites_verified_at_utc": both_prereq_iso,
                 "owner_designation_verified": g24_owner_desig_ok,
                 "ssh_access_verified": g24_ssh_access_ok,
@@ -13599,7 +16461,11 @@ def evaluate_priority_open_ops_gates(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(result, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return result
 
 
@@ -13616,7 +16482,9 @@ def verify_ops_118f7b9_checklist_immutability() -> dict[str, Any]:
         sums_sha = hashlib.sha256(raw_sums).hexdigest()
         checked += 1
         if sums_sha != BASELINE_118F7B9_SHA256SUMS:
-            errors.append(f"sha256_mismatch_118f7b9_sums:expected={BASELINE_118F7B9_SHA256SUMS}:got={sums_sha}")
+            errors.append(
+                f"sha256_mismatch_118f7b9_sums:expected={BASELINE_118F7B9_SHA256SUMS}:got={sums_sha}"
+            )
         for ln in raw_sums.decode("utf-8").splitlines():
             if not ln.strip():
                 continue
@@ -13628,13 +16496,19 @@ def verify_ops_118f7b9_checklist_immutability() -> dict[str, Any]:
             act_s = hashlib.sha256(fp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             checked += 1
             if act_s != exp_s:
-                errors.append(f"sha256_mismatch_118f7b9_entry:{fname}:expected={exp_s}:got={act_s}")
+                errors.append(
+                    f"sha256_mismatch_118f7b9_entry:{fname}:expected={exp_s}:got={act_s}"
+                )
 
     chk_sha: str | None = None
     if BASELINE_118F7B9_CHECKLIST_PATH.is_file():
-        chk_sha = hashlib.sha256(BASELINE_118F7B9_CHECKLIST_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        chk_sha = hashlib.sha256(
+            BASELINE_118F7B9_CHECKLIST_PATH.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if chk_sha != BASELINE_118F7B9_CHECKLIST_SHA256:
-            errors.append(f"sha256_mismatch_118f7b9_checklist:expected={BASELINE_118F7B9_CHECKLIST_SHA256}:got={chk_sha}")
+            errors.append(
+                f"sha256_mismatch_118f7b9_checklist:expected={BASELINE_118F7B9_CHECKLIST_SHA256}:got={chk_sha}"
+            )
     else:
         errors.append("missing_118f7b9_checklist_json")
 
@@ -13666,7 +16540,9 @@ def build_single_consolidated_owner_request_from_118f7b9(
     """Build a single consolidated Owner (T0) input request grounded in Ops commit `118f7b9` (`05-priority-g07-g19-g22-g24-evaluation-and-owner-checklist.json`), ready for incremental gate-by-gate execution."""
     imm_118 = verify_ops_118f7b9_checklist_immutability()
     if not imm_118["immutable_verified"]:
-        raise RuntimeError(f"Ops 118f7b9 checklist immutability failed: {imm_118['errors']}")
+        raise RuntimeError(
+            f"Ops 118f7b9 checklist immutability failed: {imm_118['errors']}"
+        )
 
     base_chk = build_consolidated_owner_open_gates_input_checklist(
         etc_crm_cskh_exists=etc_crm_cskh_exists,
@@ -13744,7 +16620,11 @@ def build_single_consolidated_owner_request_from_118f7b9(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(req_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        out_json.write_text(
+            json.dumps(req_doc, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return req_doc
 
 
@@ -13761,7 +16641,9 @@ def verify_ops_a8762d0_immutability() -> dict[str, Any]:
         top_sums_sha = hashlib.sha256(raw_top).hexdigest()
         checked += 1
         if top_sums_sha != BASELINE_A8762D0_TOP_SHA256SUMS:
-            errors.append(f"sha256_mismatch_a8762d0_top_sums:expected={BASELINE_A8762D0_TOP_SHA256SUMS}:got={top_sums_sha}")
+            errors.append(
+                f"sha256_mismatch_a8762d0_top_sums:expected={BASELINE_A8762D0_TOP_SHA256SUMS}:got={top_sums_sha}"
+            )
 
     for sf in sorted(BASELINE_A8762D0_DIR.rglob("SHA256SUMS.txt")):
         for ln in sf.read_text(encoding="utf-8").splitlines():
@@ -13775,22 +16657,32 @@ def verify_ops_a8762d0_immutability() -> dict[str, Any]:
             act_s = hashlib.sha256(fp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             checked += 1
             if act_s != exp_s:
-                errors.append(f"sha256_mismatch_a8762d0_entry:{sf.parent.name}/{fname}:expected={exp_s}:got={act_s}")
+                errors.append(
+                    f"sha256_mismatch_a8762d0_entry:{sf.parent.name}/{fname}:expected={exp_s}:got={act_s}"
+                )
 
     nine_path = REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
     nine_sha: str | None = None
     if nine_path.is_file():
-        nine_sha = hashlib.sha256(nine_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        nine_sha = hashlib.sha256(
+            nine_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if nine_sha != LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256:
-            errors.append(f"sha256_mismatch_nine_night_timer_proof:expected={LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256}:got={nine_sha}")
+            errors.append(
+                f"sha256_mismatch_nine_night_timer_proof:expected={LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256}:got={nine_sha}"
+            )
     else:
         errors.append("missing_nine_night_timer_proof")
 
     req_sha: str | None = None
     if BASELINE_A8762D0_OWNER_REQUEST_PATH.is_file():
-        req_sha = hashlib.sha256(BASELINE_A8762D0_OWNER_REQUEST_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        req_sha = hashlib.sha256(
+            BASELINE_A8762D0_OWNER_REQUEST_PATH.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if req_sha != BASELINE_A8762D0_OWNER_REQUEST_SHA256:
-            errors.append(f"sha256_mismatch_a8762d0_owner_request:expected={BASELINE_A8762D0_OWNER_REQUEST_SHA256}:got={req_sha}")
+            errors.append(
+                f"sha256_mismatch_a8762d0_owner_request:expected={BASELINE_A8762D0_OWNER_REQUEST_SHA256}:got={req_sha}"
+            )
     else:
         errors.append("missing_a8762d0_owner_request")
 
@@ -13833,17 +16725,27 @@ def emit_per_gate_t1c_handover_bundles(
     """Process each gate (`G07`, `G19`, `G22`, `G24`) incrementally as soon as its Owner inputs are supplied and emit separate per-gate T1C receipt + `SHA256SUMS.txt` bundles (`G07/`, `G19/`, `G22/`, `G24/`) with explicit missing-input reporting."""
     imm_118 = verify_ops_118f7b9_checklist_immutability()
     if not imm_118["immutable_verified"]:
-        raise RuntimeError(f"Ops 118f7b9 checklist immutability failed: {imm_118['errors']}")
-    imm_a87 = verify_ops_a8762d0_immutability() if BASELINE_A8762D0_DIR.is_dir() else None
+        raise RuntimeError(
+            f"Ops 118f7b9 checklist immutability failed: {imm_118['errors']}"
+        )
+    imm_a87 = (
+        verify_ops_a8762d0_immutability() if BASELINE_A8762D0_DIR.is_dir() else None
+    )
     if imm_a87 is not None and not imm_a87["immutable_verified"]:
         raise RuntimeError(f"Ops a8762d0 immutability failed: {imm_a87['errors']}")
 
-    eff_timer_path = eight_night_timer_receipt_path or (REPO_ROOT / LOCKED_EIGHT_NIGHT_TIMER_PROOF_REL_PATH)
-    eff_nine_path = nine_night_timer_receipt_path or (REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH)
+    eff_timer_path = eight_night_timer_receipt_path or (
+        REPO_ROOT / LOCKED_EIGHT_NIGHT_TIMER_PROOF_REL_PATH
+    )
+    eff_nine_path = nine_night_timer_receipt_path or (
+        REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
+    )
     eval_res = evaluate_priority_open_ops_gates(
         eight_night_timer_receipt_path=eff_timer_path,
         nine_night_timer_receipt_path=(
-            eff_nine_path if (use_nine_night_timer_proof or nine_night_timer_receipt_path is not None) else None
+            eff_nine_path
+            if (use_nine_night_timer_proof or nine_night_timer_receipt_path is not None)
+            else None
         ),
         offsite_backup_env_path=offsite_backup_env_path,
         offsite_upload_receipt_path=offsite_upload_receipt_path,
@@ -13861,9 +16763,15 @@ def emit_per_gate_t1c_handover_bundles(
 
     out_root_dir.mkdir(parents=True, exist_ok=True)
     timer_bundle_entry = (
-        ("nine-night-timer-proof-ref.json", eff_nine_path if eff_nine_path.is_file() else None)
+        (
+            "nine-night-timer-proof-ref.json",
+            eff_nine_path if eff_nine_path.is_file() else None,
+        )
         if use_nine_night_timer_proof
-        else ("eight-night-timer-proof-ref.json", eff_timer_path if eff_timer_path.is_file() else None)
+        else (
+            "eight-night-timer-proof-ref.json",
+            eff_timer_path if eff_timer_path.is_file() else None,
+        )
     )
     gate_inputs_map: dict[str, list[tuple[str, Path | None]]] = {
         "G07": [
@@ -13919,7 +16827,11 @@ def emit_per_gate_t1c_handover_bundles(
             "bundled_receipt_files": copied_evidence_refs,
             "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
         }
-        receipt_path.write_bytes((json.dumps(gate_receipt_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        receipt_path.write_bytes(
+            (json.dumps(gate_receipt_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
 
         sums_lines: list[str] = []
         for gf in sorted(g_dir.iterdir()):
@@ -13948,12 +16860,22 @@ def emit_per_gate_t1c_handover_bundles(
         "source_checklist_immutability": imm_118,
         "ops_a8762d0_immutability": imm_a87,
         "all_four_ops_gates_passed": eval_res["all_four_ops_gates_passed"],
-        "passed_gates": [g for g in ("G07", "G19", "G22", "G24") if per_gate_packs[g]["ready_for_t1c_pass_scoring"]],
-        "blocked_gates": [g for g in ("G07", "G19", "G22", "G24") if not per_gate_packs[g]["ready_for_t1c_pass_scoring"]],
+        "passed_gates": [
+            g
+            for g in ("G07", "G19", "G22", "G24")
+            if per_gate_packs[g]["ready_for_t1c_pass_scoring"]
+        ],
+        "blocked_gates": [
+            g
+            for g in ("G07", "G19", "G22", "G24")
+            if not per_gate_packs[g]["ready_for_t1c_pass_scoring"]
+        ],
         "missing_owner_inputs_by_gate": missing_by_gate,
         "per_gate_handover_bundles": per_gate_packs,
     }
-    index_path.write_bytes((json.dumps(index_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    index_path.write_bytes(
+        (json.dumps(index_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
     return index_doc
 
 
@@ -13970,7 +16892,9 @@ def verify_ops_6760dea_immutability() -> dict[str, Any]:
         top_sums_sha = hashlib.sha256(raw_top).hexdigest()
         checked += 1
         if top_sums_sha != BASELINE_6760DEA_TOP_SHA256SUMS:
-            errors.append(f"sha256_mismatch_6760dea_top_sums:expected={BASELINE_6760DEA_TOP_SHA256SUMS}:got={top_sums_sha}")
+            errors.append(
+                f"sha256_mismatch_6760dea_top_sums:expected={BASELINE_6760DEA_TOP_SHA256SUMS}:got={top_sums_sha}"
+            )
 
     for sf in sorted(BASELINE_6760DEA_DIR.rglob("SHA256SUMS.txt")):
         for ln in sf.read_text(encoding="utf-8").splitlines():
@@ -13984,14 +16908,20 @@ def verify_ops_6760dea_immutability() -> dict[str, Any]:
             act_s = hashlib.sha256(fp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             checked += 1
             if act_s != exp_s:
-                errors.append(f"sha256_mismatch_6760dea_entry:{sf.parent.name}/{fname}:expected={exp_s}:got={act_s}")
+                errors.append(
+                    f"sha256_mismatch_6760dea_entry:{sf.parent.name}/{fname}:expected={exp_s}:got={act_s}"
+                )
 
     idx_path = BASELINE_6760DEA_DIR / "t1c-per-gate-handover-index.json"
     idx_sha: str | None = None
     if idx_path.is_file():
-        idx_sha = hashlib.sha256(idx_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        idx_sha = hashlib.sha256(
+            idx_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
         if idx_sha != BASELINE_6760DEA_INDEX_SHA256:
-            errors.append(f"sha256_mismatch_6760dea_index:expected={BASELINE_6760DEA_INDEX_SHA256}:got={idx_sha}")
+            errors.append(
+                f"sha256_mismatch_6760dea_index:expected={BASELINE_6760DEA_INDEX_SHA256}:got={idx_sha}"
+            )
     else:
         errors.append("missing_6760dea_index_json")
 
@@ -14040,16 +16970,24 @@ def process_ready_ops_gates_and_dispatch_t1c(
         BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
     ):
         if resolved_out == locked_dir:
-            raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+            raise ValueError(
+                f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+            )
 
-    imm_676 = verify_ops_6760dea_immutability() if BASELINE_6760DEA_DIR.is_dir() else None
+    imm_676 = (
+        verify_ops_6760dea_immutability() if BASELINE_6760DEA_DIR.is_dir() else None
+    )
     if imm_676 is not None and not imm_676["immutable_verified"]:
         raise RuntimeError(f"Ops 6760dea immutability failed: {imm_676['errors']}")
-    imm_d8d = verify_ops_d8db237_immutability() if BASELINE_D8DB237_DIR.is_dir() else None
+    imm_d8d = (
+        verify_ops_d8db237_immutability() if BASELINE_D8DB237_DIR.is_dir() else None
+    )
     if imm_d8d is not None and not imm_d8d["immutable_verified"]:
         raise RuntimeError(f"Ops d8db237 immutability failed: {imm_d8d['errors']}")
 
-    eff_offsite_env = offsite_backup_env_path or Path("/etc/crm-cskh/offsite-backup.env")
+    eff_offsite_env = offsite_backup_env_path or Path(
+        "/etc/crm-cskh/offsite-backup.env"
+    )
     eff_alert_env = alerting_env_path or Path("/etc/crm-cskh/alerting.env")
     eff_offsite_receipt = offsite_upload_receipt_path
     eff_alert_receipt = alert_webhook_receipt_path
@@ -14062,7 +17000,11 @@ def process_ready_ops_gates_and_dispatch_t1c(
     }
 
     # 1. Auto-execute G07 offsite upload + remote SHA-256 readback when offsite-backup.env & local bundle are ready
-    if execute_ready_actions and (eff_offsite_receipt is None or not eff_offsite_receipt.is_file()) and eff_offsite_env.is_file():
+    if (
+        execute_ready_actions
+        and (eff_offsite_receipt is None or not eff_offsite_receipt.is_file())
+        and eff_offsite_env.is_file()
+    ):
         env_map = _parse_simple_env_file(eff_offsite_env)
         loc_lbl = env_map.get("CSKH_OFFSITE_LOCATION_LABEL", "")
         dest_host = env_map.get("CSKH_OFFSITE_DESTINATION_HOST_OR_BUCKET", "")
@@ -14070,9 +17012,14 @@ def process_ready_ops_gates_and_dispatch_t1c(
         up_cmd = env_map.get("CSKH_OFFSITE_UPLOAD_CMD", "")
         ver_cmd = env_map.get("CSKH_OFFSITE_VERIFY_CMD", "")
         tgt_dir_str = env_map.get("CSKH_OFFSITE_TARGET_DIR", "")
-        ret_conf = env_map.get("CSKH_RETENTION_14D_8W_3M_CONFIRMED", "").strip().lower() in ("true", "1", "yes")
+        ret_conf = env_map.get(
+            "CSKH_RETENTION_14D_8W_3M_CONFIRMED", ""
+        ).strip().lower() in ("true", "1", "yes")
         if (
-            all(_is_non_placeholder_str(x) for x in (loc_lbl, dest_host, dom_att, (up_cmd or tgt_dir_str)))
+            all(
+                _is_non_placeholder_str(x)
+                for x in (loc_lbl, dest_host, dom_att, (up_cmd or tgt_dir_str))
+            )
             and "103.77.208.186" not in dest_host
         ):
             bundle_p = local_backup_bundle_dir
@@ -14090,7 +17037,9 @@ def process_ready_ops_gates_and_dispatch_t1c(
                 sync_res = bk_tool.sync_bundle_offsite_automated(
                     bundle_p,
                     backup_root=backup_root_dir,
-                    offsite_target_dir=Path(tgt_dir_str) if tgt_dir_str.strip() else None,
+                    offsite_target_dir=Path(tgt_dir_str)
+                    if tgt_dir_str.strip()
+                    else None,
                     offsite_upload_cmd=up_cmd,
                     offsite_verify_cmd=ver_cmd,
                     offsite_location_label=loc_lbl,
@@ -14106,9 +17055,13 @@ def process_ready_ops_gates_and_dispatch_t1c(
                     "backup_key_excluded": True,
                     "retention_14d_8w_3m_confirmed": ret_conf,
                 }
-                eff_offsite_receipt = exec_dir / "g07-offsite-upload-readback-receipt.json"
+                eff_offsite_receipt = (
+                    exec_dir / "g07-offsite-upload-readback-receipt.json"
+                )
                 eff_offsite_receipt.write_bytes(
-                    (json.dumps(enriched_off, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                    (
+                        json.dumps(enriched_off, indent=2, ensure_ascii=False) + "\n"
+                    ).encode("utf-8")
                 )
                 auto_actions["g07_auto_offsite_upload"] = {
                     "triggered": True,
@@ -14118,7 +17071,11 @@ def process_ready_ops_gates_and_dispatch_t1c(
                 }
 
     # 2. Auto-execute G19 ALT-TEST-SYNTHETIC dispatch when approved HTTPS webhook & operator contact exist
-    if execute_ready_actions and (eff_alert_receipt is None or not eff_alert_receipt.is_file()) and eff_alert_env.is_file():
+    if (
+        execute_ready_actions
+        and (eff_alert_receipt is None or not eff_alert_receipt.is_file())
+        and eff_alert_env.is_file()
+    ):
         a_map = _parse_simple_env_file(eff_alert_env)
         op_contact = a_map.get("CSKH_OPERATOR_CONTACT", "")
         wh_url = a_map.get("CSKH_ALERT_WEBHOOK_URL", "")
@@ -14149,32 +17106,50 @@ def process_ready_ops_gates_and_dispatch_t1c(
                 "receipt": wh_rec,
             }
             if channel_arrival_confirmed is not None:
-                gen_wh_doc["channel_arrival_confirmed"] = bool(channel_arrival_confirmed)
+                gen_wh_doc["channel_arrival_confirmed"] = bool(
+                    channel_arrival_confirmed
+                )
             eff_alert_receipt = exec_dir / "g19-alt-test-synthetic-receipt.json"
             eff_alert_receipt.write_bytes(
-                (json.dumps(gen_wh_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                (json.dumps(gen_wh_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                    "utf-8"
+                )
             )
             ver_rep = health_tool.verify_alert_receipt_file(eff_alert_receipt)
             if ver_rep.get("status") == "PASS":
                 gen_wh_doc["zero_pii_and_secrets_verified"] = True
                 eff_alert_receipt.write_bytes(
-                    (json.dumps(gen_wh_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                    (
+                        json.dumps(gen_wh_doc, indent=2, ensure_ascii=False) + "\n"
+                    ).encode("utf-8")
                 )
             auto_actions["g19_auto_alt_test_synthetic"] = {
                 "triggered": True,
                 "alert_code": "ALT-TEST-SYNTHETIC",
                 "http_status": wh_rec.get("http_status"),
                 "delivery_status": wh_rec.get("status"),
-                "channel_arrival_confirmed": bool(channel_arrival_confirmed) if channel_arrival_confirmed is not None else False,
+                "channel_arrival_confirmed": bool(channel_arrival_confirmed)
+                if channel_arrival_confirmed is not None
+                else False,
             }
-    elif eff_alert_receipt is not None and eff_alert_receipt.is_file() and channel_arrival_confirmed is True:
-        existing_wh_doc = json.loads(eff_alert_receipt.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    elif (
+        eff_alert_receipt is not None
+        and eff_alert_receipt.is_file()
+        and channel_arrival_confirmed is True
+    ):
+        existing_wh_doc = json.loads(
+            eff_alert_receipt.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         if existing_wh_doc.get("channel_arrival_confirmed") is not True:
             exec_dir.mkdir(parents=True, exist_ok=True)
             merged_wh_doc = {**existing_wh_doc, "channel_arrival_confirmed": True}
-            eff_alert_receipt = exec_dir / "g19-alt-test-synthetic-confirmed-receipt.json"
+            eff_alert_receipt = (
+                exec_dir / "g19-alt-test-synthetic-confirmed-receipt.json"
+            )
             eff_alert_receipt.write_bytes(
-                (json.dumps(merged_wh_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                (json.dumps(merged_wh_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                    "utf-8"
+                )
             )
 
     idx_doc = emit_per_gate_t1c_handover_bundles(
@@ -14217,7 +17192,9 @@ def process_ready_ops_gates_and_dispatch_t1c(
     dispatch_doc = {
         "schema_version": "cskh-p4-t1c-immediate-gate-dispatch-queue-v1",
         "generated_at_utc": idx_doc["generated_at_utc"],
-        "continued_from_ops_commit_sha": BASELINE_D8DB237_COMMIT_SHA if imm_d8d is not None else BASELINE_6760DEA_COMMIT_SHA,
+        "continued_from_ops_commit_sha": BASELINE_D8DB237_COMMIT_SHA
+        if imm_d8d is not None
+        else BASELINE_6760DEA_COMMIT_SHA,
         "source_checklist_ops_commit_sha": BASELINE_118F7B9_COMMIT_SHA,
         "ops_6760dea_immutability": imm_676,
         "ops_d8db237_immutability": imm_d8d,
@@ -14233,7 +17210,9 @@ def process_ready_ops_gates_and_dispatch_t1c(
         ),
     }
     dispatch_path = out_root_dir / "t1c-immediate-gate-dispatch-queue.json"
-    dispatch_path.write_bytes((json.dumps(dispatch_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    dispatch_path.write_bytes(
+        (json.dumps(dispatch_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     top_lines: list[str] = []
     for f in sorted(out_root_dir.iterdir()):
@@ -14275,14 +17254,18 @@ def verify_ops_d8db237_immutability() -> dict[str, Any]:
             act_s = hashlib.sha256(fp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             checked += 1
             if act_s != exp_s:
-                errors.append(f"sha256_mismatch_d8db237_entry:{sf.parent.name}/{fname}:expected={exp_s}:got={act_s}")
+                errors.append(
+                    f"sha256_mismatch_d8db237_entry:{sf.parent.name}/{fname}:expected={exp_s}:got={act_s}"
+                )
 
     q_path = BASELINE_D8DB237_DIR / "t1c-immediate-gate-dispatch-queue.json"
     q_sha: str | None = None
     if q_path.is_file():
         q_sha = hashlib.sha256(q_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         if q_sha != BASELINE_D8DB237_QUEUE_SHA256:
-            errors.append(f"sha256_mismatch_d8db237_queue:expected={BASELINE_D8DB237_QUEUE_SHA256}:got={q_sha}")
+            errors.append(
+                f"sha256_mismatch_d8db237_queue:expected={BASELINE_D8DB237_QUEUE_SHA256}:got={q_sha}"
+            )
     else:
         errors.append("missing_d8db237_queue_json")
 
@@ -14319,7 +17302,10 @@ def load_and_verify_p4_technical_inputs(
         }
     raw_lf = eff_p.read_bytes().replace(b"\r\n", b"\n")
     act_sha = hashlib.sha256(raw_lf).hexdigest()
-    if eff_p.resolve() == default_p.resolve() and act_sha != P4_TECHNICAL_INPUTS_20261118_SHA256:
+    if (
+        eff_p.resolve() == default_p.resolve()
+        and act_sha != P4_TECHNICAL_INPUTS_20261118_SHA256
+    ):
         errors.append(
             f"p4_technical_inputs_sha256_mismatch:expected={P4_TECHNICAL_INPUTS_20261118_SHA256}:got={act_sha}"
         )
@@ -14345,7 +17331,9 @@ def load_and_verify_p4_technical_inputs(
     if cand.get("workload") != "S1":
         errors.append(f"unexpected_workload:{cand.get('workload')}")
     if prev.get("ops_commit") != BASELINE_35F512C_COMMIT_SHA:
-        errors.append(f"unexpected_previously_accepted_g18_commit:{prev.get('ops_commit')}")
+        errors.append(
+            f"unexpected_previously_accepted_g18_commit:{prev.get('ops_commit')}"
+        )
     if (ret.get("daily"), ret.get("weekly"), ret.get("monthly")) != (14, 8, 3):
         errors.append(f"unexpected_g07_retention_gfs:{ret}")
 
@@ -14366,7 +17354,9 @@ def build_g22_four_separate_accounts_uat_template(
     """Prepare the 4-separate-account Isolated Staging UAT provisioning & F01–F30 execution template for BOD, Quản trị CRM (CRM_ADMIN), Trưởng nhóm (TEAM_LEAD), and Nhân viên (STAFF)."""
     eff_digest = (
         str(locked_release_digest).strip()
-        if locked_release_digest and str(locked_release_digest).strip().upper() not in ("UNDECIDED", "PENDING", "")
+        if locked_release_digest
+        and str(locked_release_digest).strip().upper()
+        not in ("UNDECIDED", "PENDING", "")
         else "UNDECIDED_AWAITING_FINAL_RELEASE_DIGEST"
     )
     return {
@@ -14407,10 +17397,18 @@ def build_waiting_gates_one_line_summary(
         if not (g18_caf6a8ef_t1c_valid and g18_caf6a8ef_owner_valid):
             need_parts: list[str] = []
             if not g18_caf6a8ef_t1c_valid:
-                need_parts.append("biên nhận xác nhận ứng viên `t1c-candidate-confirmation-receipt.json` khớp `sha256:caf6a8ef…` (**T1C** cấp)")
+                need_parts.append(
+                    "biên nhận xác nhận ứng viên `t1c-candidate-confirmation-receipt.json` khớp `sha256:caf6a8ef…` (**T1C** cấp)"
+                )
             if not g18_caf6a8ef_owner_valid:
-                need_parts.append("phê duyệt SLO 4 trường `p4-s1-slo-approval.json` khớp `sha256:caf6a8ef…` (**Owner** ký)")
-            lines["G18_G03_G05_caf6a8ef"] = "Thiếu " + " và ".join(need_parts) + " trước khi thu G03/G05, chạy P1–P4 và đo G18 chính thức."
+                need_parts.append(
+                    "phê duyệt SLO 4 trường `p4-s1-slo-approval.json` khớp `sha256:caf6a8ef…` (**Owner** ký)"
+                )
+            lines["G18_G03_G05_caf6a8ef"] = (
+                "Thiếu "
+                + " và ".join(need_parts)
+                + " trước khi thu G03/G05, chạy P1–P4 và đo G18 chính thức."
+            )
 
     for gk in ("G07", "G19", "G22", "G24"):
         if gk not in waiting_gates_map:
@@ -14420,7 +17418,9 @@ def build_waiting_gates_one_line_summary(
                 "Thiếu bucket tương thích S3 ngoài VPS kèm thông tin kết nối `rclone` có phạm vi hẹp (`/etc/crm-cskh/secrets/rclone.conf` + `/etc/crm-cskh/offsite-backup.env`, lưu giữ `14d/8w/3m`) và kho lưu ký khóa độc lập (**Owner** cấp) cùng xác nhận lưu ký `backup-key` & `encryption_key` (**Người giữ khóa** được Owner chỉ định ký)."
             )
         elif gk == "G19":
-            miss_txt = " ".join(waiting_gates_map["G19"].get("missing_owner_inputs") or [])
+            miss_txt = " ".join(
+                waiting_gates_map["G19"].get("missing_owner_inputs") or []
+            )
             if "mã `HTTP 2xx` đã thu thành công" in miss_txt:
                 lines["G19"] = (
                     "Đã thu `HTTP 2xx`; chỉ còn thiếu xác nhận cảnh báo `ALT-TEST-SYNTHETIC` đã xuất hiện tại kênh vận hành nội bộ (`channel_arrival_confirmed = true`) (**Người trực nhận cảnh báo / Owner** xác nhận)."
@@ -14449,23 +17449,32 @@ def prepare_caf6a8ef_staging_from_p4_technical_inputs(
     owner_slo_approval: dict[str, Any] | Path | None = None,
 ) -> dict[str, Any]:
     """Continue from Ops `d8db237`: read full values from `docs/p4/p4-technical-inputs-20261118.json`, prepare Isolated Staging readiness & 4-field Owner proposal for `caf6a8ef...` (preserving active `d3e35f81` files until signed), prepare G22 4-separate-accounts template, and emit one-line missing input + provider per waiting gate."""
-    imm_d8d = verify_ops_d8db237_immutability() if BASELINE_D8DB237_DIR.is_dir() else None
+    imm_d8d = (
+        verify_ops_d8db237_immutability() if BASELINE_D8DB237_DIR.is_dir() else None
+    )
     if imm_d8d is not None and not imm_d8d["immutable_verified"]:
         raise RuntimeError(f"Ops d8db237 immutability failed: {imm_d8d['errors']}")
 
     tech_ver = load_and_verify_p4_technical_inputs(technical_inputs_path)
     if not tech_ver["verified"]:
-        raise RuntimeError(f"P4 technical inputs verification failed: {tech_ver['errors']}")
+        raise RuntimeError(
+            f"P4 technical inputs verification failed: {tech_ver['errors']}"
+        )
 
     cand = tech_ver["doc"]["candidate_for_staging"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    proposal_path = out_dir / "02-p4-s1-slo-approval-proposal-caf6a8ef-from-technical-inputs.json"
-    readiness_path = out_dir / "01-caf6a8ef-staging-readiness-from-technical-inputs.json"
+    proposal_path = (
+        out_dir / "02-p4-s1-slo-approval-proposal-caf6a8ef-from-technical-inputs.json"
+    )
+    readiness_path = (
+        out_dir / "01-caf6a8ef-staging-readiness-from-technical-inputs.json"
+    )
     g22_tpl_path = out_dir / "03-g22-four-separate-accounts-uat-template.json"
 
     eff_hist_profile = (
         "staging_vps_capped_legacy_2x4"
-        if cand.get("config_sha256") == "31cf8567ff3b58168670a4f265b2194baf13203d6af27065ffc4ff1cd9eace2e"
+        if cand.get("config_sha256")
+        == "31cf8567ff3b58168670a4f265b2194baf13203d6af27065ffc4ff1cd9eace2e"
         else cand["profile"]
     )
     readiness = assess_post_35f512c_candidate_staging_readiness(
@@ -14480,7 +17489,9 @@ def prepare_caf6a8ef_staging_from_p4_technical_inputs(
         out_json=readiness_path,
     )
     g22_tpl = build_g22_four_separate_accounts_uat_template()
-    g22_tpl_path.write_bytes((json.dumps(g22_tpl, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    g22_tpl_path.write_bytes(
+        (json.dumps(g22_tpl, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     sig_info = readiness["signature_and_t1c_validity_for_candidate"]
     ops_dispatch = process_ready_ops_gates_and_dispatch_t1c(
@@ -14507,9 +17518,13 @@ def prepare_caf6a8ef_staging_from_p4_technical_inputs(
             "previously_accepted_g18": tech_ver["doc"]["previously_accepted_g18"],
         },
         "caf6a8ef_staging_gate_status": readiness["gate_status"],
-        "ready_for_caf6a8ef_g03_g05_and_g18_measurement": readiness["ready_for_staging_acceptance_execution"],
+        "ready_for_caf6a8ef_g03_g05_and_g18_measurement": readiness[
+            "ready_for_staging_acceptance_execution"
+        ],
         "t1c_receipt_valid_for_caf6a8ef": sig_info["t1c_receipt_valid_for_candidate"],
-        "owner_4_field_approval_valid_for_caf6a8ef": sig_info["owner_signature_valid_for_candidate"],
+        "owner_4_field_approval_valid_for_caf6a8ef": sig_info[
+            "owner_signature_valid_for_candidate"
+        ],
         "prepared_files": {
             "caf6a8ef_readiness_json": _file_ref_entry(readiness_path),
             "caf6a8ef_owner_4_field_proposal_json": _file_ref_entry(proposal_path),
@@ -14526,7 +17541,9 @@ def prepare_caf6a8ef_staging_from_p4_technical_inputs(
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
     }
     summary_path = out_dir / "00-d8db237-caf6a8ef-and-ops-master-status.json"
-    summary_path.write_bytes((json.dumps(summary_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    summary_path.write_bytes(
+        (json.dumps(summary_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
     return summary_doc
 
 
@@ -14535,21 +17552,81 @@ def verify_baseline_119a9f1_and_dual_digest_separation() -> dict[str, Any]:
     errors: list[str] = []
     checked_119a9f1 = 0
     locked_119a9f1 = (
-        ("approval_bundle_sha256sums", BASELINE_119A9F1_APPROVAL_DIR / "SHA256SUMS.txt", BASELINE_119A9F1_APPROVAL_SHA256SUMS),
-        ("caf6a8ef_t1c_receipt_json", BASELINE_119A9F1_APPROVAL_DIR / "t1c-candidate-confirmation-receipt.json", BASELINE_119A9F1_T1C_RECEIPT_SHA256),
-        ("caf6a8ef_owner_approval_json", BASELINE_119A9F1_APPROVAL_DIR / "p4-s1-slo-approval.json", BASELINE_119A9F1_OWNER_APPROVAL_SHA256),
-        ("g03_g05_receipts_sha256sums", BASELINE_119A9F1_RECEIPTS_DIR / "SHA256SUMS.txt", BASELINE_119A9F1_RECEIPTS_SHA256SUMS),
-        ("g18_evidence_sha256sums", BASELINE_119A9F1_EVIDENCE_DIR / "SHA256SUMS.txt", BASELINE_119A9F1_EVIDENCE_SHA256SUMS),
-        ("official_g18_raw_json", BASELINE_119A9F1_EVIDENCE_DIR / "06-g18-official-s1-benchmark-raw.json", BASELINE_119A9F1_G18_RAW_SHA256),
-        ("p1_p4_probe_raw_json", BASELINE_119A9F1_EVIDENCE_DIR / "03-p1-p4-s1-short-probe-raw.json", BASELINE_119A9F1_PROBE_RAW_SHA256),
-        ("official_g18_reconcile_json", BASELINE_119A9F1_EVIDENCE_DIR / "07-g18-reconcile-summary.json", BASELINE_119A9F1_RECONCILE_SHA256),
-        ("evaluate_s1_slo_35_rules_json", BASELINE_119A9F1_EVIDENCE_DIR / "08c-evaluate-s1-slo-35-rules.json", BASELINE_119A9F1_SLO_35_EVAL_SHA256),
-        ("g18_effective_runtime_config_json", BASELINE_119A9F1_EVIDENCE_DIR / "effective-runtime-config-g18.json", BASELINE_119A9F1_EFFECTIVE_CONFIG_SHA256),
-        ("t1c_handover_pack_json", BASELINE_119A9F1_EVIDENCE_DIR / "t1c-g18-acceptance-handover-pack.json", BASELINE_119A9F1_T1C_HANDOVER_SHA256),
-        ("t1b_api01c_comparison_vs_35f512c_json", BASELINE_119A9F1_EVIDENCE_DIR / "t1b-api01c-comparison-vs-35f512c.json", BASELINE_119A9F1_T1B_VS_35F512C_SHA256),
-        ("t1b_failure_dossier_json", BASELINE_119A9F1_EVIDENCE_DIR / "08b-t1b-g18-failure-dossier.json", BASELINE_119A9F1_T1B_FAILURE_DOSSIER_SHA256),
-        ("d3e35f81_t1c_receipt_json", RELEASE_DIR / "t1c-candidate-confirmation-receipt.json", LOCKED_D3E35F81_T1C_RECEIPT_SHA256),
-        ("d3e35f81_owner_approval_json", DEFAULT_P4_S1_SLO_APPROVAL_PATH, LOCKED_D3E35F81_OWNER_APPROVAL_SHA256),
+        (
+            "approval_bundle_sha256sums",
+            BASELINE_119A9F1_APPROVAL_DIR / "SHA256SUMS.txt",
+            BASELINE_119A9F1_APPROVAL_SHA256SUMS,
+        ),
+        (
+            "caf6a8ef_t1c_receipt_json",
+            BASELINE_119A9F1_APPROVAL_DIR / "t1c-candidate-confirmation-receipt.json",
+            BASELINE_119A9F1_T1C_RECEIPT_SHA256,
+        ),
+        (
+            "caf6a8ef_owner_approval_json",
+            BASELINE_119A9F1_APPROVAL_DIR / "p4-s1-slo-approval.json",
+            BASELINE_119A9F1_OWNER_APPROVAL_SHA256,
+        ),
+        (
+            "g03_g05_receipts_sha256sums",
+            BASELINE_119A9F1_RECEIPTS_DIR / "SHA256SUMS.txt",
+            BASELINE_119A9F1_RECEIPTS_SHA256SUMS,
+        ),
+        (
+            "g18_evidence_sha256sums",
+            BASELINE_119A9F1_EVIDENCE_DIR / "SHA256SUMS.txt",
+            BASELINE_119A9F1_EVIDENCE_SHA256SUMS,
+        ),
+        (
+            "official_g18_raw_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "06-g18-official-s1-benchmark-raw.json",
+            BASELINE_119A9F1_G18_RAW_SHA256,
+        ),
+        (
+            "p1_p4_probe_raw_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "03-p1-p4-s1-short-probe-raw.json",
+            BASELINE_119A9F1_PROBE_RAW_SHA256,
+        ),
+        (
+            "official_g18_reconcile_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "07-g18-reconcile-summary.json",
+            BASELINE_119A9F1_RECONCILE_SHA256,
+        ),
+        (
+            "evaluate_s1_slo_35_rules_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "08c-evaluate-s1-slo-35-rules.json",
+            BASELINE_119A9F1_SLO_35_EVAL_SHA256,
+        ),
+        (
+            "g18_effective_runtime_config_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "effective-runtime-config-g18.json",
+            BASELINE_119A9F1_EFFECTIVE_CONFIG_SHA256,
+        ),
+        (
+            "t1c_handover_pack_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "t1c-g18-acceptance-handover-pack.json",
+            BASELINE_119A9F1_T1C_HANDOVER_SHA256,
+        ),
+        (
+            "t1b_api01c_comparison_vs_35f512c_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "t1b-api01c-comparison-vs-35f512c.json",
+            BASELINE_119A9F1_T1B_VS_35F512C_SHA256,
+        ),
+        (
+            "t1b_failure_dossier_json",
+            BASELINE_119A9F1_EVIDENCE_DIR / "08b-t1b-g18-failure-dossier.json",
+            BASELINE_119A9F1_T1B_FAILURE_DOSSIER_SHA256,
+        ),
+        (
+            "d3e35f81_t1c_receipt_json",
+            RELEASE_DIR / "t1c-candidate-confirmation-receipt.json",
+            LOCKED_D3E35F81_T1C_RECEIPT_SHA256,
+        ),
+        (
+            "d3e35f81_owner_approval_json",
+            DEFAULT_P4_S1_SLO_APPROVAL_PATH,
+            LOCKED_D3E35F81_OWNER_APPROVAL_SHA256,
+        ),
     )
     verified_hashes: dict[str, str | None] = {}
     for label, fpath, expected_sha in locked_119a9f1:
@@ -14562,9 +17639,15 @@ def verify_baseline_119a9f1_and_dual_digest_separation() -> dict[str, Any]:
         verified_hashes[label] = actual_sha
         checked_119a9f1 += 1
         if actual_sha != expected_sha:
-            errors.append(f"sha256_mismatch_119a9f1:{label}:expected={expected_sha}:got={actual_sha}")
+            errors.append(
+                f"sha256_mismatch_119a9f1:{label}:expected={expected_sha}:got={actual_sha}"
+            )
 
-    for bdir in (BASELINE_119A9F1_APPROVAL_DIR, BASELINE_119A9F1_RECEIPTS_DIR, BASELINE_119A9F1_EVIDENCE_DIR):
+    for bdir in (
+        BASELINE_119A9F1_APPROVAL_DIR,
+        BASELINE_119A9F1_RECEIPTS_DIR,
+        BASELINE_119A9F1_EVIDENCE_DIR,
+    ):
         sums_file = bdir / "SHA256SUMS.txt"
         if not sums_file.is_file():
             continue
@@ -14576,9 +17659,13 @@ def verify_baseline_119a9f1_and_dual_digest_separation() -> dict[str, Any]:
             exp_entry_sha, rel_name = parts[0], parts[-1].lstrip("*")
             entry_path = bdir / rel_name
             if not entry_path.is_file():
-                errors.append(f"missing_119a9f1_sha256sums_entry:{bdir.name}/{rel_name}")
+                errors.append(
+                    f"missing_119a9f1_sha256sums_entry:{bdir.name}/{rel_name}"
+                )
                 continue
-            act_entry_sha = hashlib.sha256(entry_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            act_entry_sha = hashlib.sha256(
+                entry_path.read_bytes().replace(b"\r\n", b"\n")
+            ).hexdigest()
             checked_119a9f1 += 1
             if act_entry_sha != exp_entry_sha:
                 errors.append(
@@ -14597,7 +17684,9 @@ def verify_baseline_119a9f1_and_dual_digest_separation() -> dict[str, Any]:
         BASELINE_35F512C_EVIDENCE_DIR.resolve(),
     }
     caf_paths = {
-        (BASELINE_119A9F1_APPROVAL_DIR / "t1c-candidate-confirmation-receipt.json").resolve(),
+        (
+            BASELINE_119A9F1_APPROVAL_DIR / "t1c-candidate-confirmation-receipt.json"
+        ).resolve(),
         (BASELINE_119A9F1_APPROVAL_DIR / "p4-s1-slo-approval.json").resolve(),
         BASELINE_119A9F1_APPROVAL_DIR.resolve(),
         BASELINE_119A9F1_RECEIPTS_DIR.resolve(),
@@ -14605,7 +17694,9 @@ def verify_baseline_119a9f1_and_dual_digest_separation() -> dict[str, Any]:
     }
     overlap = d3e_paths & caf_paths
     if overlap:
-        errors.append(f"digest_dossier_path_collision:{sorted(p.as_posix() for p in overlap)}")
+        errors.append(
+            f"digest_dossier_path_collision:{sorted(p.as_posix() for p in overlap)}"
+        )
 
     return {
         "schema_version": "cskh-p4-119a9f1-and-dual-digest-separation-v1",
@@ -14643,7 +17734,9 @@ def evaluate_diagnostic_hypothesis_gate(
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     """Fail-closed diagnostic benchmark gate: refuse preparing or running extra diagnostic measurements unless `T1B` or `T1C` explicitly specifies the hypothesis to test."""
-    if hypothesis_spec is None or (isinstance(hypothesis_spec, Path) and not hypothesis_spec.is_file()):
+    if hypothesis_spec is None or (
+        isinstance(hypothesis_spec, Path) and not hypothesis_spec.is_file()
+    ):
         res: dict[str, Any] = {
             "schema_version": "cskh-p4-diagnostic-hypothesis-gate-v1",
             "evaluated_at_utc": utc_now_iso(),
@@ -14656,7 +17749,9 @@ def evaluate_diagnostic_hypothesis_gate(
         }
         if out_json is not None:
             out_json.parent.mkdir(parents=True, exist_ok=True)
-            out_json.write_bytes((json.dumps(res, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            out_json.write_bytes(
+                (json.dumps(res, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            )
         return res
 
     errors: list[str] = []
@@ -14674,7 +17769,9 @@ def evaluate_diagnostic_hypothesis_gate(
     elif isinstance(hypothesis_spec, dict):
         doc = dict(hypothesis_spec)
     else:
-        errors.append(f"unsupported_hypothesis_spec_type:{type(hypothesis_spec).__name__}")
+        errors.append(
+            f"unsupported_hypothesis_spec_type:{type(hypothesis_spec).__name__}"
+        )
 
     if not isinstance(doc, dict):
         errors.append("hypothesis_spec_root_not_dict")
@@ -14682,7 +17779,9 @@ def evaluate_diagnostic_hypothesis_gate(
 
     req_role = str(doc.get("requested_by_role") or "").strip().upper()
     if req_role not in ("T1B", "T1C"):
-        errors.append(f"unauthorized_or_missing_requested_by_role:{req_role!r}_must_be_T1B_or_T1C")
+        errors.append(
+            f"unauthorized_or_missing_requested_by_role:{req_role!r}_must_be_T1B_or_T1C"
+        )
 
     hyp_id = str(doc.get("hypothesis_id") or "").strip()
     if not _is_non_placeholder_str(hyp_id):
@@ -14738,7 +17837,9 @@ def evaluate_diagnostic_hypothesis_gate(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_bytes((json.dumps(res, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        out_json.write_bytes(
+            (json.dumps(res, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        )
     return res
 
 
@@ -14772,14 +17873,20 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
         BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
     ):
         if resolved_out == locked_dir:
-            raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+            raise ValueError(
+                f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+            )
 
     sep_ver = verify_baseline_119a9f1_and_dual_digest_separation()
     if not sep_ver["immutable_verified"]:
-        raise RuntimeError(f"119a9f1 / dual-digest immutability & separation check failed: {sep_ver['errors']}")
+        raise RuntimeError(
+            f"119a9f1 / dual-digest immutability & separation check failed: {sep_ver['errors']}"
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    runner_ver = verify_runtime_benchmark_runner_hash(expected_sha256=LOCKED_P4_BENCHMARK_RUNNER_SHA256)
+    runner_ver = verify_runtime_benchmark_runner_hash(
+        expected_sha256=LOCKED_P4_BENCHMARK_RUNNER_SHA256
+    )
 
     # 1. T1C intact 119a9f1 handover & separated two-digest dossier index
     t1c_119_doc = {
@@ -14807,28 +17914,38 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
             "slo_spec_sha256": LOCKED_P4_S1_SLO_SPEC_SHA256,
             "governance_approvals": {
                 "t1c_confirmation_receipt": _file_ref_entry(
-                    BASELINE_119A9F1_APPROVAL_DIR / "t1c-candidate-confirmation-receipt.json"
+                    BASELINE_119A9F1_APPROVAL_DIR
+                    / "t1c-candidate-confirmation-receipt.json"
                 ),
                 "owner_4_field_approval": _file_ref_entry(
                     BASELINE_119A9F1_APPROVAL_DIR / "p4-s1-slo-approval.json"
                 ),
-                "approval_bundle_sha256sums": _file_ref_entry(BASELINE_119A9F1_APPROVAL_DIR / "SHA256SUMS.txt"),
+                "approval_bundle_sha256sums": _file_ref_entry(
+                    BASELINE_119A9F1_APPROVAL_DIR / "SHA256SUMS.txt"
+                ),
             },
             "isolated_staging_g03_g05_and_migration": {
                 "directory": "deploy/ops/evidence/p4-candidate-caf6a8ef-capped-20261118",
                 "pre_traffic_migration_and_index_receipt": _file_ref_entry(
-                    BASELINE_119A9F1_RECEIPTS_DIR / "pre-traffic-migration-and-index-receipt.json"
+                    BASELINE_119A9F1_RECEIPTS_DIR
+                    / "pre-traffic-migration-and-index-receipt.json"
                 ),
-                "vps_g03_g05_summary": _file_ref_entry(BASELINE_119A9F1_RECEIPTS_DIR / "vps-g03-g05-summary.json"),
-                "sha256sums_txt": _file_ref_entry(BASELINE_119A9F1_RECEIPTS_DIR / "SHA256SUMS.txt"),
+                "vps_g03_g05_summary": _file_ref_entry(
+                    BASELINE_119A9F1_RECEIPTS_DIR / "vps-g03-g05-summary.json"
+                ),
+                "sha256sums_txt": _file_ref_entry(
+                    BASELINE_119A9F1_RECEIPTS_DIR / "SHA256SUMS.txt"
+                ),
             },
             "intact_g18_acceptance_package_119a9f1": {
                 "directory": "deploy/ops/evidence/p4-g18-acceptance-caf6a8ef-capped-20261118",
                 "t1c_handover_pack_json": _file_ref_entry(
-                    BASELINE_119A9F1_EVIDENCE_DIR / "t1c-g18-acceptance-handover-pack.json"
+                    BASELINE_119A9F1_EVIDENCE_DIR
+                    / "t1c-g18-acceptance-handover-pack.json"
                 ),
                 "official_g18_s1_benchmark_raw_json": _file_ref_entry(
-                    BASELINE_119A9F1_EVIDENCE_DIR / "06-g18-official-s1-benchmark-raw.json"
+                    BASELINE_119A9F1_EVIDENCE_DIR
+                    / "06-g18-official-s1-benchmark-raw.json"
                 ),
                 "p1_p4_s1_short_probe_raw_json": _file_ref_entry(
                     BASELINE_119A9F1_EVIDENCE_DIR / "03-p1-p4-s1-short-probe-raw.json"
@@ -14837,7 +17954,8 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
                     BASELINE_119A9F1_EVIDENCE_DIR / "effective-runtime-config-g18.json"
                 ),
                 "effective_runtime_config_p1_p4": _file_ref_entry(
-                    BASELINE_119A9F1_EVIDENCE_DIR / "05-p1-p4-effective-runtime-config.json"
+                    BASELINE_119A9F1_EVIDENCE_DIR
+                    / "05-p1-p4-effective-runtime-config.json"
                 ),
                 "g18_reconcile_summary_json": _file_ref_entry(
                     BASELINE_119A9F1_EVIDENCE_DIR / "07-g18-reconcile-summary.json"
@@ -14845,7 +17963,9 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
                 "evaluate_s1_slo_35_rules_json": _file_ref_entry(
                     BASELINE_119A9F1_EVIDENCE_DIR / "08c-evaluate-s1-slo-35-rules.json"
                 ),
-                "sha256sums_txt": _file_ref_entry(BASELINE_119A9F1_EVIDENCE_DIR / "SHA256SUMS.txt"),
+                "sha256sums_txt": _file_ref_entry(
+                    BASELINE_119A9F1_EVIDENCE_DIR / "SHA256SUMS.txt"
+                ),
             },
         },
         "separated_digest_dossier_d3e35f81_at_35f512c_and_bd99619": {
@@ -14854,26 +17974,46 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
             "candidate_commit_sha": BASELINE_35F512C_CANDIDATE_COMMIT_SHA,
             "candidate_digest": BASELINE_35F512C_CANDIDATE_DIGEST,
             "governance_approvals": {
-                "t1c_confirmation_receipt": _file_ref_entry(RELEASE_DIR / "t1c-candidate-confirmation-receipt.json"),
-                "owner_4_field_approval": _file_ref_entry(DEFAULT_P4_S1_SLO_APPROVAL_PATH),
+                "t1c_confirmation_receipt": _file_ref_entry(
+                    RELEASE_DIR / "t1c-candidate-confirmation-receipt.json"
+                ),
+                "owner_4_field_approval": _file_ref_entry(
+                    DEFAULT_P4_S1_SLO_APPROVAL_PATH
+                ),
             },
             "confirmation_run_35f512c": {
                 "directory": "deploy/ops/evidence/p4-g18-confirmation-d3e35f81-capped-20261117",
-                "t1c_handover_pack_json": _file_ref_entry(BASELINE_35F512C_T1C_HANDOVER_PATH),
-                "official_g18_s1_benchmark_raw_json": _file_ref_entry(BASELINE_35F512C_G18_RAW_JSON_PATH),
-                "effective_runtime_config_g18": _file_ref_entry(BASELINE_35F512C_G18_EFFECTIVE_CONFIG_PATH),
-                "sha256sums_txt": _file_ref_entry(BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt"),
+                "t1c_handover_pack_json": _file_ref_entry(
+                    BASELINE_35F512C_T1C_HANDOVER_PATH
+                ),
+                "official_g18_s1_benchmark_raw_json": _file_ref_entry(
+                    BASELINE_35F512C_G18_RAW_JSON_PATH
+                ),
+                "effective_runtime_config_g18": _file_ref_entry(
+                    BASELINE_35F512C_G18_EFFECTIVE_CONFIG_PATH
+                ),
+                "sha256sums_txt": _file_ref_entry(
+                    BASELINE_35F512C_EVIDENCE_DIR / "SHA256SUMS.txt"
+                ),
             },
             "initial_run_bd99619": {
                 "directory": "deploy/ops/evidence/p4-g18-acceptance-d3e35f81-capped-20261117",
-                "t1c_handover_pack_json": _file_ref_entry(BASELINE_BD99619_T1C_HANDOVER_PATH),
-                "official_g18_s1_benchmark_raw_json": _file_ref_entry(BASELINE_BD99619_G18_RAW_JSON_PATH),
-                "sha256sums_txt": _file_ref_entry(BASELINE_BD99619_EVIDENCE_DIR / "SHA256SUMS.txt"),
+                "t1c_handover_pack_json": _file_ref_entry(
+                    BASELINE_BD99619_T1C_HANDOVER_PATH
+                ),
+                "official_g18_s1_benchmark_raw_json": _file_ref_entry(
+                    BASELINE_BD99619_G18_RAW_JSON_PATH
+                ),
+                "sha256sums_txt": _file_ref_entry(
+                    BASELINE_BD99619_EVIDENCE_DIR / "SHA256SUMS.txt"
+                ),
             },
         },
     }
     p_t1c = out_dir / "01-t1c-intact-119a9f1-dispatch-and-dual-digest-separation.json"
-    p_t1c.write_bytes((json.dumps(t1c_119_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    p_t1c.write_bytes(
+        (json.dumps(t1c_119_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     # 2. Diagnostic hypothesis gate evaluation
     p_hyp = out_dir / "03-diagnostic-hypothesis-gate-status.json"
@@ -14902,15 +18042,27 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
         "after_candidate_digest": CANDIDATE_CAF6A8EF_DIGEST,
         "before_35f512c_candidate_digest": BASELINE_35F512C_CANDIDATE_DIGEST,
         "resource_profile": BASELINE_35F512C_RESOURCE_PROFILE,
-        "api_01c_c40_comparison_vs_35f512c": cmp35_doc["t1b_api_01c_c40_comparison_vs_35f512c"],
+        "api_01c_c40_comparison_vs_35f512c": cmp35_doc[
+            "t1b_api_01c_c40_comparison_vs_35f512c"
+        ],
         "s1_slo_summary_vs_35f512c": {
-            "before_35f512c_passed_count": cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"]["before_passed_count"],
-            "after_119a9f1_passed_count": cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"]["after_passed_count"],
-            "total_rules": cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"]["total_rules"],
-            "regressed_slo_ids": cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"]["regressed_slo_ids"],
+            "before_35f512c_passed_count": cmp35_doc[
+                "s1_35_slo_rules_comparison_vs_35f512c"
+            ]["before_passed_count"],
+            "after_119a9f1_passed_count": cmp35_doc[
+                "s1_35_slo_rules_comparison_vs_35f512c"
+            ]["after_passed_count"],
+            "total_rules": cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"][
+                "total_rules"
+            ],
+            "regressed_slo_ids": cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"][
+                "regressed_slo_ids"
+            ],
             "regressed_rule_measured_details": {
                 sid: fail_doc["measured_metrics"].get(sid)
-                for sid in cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"]["regressed_slo_ids"]
+                for sid in cmp35_doc["s1_35_slo_rules_comparison_vs_35f512c"][
+                    "regressed_slo_ids"
+                ]
             },
         },
         "intact_119a9f1_artifact_refs": {
@@ -14926,7 +18078,9 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
         },
         "diagnostic_hypothesis_gate": {
             "status": hyp_gate["status"],
-            "diagnostic_preparation_allowed": hyp_gate["diagnostic_preparation_allowed"],
+            "diagnostic_preparation_allowed": hyp_gate[
+                "diagnostic_preparation_allowed"
+            ],
             "unrequested_diagnostic_runs_executed": 0,
             "required_hypothesis_fields_from_t1b_or_t1c": [
                 "requested_by_role ('T1B' or 'T1C')",
@@ -14939,7 +18093,9 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
         },
     }
     p_t1b = out_dir / "02-t1b-api01c-comparison-vs-35f512c-dispatch.json"
-    p_t1b.write_bytes((json.dumps(t1b_119_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    p_t1b.write_bytes(
+        (json.dumps(t1b_119_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     # 4. Parallel incremental processing & immediate T1C per-gate dispatch for G07, G19, G22 (on locked digest), and G24 (after live G07 & G19)
     ops_sub_dir = out_dir / "ops-gates"
@@ -14961,35 +18117,49 @@ def dispatch_intact_119a9f1_and_parallel_ops_gates(
         environment_label=environment_label,
     )
     p_ops = out_dir / "04-parallel-ops-gates-g07-g19-g22-g24-dispatch-summary.json"
-    p_ops.write_bytes((json.dumps(ops_res, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    p_ops.write_bytes(
+        (json.dumps(ops_res, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     master_doc = {
         "schema_version": "cskh-p4-119a9f1-dispatch-and-parallel-ops-master-v1",
         "generated_at_utc": utc_now_iso(),
         "continued_from_ops_commit_sha": BASELINE_119A9F1_COMMIT_SHA,
-        "two_digest_dossiers_strictly_separated": sep_ver["two_digest_dossiers_strictly_separated"],
+        "two_digest_dossiers_strictly_separated": sep_ver[
+            "two_digest_dossiers_strictly_separated"
+        ],
         "intact_119a9f1_immutable_verified": sep_ver["immutable_verified"],
         "t1c_intact_119a9f1_dispatch_ref": _file_ref_entry(p_t1c),
         "t1b_api01c_comparison_dispatch_ref": _file_ref_entry(p_t1b),
         "diagnostic_hypothesis_gate": {
             "status": hyp_gate["status"],
-            "diagnostic_preparation_allowed": hyp_gate["diagnostic_preparation_allowed"],
-            "unrequested_diagnostic_runs_executed": hyp_gate["unrequested_diagnostic_runs_executed"],
+            "diagnostic_preparation_allowed": hyp_gate[
+                "diagnostic_preparation_allowed"
+            ],
+            "unrequested_diagnostic_runs_executed": hyp_gate[
+                "unrequested_diagnostic_runs_executed"
+            ],
             "ref": _file_ref_entry(p_hyp),
         },
         "parallel_ops_gates": {
             "locked_release_digest_for_g22": locked_release_digest,
             "completed_gates_count": ops_res["completed_gates_count"],
             "waiting_gates_count": ops_res["waiting_gates_count"],
-            "completed_gates_dispatched_to_t1c": ops_res["completed_gates_dispatched_to_t1c"],
-            "waiting_gates_missing_owner_inputs": ops_res["waiting_gates_missing_owner_inputs"],
+            "completed_gates_dispatched_to_t1c": ops_res[
+                "completed_gates_dispatched_to_t1c"
+            ],
+            "waiting_gates_missing_owner_inputs": ops_res[
+                "waiting_gates_missing_owner_inputs"
+            ],
             "ops_gates_top_sha256sums": _file_ref_entry(ops_sub_dir / "SHA256SUMS.txt"),
             "summary_ref": _file_ref_entry(p_ops),
         },
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
     }
     p_master = out_dir / "00-master-119a9f1-dispatch-and-parallel-ops-summary.json"
-    p_master.write_bytes((json.dumps(master_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    p_master.write_bytes(
+        (json.dumps(master_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     sums_lines: list[str] = []
     for f in sorted(out_dir.iterdir()):
@@ -15023,7 +18193,9 @@ def verify_ops_fbbe597_immutability() -> dict[str, Any]:
     ops_sums_path = BASELINE_FBBE597_DIR / "ops-gates" / "SHA256SUMS.txt"
     ops_sums_sha: str | None = None
     if not ops_sums_path.is_file():
-        errors.append(f"missing_fbbe597_ops_gates_sha256sums:{ops_sums_path.as_posix()}")
+        errors.append(
+            f"missing_fbbe597_ops_gates_sha256sums:{ops_sums_path.as_posix()}"
+        )
     else:
         raw_ops = ops_sums_path.read_bytes().replace(b"\r\n", b"\n")
         ops_sums_sha = hashlib.sha256(raw_ops).hexdigest()
@@ -15045,10 +18217,14 @@ def verify_ops_fbbe597_immutability() -> dict[str, Any]:
                 if not fpath.is_file():
                     errors.append(f"missing_fbbe597_entry:{sf.parent.name}/{fname}")
                     continue
-                act_sha = hashlib.sha256(fpath.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                act_sha = hashlib.sha256(
+                    fpath.read_bytes().replace(b"\r\n", b"\n")
+                ).hexdigest()
                 checked += 1
                 if act_sha != exp_sha:
-                    errors.append(f"sha256_mismatch_fbbe597_entry:{sf.parent.name}/{fname}:{act_sha}!={exp_sha}")
+                    errors.append(
+                        f"sha256_mismatch_fbbe597_entry:{sf.parent.name}/{fname}:{act_sha}!={exp_sha}"
+                    )
 
     sep119 = verify_baseline_119a9f1_and_dual_digest_separation()
     if not sep119["immutable_verified"]:
@@ -15075,7 +18251,9 @@ def configure_g07_rclone_from_s3_spec(
 ) -> dict[str, Any]:
     """Configure `rclone.conf` (`0600`) and `offsite-backup.env` (`0600`) per `deploy/compose/env/rclone.conf.example` and `offsite-backup.env.example` (Option B), enforcing external S3 endpoint, `14d/8w/3m` retention confirmation, and strict exclusion of `backup-key`."""
     if isinstance(s3_spec, Path):
-        spec_doc = json.loads(s3_spec.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        spec_doc = json.loads(
+            s3_spec.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
     elif isinstance(s3_spec, dict):
         spec_doc = dict(s3_spec)
     else:
@@ -15092,7 +18270,8 @@ def configure_g07_rclone_from_s3_spec(
     remote_name = str(spec_doc.get("rclone_remote_name") or "cskh_offsite_s3").strip()
     ret_confirmed = bool(spec_doc.get("retention_14d_8w_3m_confirmed") is True)
     failure_domain_att = str(
-        spec_doc.get("failure_domain_attestation") or "outside-vps-103.77.208.186-independent-s3-failure-domain"
+        spec_doc.get("failure_domain_attestation")
+        or "outside-vps-103.77.208.186-independent-s3-failure-domain"
     ).strip()
 
     for fname, val in (
@@ -15107,12 +18286,18 @@ def configure_g07_rclone_from_s3_spec(
             raise ValueError(f"Invalid or placeholder S3 input field: {fname}")
 
     low_ep = endpoint.lower()
-    if any(bad in low_ep for bad in ("103.77.208.186", "127.0.0.1", "localhost", "::1")):
-        raise ValueError(f"S3 endpoint {endpoint!r} MUST reside outside VPS 103.77.208.186 and loopback")
+    if any(
+        bad in low_ep for bad in ("103.77.208.186", "127.0.0.1", "localhost", "::1")
+    ):
+        raise ValueError(
+            f"S3 endpoint {endpoint!r} MUST reside outside VPS 103.77.208.186 and loopback"
+        )
     if not low_ep.startswith("https://"):
         raise ValueError(f"S3 endpoint {endpoint!r} MUST use HTTPS")
     if not ret_confirmed:
-        raise ValueError("Owner must confirm retention_14d_8w_3m_confirmed = true (14d / 8w / 3m)")
+        raise ValueError(
+            "Owner must confirm retention_14d_8w_3m_confirmed = true (14d / 8w / 3m)"
+        )
 
     rclone_text = (
         "# Generated from deploy/compose/env/rclone.conf.example (mode 0600, zero key-material upload)\n"
@@ -15210,14 +18395,22 @@ def execute_g07_from_fbbe597_and_package_t1c(
         BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
     ):
         if resolved_out == locked_dir:
-            raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+            raise ValueError(
+                f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+            )
 
-    imm_fbbe = verify_ops_fbbe597_immutability() if BASELINE_FBBE597_DIR.is_dir() else None
+    imm_fbbe = (
+        verify_ops_fbbe597_immutability() if BASELINE_FBBE597_DIR.is_dir() else None
+    )
     if imm_fbbe is not None and not imm_fbbe["immutable_verified"]:
-        raise RuntimeError(f"Ops fbbe597 immutability verification failed: {imm_fbbe['errors']}")
+        raise RuntimeError(
+            f"Ops fbbe597 immutability verification failed: {imm_fbbe['errors']}"
+        )
 
     nine_night_path = REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
-    nine_night_sha = hashlib.sha256(nine_night_path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    nine_night_sha = hashlib.sha256(
+        nine_night_path.read_bytes().replace(b"\r\n", b"\n")
+    ).hexdigest()
     if nine_night_sha != LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256:
         raise RuntimeError(
             f"Locked 9-night timer proof SHA-256 mismatch: {nine_night_sha} != {LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256}"
@@ -15239,11 +18432,17 @@ def execute_g07_from_fbbe597_and_package_t1c(
     )
 
     eff_rclone_conf = rclone_conf_path or Path("/etc/crm-cskh/secrets/rclone.conf")
-    eff_offsite_env = offsite_backup_env_path or Path("/etc/crm-cskh/offsite-backup.env")
+    eff_offsite_env = offsite_backup_env_path or Path(
+        "/etc/crm-cskh/offsite-backup.env"
+    )
 
     rclone_cfg_summary: dict[str, Any] | None = None
     if s3_provisioning_json_path is not None and s3_provisioning_json_path.is_file():
-        raw_spec = json.loads(s3_provisioning_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        raw_spec = json.loads(
+            s3_provisioning_json_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         for skey in ("s3_access_key_id", "s3_secret_access_key"):
             sval = str(raw_spec.get(skey) or "").strip()
             if sval:
@@ -15284,7 +18483,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
             [
                 p
                 for p in backup_root_dir.iterdir()
-                if p.is_dir() and (p / "backup-report.json").is_file() and (p / "backup.tar.gz.enc").is_file()
+                if p.is_dir()
+                and (p / "backup-report.json").is_file()
+                and (p / "backup.tar.gz.enc").is_file()
             ],
             key=lambda p: p.name,
         )
@@ -15293,7 +18494,12 @@ def execute_g07_from_fbbe597_and_package_t1c(
 
     eff_upload_receipt = offsite_upload_receipt_path
     upload_exec_summary: dict[str, Any] = {"executed": False}
-    if eff_upload_receipt is None and eff_offsite_env.is_file() and cand_bundle is not None and cand_bundle.is_dir():
+    if (
+        eff_upload_receipt is None
+        and eff_offsite_env.is_file()
+        and cand_bundle is not None
+        and cand_bundle.is_dir()
+    ):
         env_map = _parse_simple_env_file(eff_offsite_env)
         loc_lbl = env_map.get("CSKH_OFFSITE_LOCATION_LABEL", "")
         dest_hb = env_map.get("CSKH_OFFSITE_DESTINATION_HOST_OR_BUCKET", "")
@@ -15307,7 +18513,10 @@ def execute_g07_from_fbbe597_and_package_t1c(
         if (
             all(_is_non_placeholder_str(x) for x in (loc_lbl, dest_hb, dom_att))
             and "103.77.208.186" not in dest_hb
-            and ((_is_non_placeholder_str(up_cmd) and _is_non_placeholder_str(ver_cmd)) or _is_non_placeholder_str(t_dir_str))
+            and (
+                (_is_non_placeholder_str(up_cmd) and _is_non_placeholder_str(ver_cmd))
+                or _is_non_placeholder_str(t_dir_str)
+            )
         ):
             old_env = {
                 k: os.environ.get(k)
@@ -15325,7 +18534,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
                 sync_res = bkl_tool.sync_bundle_offsite_automated(
                     cand_bundle,
                     backup_root=backup_root_dir,
-                    offsite_target_dir=Path(t_dir_str) if _is_non_placeholder_str(t_dir_str) else None,
+                    offsite_target_dir=Path(t_dir_str)
+                    if _is_non_placeholder_str(t_dir_str)
+                    else None,
                     offsite_upload_cmd=up_cmd,
                     offsite_verify_cmd=ver_cmd,
                     offsite_location_label=loc_lbl,
@@ -15338,25 +18549,41 @@ def execute_g07_from_fbbe597_and_package_t1c(
                     else:
                         os.environ[k] = prev
 
-            raw_ver_doc = json.loads((cand_bundle / "offsite-verification.json").read_text(encoding="utf-8"))
-            if ret_str.strip().lower() in ("true", "1", "yes") or retention_14d_8w_3m_confirmed is True:
+            raw_ver_doc = json.loads(
+                (cand_bundle / "offsite-verification.json").read_text(encoding="utf-8")
+            )
+            if (
+                ret_str.strip().lower() in ("true", "1", "yes")
+                or retention_14d_8w_3m_confirmed is True
+            ):
                 raw_ver_doc["retention_14d_8w_3m_confirmed"] = True
-            raw_ver_doc["reused_nine_night_timer_receipt_path"] = LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
-            raw_ver_doc["reused_nine_night_timer_receipt_sha256"] = LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256
+            raw_ver_doc["reused_nine_night_timer_receipt_path"] = (
+                LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
+            )
+            raw_ver_doc["reused_nine_night_timer_receipt_sha256"] = (
+                LOCKED_NINE_NIGHT_TIMER_PROOF_SHA256
+            )
             raw_ver_doc["gfs_retention_plan_summary"] = {
                 "policy": retention_plan["policy"],
                 "verified_total": retention_plan["verified_total"],
                 "kept_count": retention_plan["kept_count"],
                 "prune_count": retention_plan["prune_count"],
             }
-            eff_upload_receipt = out_dir / "g07-offsite-upload-and-checksum-receipt.json"
-            eff_upload_receipt.write_bytes((json.dumps(raw_ver_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            eff_upload_receipt = (
+                out_dir / "g07-offsite-upload-and-checksum-receipt.json"
+            )
+            eff_upload_receipt.write_bytes(
+                (json.dumps(raw_ver_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                    "utf-8"
+                )
+            )
             upload_exec_summary = {
                 "executed": True,
                 "bundle_name": cand_bundle.name,
                 "local_archive_sha256": sync_res["archive_sha256"],
                 "remote_readback_sha256": raw_ver_doc["remote_verified_sha256"],
-                "sha256_matched": sync_res["archive_sha256"] == raw_ver_doc["remote_verified_sha256"],
+                "sha256_matched": sync_res["archive_sha256"]
+                == raw_ver_doc["remote_verified_sha256"],
                 "archive_bytes": sync_res["archive_bytes"],
                 "backup_key_excluded": True,
             }
@@ -15365,18 +18592,24 @@ def execute_g07_from_fbbe597_and_package_t1c(
                 f"sha256={sync_res['archive_sha256']} bytes={sync_res['archive_bytes']} (backup-key excluded)."
             )
         else:
-            _log("STEP 3: Offsite upload NOT executed because offsite-backup.env lacks external S3 destination/commands.")
+            _log(
+                "STEP 3: Offsite upload NOT executed because offsite-backup.env lacks external S3 destination/commands."
+            )
     elif eff_upload_receipt is not None and eff_upload_receipt.is_file():
         target_up = out_dir / "g07-offsite-upload-and-checksum-receipt.json"
         if eff_upload_receipt.resolve() != target_up.resolve():
-            target_up.write_bytes(eff_upload_receipt.read_bytes().replace(b"\r\n", b"\n"))
+            target_up.write_bytes(
+                eff_upload_receipt.read_bytes().replace(b"\r\n", b"\n")
+            )
             eff_upload_receipt = target_up
         up_doc = json.loads(eff_upload_receipt.read_text(encoding="utf-8"))
         _log(
             f"STEP 3: Loaded verified offsite upload & checksum receipt sha256={up_doc.get('archive_sha256')}."
         )
     else:
-        _log("STEP 3: Offsite upload NOT executed — awaiting Owner external S3 destination and scoped rclone access.")
+        _log(
+            "STEP 3: Offsite upload NOT executed — awaiting Owner external S3 destination and scoped rclone access."
+        )
 
     # Record or load Key Custodian confirmation for independent key escrow
     eff_escrow_receipt = key_escrow_receipt_path
@@ -15395,7 +18628,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
             retention_14d_8w_3m_confirmed=retention_14d_8w_3m_confirmed,
         )
         eff_escrow_receipt = out_dir / "g07-independent-key-escrow-confirmation.json"
-        eff_escrow_receipt.write_bytes((json.dumps(esc_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        eff_escrow_receipt.write_bytes(
+            (json.dumps(esc_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        )
         _log(
             f"STEP 4: Recorded independent key-escrow confirmation signed by {custodian_signed_by} "
             f"in vault={vault_label} (backup_key_escrowed=True, site_encryption_key_escrowed={bool(site_encryption_key_escrowed)}, zero raw keys)."
@@ -15403,7 +18638,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
     elif eff_escrow_receipt is not None and eff_escrow_receipt.is_file():
         target_esc = out_dir / "g07-independent-key-escrow-confirmation.json"
         if eff_escrow_receipt.resolve() != target_esc.resolve():
-            target_esc.write_bytes(eff_escrow_receipt.read_bytes().replace(b"\r\n", b"\n"))
+            target_esc.write_bytes(
+                eff_escrow_receipt.read_bytes().replace(b"\r\n", b"\n")
+            )
             eff_escrow_receipt = target_esc
         _log("STEP 4: Loaded independent key-escrow confirmation receipt.")
     else:
@@ -15461,7 +18698,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
             }
         )
     if not g07_eval["independent_key_escrow_verified"]:
-        if g07_eval.get("escrow_vault_and_keys_verified") and not g07_eval.get("escrow_custodian_confirmed"):
+        if g07_eval.get("escrow_vault_and_keys_verified") and not g07_eval.get(
+            "escrow_custodian_confirmed"
+        ):
             missing_items_with_providers.append(
                 {
                     "item_id": "G07-INPUT-04-CUSTODIAN-CONFIRMATION",
@@ -15502,7 +18741,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
             "consecutive_nights_verified": 9,
         },
         "rclone_templates_bound": {
-            "rclone_conf_example": _file_ref_entry(REPO_ROOT / "deploy" / "compose" / "env" / "rclone.conf.example"),
+            "rclone_conf_example": _file_ref_entry(
+                REPO_ROOT / "deploy" / "compose" / "env" / "rclone.conf.example"
+            ),
             "offsite_backup_env_example": _file_ref_entry(
                 REPO_ROOT / "deploy" / "compose" / "env" / "offsite-backup.env.example"
             ),
@@ -15515,7 +18756,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
             "kept_bundles": retention_plan["kept"],
         },
     }
-    timer_ret_path.write_bytes((json.dumps(timer_ret_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    timer_ret_path.write_bytes(
+        (json.dumps(timer_ret_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     missing_path: Path | None = None
     if not g07_passed:
@@ -15529,7 +18772,11 @@ def execute_g07_from_fbbe597_and_package_t1c(
             "missing_count": len(missing_items_with_providers),
             "missing_inputs_and_required_providers": missing_items_with_providers,
         }
-        missing_path.write_bytes((json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        missing_path.write_bytes(
+            (json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
 
     handover_path = out_dir / "t1c-g07-handover-pack.json"
     handover_doc: dict[str, Any] = {
@@ -15539,7 +18786,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
         "to_role": "T1C",
         "continued_from_ops_commit_sha": BASELINE_FBBE597_COMMIT_SHA,
         "gate": "G07",
-        "gate_status": "PASS" if g07_passed else "BLOCKED_AWAITING_OWNER_S3_AND_KEY_CUSTODIAN_INPUTS",
+        "gate_status": "PASS"
+        if g07_passed
+        else "BLOCKED_AWAITING_OWNER_S3_AND_KEY_CUSTODIAN_INPUTS",
         "ready_for_t1c_gate_closure": g07_passed,
         "reused_nine_night_timer_proof": {
             "path": LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH,
@@ -15562,13 +18811,17 @@ def execute_g07_from_fbbe597_and_package_t1c(
                 else None
             ),
             "missing_inputs_and_providers": (
-                _file_ref_entry(missing_path) if (missing_path is not None and missing_path.is_file()) else None
+                _file_ref_entry(missing_path)
+                if (missing_path is not None and missing_path.is_file())
+                else None
             ),
         },
         "missing_inputs_and_required_providers": missing_items_with_providers,
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
     }
-    handover_path.write_bytes((json.dumps(handover_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    handover_path.write_bytes(
+        (json.dumps(handover_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     sums_lines: list[str] = []
     for fp in sorted(out_dir.iterdir()):
@@ -15582,7 +18835,9 @@ def execute_g07_from_fbbe597_and_package_t1c(
     return handover_doc
 
 
-FULLY_REDACTED_WEBHOOK_URL_TOKEN = "https://<REDACTED_WEBHOOK_HOST>/<REDACTED_WEBHOOK_PATH>"
+FULLY_REDACTED_WEBHOOK_URL_TOKEN = (
+    "https://<REDACTED_WEBHOOK_HOST>/<REDACTED_WEBHOOK_PATH>"
+)
 
 
 def _mask_webhook_url_and_sensitive_text(
@@ -15627,15 +18882,23 @@ def configure_g19_alerting_env_from_owner_spec(
 ) -> dict[str, Any]:
     """Render `/etc/crm-cskh/alerting.env` (`0600`) from Owner-designated on-call operator and internal-ops HTTPS webhook per `deploy/compose/env/alerting.env.example`."""
     if isinstance(owner_spec, Path):
-        doc = json.loads(owner_spec.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        doc = json.loads(
+            owner_spec.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
     elif isinstance(owner_spec, dict):
         doc = dict(owner_spec)
     else:
         raise ValueError(f"Unsupported owner_spec type: {type(owner_spec).__name__}")
 
-    op_contact = str(doc.get("operator_contact") or doc.get("CSKH_OPERATOR_CONTACT") or "").strip()
-    wh_url = str(doc.get("webhook_url") or doc.get("CSKH_ALERT_WEBHOOK_URL") or "").strip()
-    chan_label = str(doc.get("internal_ops_channel_label") or "internal-ops-alert-channel").strip()
+    op_contact = str(
+        doc.get("operator_contact") or doc.get("CSKH_OPERATOR_CONTACT") or ""
+    ).strip()
+    wh_url = str(
+        doc.get("webhook_url") or doc.get("CSKH_ALERT_WEBHOOK_URL") or ""
+    ).strip()
+    chan_label = str(
+        doc.get("internal_ops_channel_label") or "internal-ops-alert-channel"
+    ).strip()
 
     if not _is_non_placeholder_str(op_contact) or "<pending" in op_contact.lower():
         raise ValueError("Invalid or placeholder operator_contact")
@@ -15698,7 +18961,9 @@ def execute_g19_synthetic_alert_and_package_t1c(
         BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
     ):
         if resolved_out == locked_dir:
-            raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+            raise ValueError(
+                f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+            )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     eff_alert_env = alerting_env_path or Path("/etc/crm-cskh/alerting.env")
@@ -15711,11 +18976,18 @@ def execute_g19_synthetic_alert_and_package_t1c(
         )
 
     cfg_summary: dict[str, Any] | None = None
-    if alerting_provisioning_json_path is not None and alerting_provisioning_json_path.is_file():
+    if (
+        alerting_provisioning_json_path is not None
+        and alerting_provisioning_json_path.is_file()
+    ):
         spec_raw = json.loads(
-            alerting_provisioning_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+            alerting_provisioning_json_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
         )
-        raw_u = str(spec_raw.get("webhook_url") or spec_raw.get("CSKH_ALERT_WEBHOOK_URL") or "").strip()
+        raw_u = str(
+            spec_raw.get("webhook_url") or spec_raw.get("CSKH_ALERT_WEBHOOK_URL") or ""
+        ).strip()
         if raw_u:
             raw_wh_urls.append(raw_u)
         cfg_summary = configure_g19_alerting_env_from_owner_spec(
@@ -15727,7 +18999,9 @@ def execute_g19_synthetic_alert_and_package_t1c(
             f"{cfg_summary['internal_ops_channel_label']} -> webhook={FULLY_REDACTED_WEBHOOK_URL_TOKEN}."
         )
     else:
-        _log(f"STEP 1: Checked alerting env presence -> alerting_env_exists={eff_alert_env.is_file()}.")
+        _log(
+            f"STEP 1: Checked alerting env presence -> alerting_env_exists={eff_alert_env.is_file()}."
+        )
 
     op_contact = ""
     wh_url = ""
@@ -15742,7 +19016,11 @@ def execute_g19_synthetic_alert_and_package_t1c(
             chan_label = env_map["CSKH_INTERNAL_OPS_CHANNEL_LABEL"].strip()
 
     preflight = health_tool.evaluate_alert_preflight(op_contact, wh_url)
-    loopback_wh = any(loc in wh_url.lower() for loc in ("127.0.0.1", "localhost", "::1")) if wh_url else False
+    loopback_wh = (
+        any(loc in wh_url.lower() for loc in ("127.0.0.1", "localhost", "::1"))
+        if wh_url
+        else False
+    )
     alert_env_valid = preflight["status"] == "READY" and not loopback_wh
 
     redacted_receipt_path: Path | None = None
@@ -15758,26 +19036,49 @@ def execute_g19_synthetic_alert_and_package_t1c(
     )
     g19_Dispatch_errors: list[str] = []
 
-    if existing_webhook_receipt_path is not None and existing_webhook_receipt_path.is_file():
+    if (
+        existing_webhook_receipt_path is not None
+        and existing_webhook_receipt_path.is_file()
+    ):
         loaded_doc = json.loads(
-            existing_webhook_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+            existing_webhook_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
         )
-        rec_sec = loaded_doc.get("receipt") if isinstance(loaded_doc.get("receipt"), dict) else {}
-        env_sec = loaded_doc.get("alert_envelope") if isinstance(loaded_doc.get("alert_envelope"), dict) else {}
-        sent_at_str = str(
-            loaded_doc.get("sent_at_utc")
-            or env_sec.get("timestamp_utc")
-            or rec_sec.get("timestamp_utc")
-            or ""
-        ).strip() or None
-        received_at_str = str(
-            received_at_utc
-            or loaded_doc.get("received_at_utc")
-            or loaded_doc.get("operator_confirmed_received_at_utc")
-            or ""
-        ).strip() or None
-        http_status_code = int(loaded_doc.get("http_status") or rec_sec.get("http_status") or 0)
-        http_2xx_ok = bool(200 <= http_status_code < 300 and rec_sec.get("status") == "DELIVERED")
+        rec_sec = (
+            loaded_doc.get("receipt")
+            if isinstance(loaded_doc.get("receipt"), dict)
+            else {}
+        )
+        env_sec = (
+            loaded_doc.get("alert_envelope")
+            if isinstance(loaded_doc.get("alert_envelope"), dict)
+            else {}
+        )
+        sent_at_str = (
+            str(
+                loaded_doc.get("sent_at_utc")
+                or env_sec.get("timestamp_utc")
+                or rec_sec.get("timestamp_utc")
+                or ""
+            ).strip()
+            or None
+        )
+        received_at_str = (
+            str(
+                received_at_utc
+                or loaded_doc.get("received_at_utc")
+                or loaded_doc.get("operator_confirmed_received_at_utc")
+                or ""
+            ).strip()
+            or None
+        )
+        http_status_code = int(
+            loaded_doc.get("http_status") or rec_sec.get("http_status") or 0
+        )
+        http_2xx_ok = bool(
+            200 <= http_status_code < 300 and rec_sec.get("status") == "DELIVERED"
+        )
         eff_conf_flag = bool(
             channel_arrival_confirmed
             or loaded_doc.get("channel_arrival_confirmed") is True
@@ -15789,16 +19090,28 @@ def execute_g19_synthetic_alert_and_package_t1c(
             or env_sec.get("owner")
             or ""
         ).strip()
-        op_confirmer_clean = _mask_webhook_url_and_sensitive_text(eff_conf_by, raw_webhook_urls=raw_wh_urls)
+        op_confirmer_clean = _mask_webhook_url_and_sensitive_text(
+            eff_conf_by, raw_webhook_urls=raw_wh_urls
+        )
 
         sent_dt = _parse_iso8601_utc(sent_at_str, require_timezone=True)
         recv_dt = _parse_iso8601_utc(received_at_str, require_timezone=True)
         if sent_at_str and sent_dt is None:
             g19_Dispatch_errors.append(f"invalid_or_naive_sent_at_utc:{sent_at_str}")
         if received_at_str and recv_dt is None:
-            g19_Dispatch_errors.append(f"invalid_or_naive_received_at_utc:{received_at_str}")
-        sent_iso_norm = sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if sent_dt is not None else sent_at_str
-        recv_iso_norm = recv_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if recv_dt is not None else received_at_str
+            g19_Dispatch_errors.append(
+                f"invalid_or_naive_received_at_utc:{received_at_str}"
+            )
+        sent_iso_norm = (
+            sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if sent_dt is not None
+            else sent_at_str
+        )
+        recv_iso_norm = (
+            recv_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if recv_dt is not None
+            else received_at_str
+        )
         if sent_dt is not None and recv_dt is not None:
             if recv_dt >= sent_dt:
                 temporal_order_ok = True
@@ -15840,11 +19153,15 @@ def execute_g19_synthetic_alert_and_package_t1c(
             "environment": str(loaded_doc.get("environment") or environment_label),
             "internal_ops_channel_label": chan_label,
             "alert_code": str(sanitized_env.get("alert_code") or "ALT-TEST-SYNTHETIC"),
-            "status": "PASS" if (http_2xx_ok and arrival_ok) else "PENDING_CHANNEL_CONFIRMATION",
+            "status": "PASS"
+            if (http_2xx_ok and arrival_ok)
+            else "PENDING_CHANNEL_CONFIRMATION",
             "http_status": http_status_code,
             "http_2xx_verified": http_2xx_ok,
             "channel_arrival_confirmed": arrival_ok,
-            "operator_confirmed_by": op_confirmer_clean if _is_non_placeholder_str(op_confirmer_clean) else None,
+            "operator_confirmed_by": op_confirmer_clean
+            if _is_non_placeholder_str(op_confirmer_clean)
+            else None,
             "webhook_url_fully_masked": True,
             "zero_pii_and_secrets_verified": True,
             "alert_envelope": sanitized_env,
@@ -15861,7 +19178,9 @@ def execute_g19_synthetic_alert_and_package_t1c(
             f"sent_at_utc={sent_at_str} received_at_utc={received_at_str} channel_arrival_confirmed={arrival_ok}."
         )
     elif alert_env_valid:
-        op_clean_redacted = _mask_webhook_url_and_sensitive_text(op_contact, raw_webhook_urls=raw_wh_urls)
+        op_clean_redacted = _mask_webhook_url_and_sensitive_text(
+            op_contact, raw_webhook_urls=raw_wh_urls
+        )
         env_msg = health_tool.build_alert_envelope(
             "ALT-TEST-SYNTHETIC",
             environment_label,
@@ -15870,9 +19189,13 @@ def execute_g19_synthetic_alert_and_package_t1c(
             {"test_alert": True, "channel_scope": "internal_ops"},
         )
         sent_at_str = str(env_msg["timestamp_utc"])
-        raw_dispatch = health_tool.dispatch_alert_with_cooldown(env_msg, wh_url, dedup_state_file=None)
+        raw_dispatch = health_tool.dispatch_alert_with_cooldown(
+            env_msg, wh_url, dedup_state_file=None
+        )
         http_status_code = int(raw_dispatch.get("http_status") or 0)
-        http_2xx_ok = bool(raw_dispatch.get("status") == "DELIVERED" and 200 <= http_status_code < 300)
+        http_2xx_ok = bool(
+            raw_dispatch.get("status") == "DELIVERED" and 200 <= http_status_code < 300
+        )
         raw_dispatch["webhook_redacted"] = FULLY_REDACTED_WEBHOOK_URL_TOKEN
 
         received_at_str = received_at_utc.strip() if received_at_utc.strip() else None
@@ -15881,9 +19204,19 @@ def execute_g19_synthetic_alert_and_package_t1c(
         if sent_at_str and sent_dt is None:
             g19_Dispatch_errors.append(f"invalid_or_naive_sent_at_utc:{sent_at_str}")
         if received_at_str and recv_dt is None:
-            g19_Dispatch_errors.append(f"invalid_or_naive_received_at_utc:{received_at_str}")
-        sent_iso_norm = sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if sent_dt is not None else sent_at_str
-        recv_iso_norm = recv_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if recv_dt is not None else received_at_str
+            g19_Dispatch_errors.append(
+                f"invalid_or_naive_received_at_utc:{received_at_str}"
+            )
+        sent_iso_norm = (
+            sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if sent_dt is not None
+            else sent_at_str
+        )
+        recv_iso_norm = (
+            recv_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if recv_dt is not None
+            else received_at_str
+        )
         if sent_dt is not None and recv_dt is not None:
             if recv_dt >= sent_dt:
                 temporal_order_ok = True
@@ -15917,11 +19250,15 @@ def execute_g19_synthetic_alert_and_package_t1c(
             "environment": environment_label,
             "internal_ops_channel_label": chan_label,
             "alert_code": "ALT-TEST-SYNTHETIC",
-            "status": "PASS" if (http_2xx_ok and arrival_ok) else ("PENDING_CHANNEL_CONFIRMATION" if http_2xx_ok else "FAIL"),
+            "status": "PASS"
+            if (http_2xx_ok and arrival_ok)
+            else ("PENDING_CHANNEL_CONFIRMATION" if http_2xx_ok else "FAIL"),
             "http_status": http_status_code,
             "http_2xx_verified": http_2xx_ok,
             "channel_arrival_confirmed": arrival_ok,
-            "operator_confirmed_by": op_confirmer_clean if (arrival_ok and _is_non_placeholder_str(op_confirmer_clean)) else None,
+            "operator_confirmed_by": op_confirmer_clean
+            if (arrival_ok and _is_non_placeholder_str(op_confirmer_clean))
+            else None,
             "webhook_url_fully_masked": True,
             "zero_pii_and_secrets_verified": True,
             "alert_envelope": env_msg,
@@ -15964,7 +19301,9 @@ def execute_g19_synthetic_alert_and_package_t1c(
         and isinstance(ops_tool_verify, dict)
         and ops_tool_verify.get("status") == "PASS"
     )
-    _log(f"STEP 3: Gate G19 evaluation verdict -> status={'PASS' if g19_passed else 'BLOCKED_OR_PENDING'}.")
+    _log(
+        f"STEP 3: Gate G19 evaluation verdict -> status={'PASS' if g19_passed else 'BLOCKED_OR_PENDING'}."
+    )
 
     # Build structured missing inputs & providers when not yet PASS
     missing_items_with_providers: list[dict[str, str]] = []
@@ -16036,7 +19375,11 @@ def execute_g19_synthetic_alert_and_package_t1c(
             "missing_count": len(missing_items_with_providers),
             "missing_inputs_and_required_providers": missing_items_with_providers,
         }
-        missing_path.write_bytes((json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        missing_path.write_bytes(
+            (json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
 
     handover_path = out_dir / "t1c-g19-handover-pack.json"
     handover_doc: dict[str, Any] = {
@@ -16062,7 +19405,9 @@ def execute_g19_synthetic_alert_and_package_t1c(
         "http_status": http_status_code if http_status_code else None,
         "http_2xx_verified": http_2xx_ok,
         "channel_arrival_confirmed": arrival_ok,
-        "operator_confirmed_by": op_confirmer_clean if (arrival_ok and _is_non_placeholder_str(op_confirmer_clean)) else None,
+        "operator_confirmed_by": op_confirmer_clean
+        if (arrival_ok and _is_non_placeholder_str(op_confirmer_clean))
+        else None,
         "webhook_url_fully_masked": True,
         "zero_pii_and_secrets_verified": True,
         "ops_tool_receipt_verification": ops_tool_verify,
@@ -16072,11 +19417,16 @@ def execute_g19_synthetic_alert_and_package_t1c(
             "execution_log_redacted": _file_ref_entry(log_path),
             "alt_test_synthetic_redacted_receipt": (
                 _file_ref_entry(redacted_receipt_path)
-                if (redacted_receipt_path is not None and redacted_receipt_path.is_file())
+                if (
+                    redacted_receipt_path is not None
+                    and redacted_receipt_path.is_file()
+                )
                 else None
             ),
             "missing_inputs_and_providers": (
-                _file_ref_entry(missing_path) if (missing_path is not None and missing_path.is_file()) else None
+                _file_ref_entry(missing_path)
+                if (missing_path is not None and missing_path.is_file())
+                else None
             ),
         },
         "missing_inputs_and_required_providers": missing_items_with_providers,
@@ -16094,12 +19444,21 @@ def execute_g19_synthetic_alert_and_package_t1c(
             txt_chk = fp.read_text(encoding="utf-8")
             for raw_u in raw_wh_urls:
                 if raw_u and raw_u in txt_chk:
-                    raise RuntimeError(f"CRITICAL: Unmasked webhook URL leaked into {fp.name}!")
+                    raise RuntimeError(
+                        f"CRITICAL: Unmasked webhook URL leaked into {fp.name}!"
+                    )
                 parsed_u = urllib.parse.urlparse(raw_u)
                 if parsed_u.netloc and parsed_u.netloc in txt_chk:
-                    raise RuntimeError(f"CRITICAL: Unmasked webhook host leaked into {fp.name}!")
-            if len(health_tool.PHONE_RE.findall(_strip_hashes_for_phone_scan(txt_chk))) > 0:
-                raise RuntimeError(f"CRITICAL: Unmasked phone number leaked into {fp.name}!")
+                    raise RuntimeError(
+                        f"CRITICAL: Unmasked webhook host leaked into {fp.name}!"
+                    )
+            if (
+                len(health_tool.PHONE_RE.findall(_strip_hashes_for_phone_scan(txt_chk)))
+                > 0
+            ):
+                raise RuntimeError(
+                    f"CRITICAL: Unmasked phone number leaked into {fp.name}!"
+                )
 
     sums_lines: list[str] = []
     for fp in sorted(out_dir.iterdir()):
@@ -16178,12 +19537,19 @@ def build_g22_uat_form_from_existing_templates(
     base_pack_path = REPO_ROOT / CANONICAL_G22_BASE_PACK_REL_PATH
     base_matrix: list[dict[str, Any]] = []
     if base_pack_path.is_file():
-        bp_doc = json.loads(base_pack_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        bp_doc = json.loads(
+            base_pack_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         base_matrix = list(
-            (bp_doc.get("gate_g22_uat_f01_f30_and_role_signoff") or {}).get("f01_to_f30_execution_matrix") or []
+            (bp_doc.get("gate_g22_uat_f01_f30_and_role_signoff") or {}).get(
+                "f01_to_f30_execution_matrix"
+            )
+            or []
         )
     by_case: dict[str, dict[str, Any]] = {
-        str(r.get("case_id")): r for r in base_matrix if isinstance(r, dict) and r.get("case_id")
+        str(r.get("case_id")): r
+        for r in base_matrix
+        if isinstance(r, dict) and r.get("case_id")
     }
 
     role_account_by_id = {
@@ -16201,8 +19567,14 @@ def build_g22_uat_form_from_existing_templates(
         if isinstance(rep_entry, dict):
             if _is_non_placeholder_str(rep_entry.get("assigned_human_name")):
                 human_name = str(rep_entry["assigned_human_name"]).strip()
-            if _is_non_placeholder_str(rep_entry.get("dedicated_frappe_account") or rep_entry.get("assigned_frappe_account")):
-                cand_acc = str(rep_entry.get("dedicated_frappe_account") or rep_entry.get("assigned_frappe_account")).strip()
+            if _is_non_placeholder_str(
+                rep_entry.get("dedicated_frappe_account")
+                or rep_entry.get("assigned_frappe_account")
+            ):
+                cand_acc = str(
+                    rep_entry.get("dedicated_frappe_account")
+                    or rep_entry.get("assigned_frappe_account")
+                ).strip()
                 if cand_acc.lower() != "administrator":
                     acc_email = cand_acc
         elif _is_non_placeholder_str(rep_entry):
@@ -16241,7 +19613,9 @@ def build_g22_uat_form_from_existing_templates(
     for idx in range(1, 31):
         cid = f"F{idx:02d}"
         src_r = by_case.get(cid, {})
-        prim_role, part_roles = _map_f_case_role_to_four_roles(str(src_r.get("role") or "STAFF"))
+        prim_role, part_roles = _map_f_case_role_to_four_roles(
+            str(src_r.get("role") or "STAFF")
+        )
         f01_f30_rows.append(
             {
                 "case_id": cid,
@@ -16326,17 +19700,28 @@ def provision_g22_four_separate_staging_accounts(
 ) -> dict[str, Any]:
     """Provision the 4 dedicated G22 UAT Staging accounts (`BOD`, `CRM_ADMIN`, `TEAM_LEAD`, `STAFF`) + isolated peer fixtures on an Isolated Staging site ONLY (hard-refuses Live CRM)."""
     clean_site = (site_name or "").strip()
-    if clean_site.lower() in ("crm-staging.localhost", "crm.hrpartner.vn", "hrpartner.vn", ""):
-        raise ValueError(f"Refusing to provision G22 UAT accounts on Live/invalid site: {clean_site!r}")
+    if clean_site.lower() in (
+        "crm-staging.localhost",
+        "crm.hrpartner.vn",
+        "hrpartner.vn",
+        "",
+    ):
+        raise ValueError(
+            f"Refusing to provision G22 UAT accounts on Live/invalid site: {clean_site!r}"
+        )
     if not env_file.is_file():
         raise FileNotFoundError(f"Isolated Staging env_file not found: {env_file}")
 
     env_map = _parse_simple_env_file(env_file)
     proj_name = env_map.get("COMPOSE_PROJECT_NAME", "").strip()
     if proj_name in ("crm-cskh-vps-staging", "crm-cskh-prod", ""):
-        raise ValueError(f"Refusing to provision G22 UAT accounts on Live/invalid compose project: {proj_name!r}")
+        raise ValueError(
+            f"Refusing to provision G22 UAT accounts on Live/invalid compose project: {proj_name!r}"
+        )
 
-    form_doc = build_g22_uat_form_from_existing_templates(owner_representatives=owner_representatives)
+    form_doc = build_g22_uat_form_from_existing_templates(
+        owner_representatives=owner_representatives
+    )
     primary_specs = form_doc["prepared_four_separate_frappe_accounts"]
     peer_specs = form_doc["supporting_isolated_peer_fixtures"]
 
@@ -16439,16 +19824,22 @@ finally:
         clean_site,
         json.dumps(provision_payload, ensure_ascii=False),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=True)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", check=True
+    )
     parsed_res: dict[str, Any] = {}
     for ln in reversed(proc.stdout.splitlines()):
         if ln.startswith("G22_PROVISION_RESULT="):
             parsed_res = json.loads(ln.split("=", 1)[1])
             break
     if not parsed_res:
-        raise RuntimeError("Failed to parse G22_PROVISION_RESULT from isolated Staging backend")
+        raise RuntimeError(
+            "Failed to parse G22_PROVISION_RESULT from isolated Staging backend"
+        )
 
-    eff_sec_out = credentials_secret_out or (env_file.parent / "g22-uat-four-accounts.secrets.json")
+    eff_sec_out = credentials_secret_out or (
+        env_file.parent / "g22-uat-four-accounts.secrets.json"
+    )
     eff_sec_out.parent.mkdir(parents=True, exist_ok=True)
     eff_sec_out.write_bytes(
         (
@@ -16475,9 +19866,12 @@ finally:
         "provisioned_at_utc": utc_now_iso(),
         "compose_project_name": proj_name,
         "site_name": clean_site,
-        "four_separate_accounts_provisioned": len(ver_list) == 4 and all(x.get("enabled") == 1 for x in ver_list),
+        "four_separate_accounts_provisioned": len(ver_list) == 4
+        and all(x.get("enabled") == 1 for x in ver_list),
         "distinct_accounts_count": len({x.get("email") for x in ver_list}),
-        "any_account_has_system_manager": any(bool(x.get("has_system_manager")) for x in ver_list),
+        "any_account_has_system_manager": any(
+            bool(x.get("has_system_manager")) for x in ver_list
+        ),
         "bod_has_system_manager": bool(bod_rec.get("has_system_manager")),
         "bod_has_sales_user": bool(bod_rec.get("has_sales_user")),
         "verified_accounts": ver_list,
@@ -16486,7 +19880,11 @@ finally:
     }
     if receipt_out_json is not None:
         receipt_out_json.parent.mkdir(parents=True, exist_ok=True)
-        receipt_out_json.write_bytes((json.dumps(receipt_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        receipt_out_json.write_bytes(
+            (json.dumps(receipt_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
     return receipt_doc
 
 
@@ -16501,8 +19899,15 @@ def inspect_isolated_staging_running_digest(
     valid_locked = _is_valid_pinned_sha256_digest(locked_release_digest)
     eff_locked = str(locked_release_digest).strip() if valid_locked else None
 
-    if existing_digest_receipt_path is not None and existing_digest_receipt_path.is_file():
-        loaded = json.loads(existing_digest_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    if (
+        existing_digest_receipt_path is not None
+        and existing_digest_receipt_path.is_file()
+    ):
+        loaded = json.loads(
+            existing_digest_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         act_dig = str(loaded.get("actual_running_digest") or "").strip() or None
         proj = str(loaded.get("compose_project_name") or "").strip() or None
         site = str(loaded.get("site_name") or "").strip() or None
@@ -16545,15 +19950,37 @@ def inspect_isolated_staging_running_digest(
         env_map = _parse_simple_env_file(isolated_env_file)
         proj = env_map.get("COMPOSE_PROJECT_NAME", "").strip()
         site = env_map.get("FRAPPE_SITE_NAME", DEFAULT_DR_SITE).strip()
-        if proj == live_project_name or site in ("crm-staging.localhost", "crm.hrpartner.vn"):
-            raise ValueError(f"Refusing to inspect Live CRM stack as Isolated Staging: project={proj!r} site={site!r}")
+        if proj == live_project_name or site in (
+            "crm-staging.localhost",
+            "crm.hrpartner.vn",
+        ):
+            raise ValueError(
+                f"Refusing to inspect Live CRM stack as Isolated Staging: project={proj!r} site={site!r}"
+            )
 
-        app_services = ("backend", "frontend", "websocket", "queue-short", "queue-long", "scheduler")
+        app_services = (
+            "backend",
+            "frontend",
+            "websocket",
+            "queue-short",
+            "queue-long",
+            "scheduler",
+        )
         service_digests: dict[str, str] = {}
         for svc in app_services:
-            ps_cmd = p403_tool._compose_cmd(isolated_env_file, mode="dr-https") + ["ps", "-q", svc]
-            ps_proc = subprocess.run(ps_cmd, capture_output=True, text=True, encoding="utf-8", check=False)
-            cid = ps_proc.stdout.strip().splitlines()[0].strip() if ps_proc.stdout.strip() else ""
+            ps_cmd = p403_tool._compose_cmd(isolated_env_file, mode="dr-https") + [
+                "ps",
+                "-q",
+                svc,
+            ]
+            ps_proc = subprocess.run(
+                ps_cmd, capture_output=True, text=True, encoding="utf-8", check=False
+            )
+            cid = (
+                ps_proc.stdout.strip().splitlines()[0].strip()
+                if ps_proc.stdout.strip()
+                else ""
+            )
             if not cid:
                 continue
             insp_proc = subprocess.run(
@@ -16569,7 +19996,14 @@ def inspect_isolated_staging_running_digest(
             resolved_dig = cfg_img if _is_valid_pinned_sha256_digest(cfg_img) else ""
             if not resolved_dig and img_id:
                 rd_proc = subprocess.run(
-                    ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", img_id],
+                    [
+                        "docker",
+                        "image",
+                        "inspect",
+                        "--format",
+                        "{{json .RepoDigests}}",
+                        img_id,
+                    ],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -16586,16 +20020,24 @@ def inspect_isolated_staging_running_digest(
 
         distinct_svc_digests = sorted(set(service_digests.values()))
         all_svcs_present = all(s in service_digests for s in app_services)
-        act_dig = distinct_svc_digests[0] if len(distinct_svc_digests) == 1 and all_svcs_present else None
+        act_dig = (
+            distinct_svc_digests[0]
+            if len(distinct_svc_digests) == 1 and all_svcs_present
+            else None
+        )
         matched = bool(act_dig is not None and act_dig == eff_locked)
         return {
             "schema_version": "cskh-p4-g22-isolated-staging-running-digest-receipt-v1",
             "inspected_at_utc": utc_now_iso(),
-            "status": "MATCHED_LOCKED_RELEASE_DIGEST" if matched else "DIGEST_MISMATCH_OR_INCOMPLETE_SERVICES",
+            "status": "MATCHED_LOCKED_RELEASE_DIGEST"
+            if matched
+            else "DIGEST_MISMATCH_OR_INCOMPLETE_SERVICES",
             "locked_release_digest": eff_locked,
             "actual_running_digest": act_dig,
             "digest_matches_locked_release": matched,
-            "isolated_staging_verified": bool(all_svcs_present and proj != live_project_name),
+            "isolated_staging_verified": bool(
+                all_svcs_present and proj != live_project_name
+            ),
             "compose_project_name": proj,
             "site_name": site,
             "service_digests": service_digests,
@@ -16656,7 +20098,9 @@ def execute_g22_uat_and_package_t1c(
         BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
     ):
         if resolved_out == locked_dir:
-            raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+            raise ValueError(
+                f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+            )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     exec_log_lines: list[str] = []
@@ -16665,17 +20109,30 @@ def execute_g22_uat_and_package_t1c(
         exec_log_lines.append(f"[{utc_now_iso()}] {_scrub_t1b_failure_text(msg)}")
 
     rep_map: dict[str, Any] = {}
-    if owner_representatives_json_path is not None and owner_representatives_json_path.is_file():
-        raw_rep = json.loads(owner_representatives_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+    if (
+        owner_representatives_json_path is not None
+        and owner_representatives_json_path.is_file()
+    ):
+        raw_rep = json.loads(
+            owner_representatives_json_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
         if isinstance(raw_rep, dict):
-            rep_map = raw_rep.get("representatives") if isinstance(raw_rep.get("representatives"), dict) else raw_rep
+            rep_map = (
+                raw_rep.get("representatives")
+                if isinstance(raw_rep.get("representatives"), dict)
+                else raw_rep
+            )
 
     uat_form_doc = build_g22_uat_form_from_existing_templates(
         locked_release_digest=locked_release_digest,
         owner_representatives=rep_map,
     )
     form_path = out_dir / "01-g22-four-staging-accounts-and-f01-f30-uat-form.json"
-    form_path.write_bytes((json.dumps(uat_form_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    form_path.write_bytes(
+        (json.dumps(uat_form_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
     _log(
         "STEP 1: Prepared 4 dedicated Staging accounts (BOD, CRM_ADMIN, TEAM_LEAD, STAFF) and 30-case F01-F30 UAT form from existing repository templates."
     )
@@ -16684,8 +20141,12 @@ def execute_g22_uat_and_package_t1c(
     prov_receipt_path: Path | None = None
     if provision_accounts_on_isolated_staging:
         if isolated_env_file is None:
-            raise ValueError("isolated_env_file is required when provision_accounts_on_isolated_staging=True")
-        prov_receipt_path = out_dir / "01b-g22-isolated-staging-accounts-provisioning-receipt.json"
+            raise ValueError(
+                "isolated_env_file is required when provision_accounts_on_isolated_staging=True"
+            )
+        prov_receipt_path = (
+            out_dir / "01b-g22-isolated-staging-accounts-provisioning-receipt.json"
+        )
         provisioning_receipt = provision_g22_four_separate_staging_accounts(
             env_file=isolated_env_file,
             site_name=isolated_site_name,
@@ -16703,22 +20164,32 @@ def execute_g22_uat_and_package_t1c(
         existing_digest_receipt_path=existing_running_digest_receipt_path,
     )
     digest_receipt_path = out_dir / "g22-isolated-staging-running-digest-receipt.json"
-    digest_receipt_path.write_bytes((json.dumps(digest_receipt, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    digest_receipt_path.write_bytes(
+        (json.dumps(digest_receipt, indent=2, ensure_ascii=False) + "\n").encode(
+            "utf-8"
+        )
+    )
     _log(
         f"STEP 2: Inspected Isolated Staging actual running digest -> status={digest_receipt['status']} "
         f"locked={digest_receipt['locked_release_digest']} actual={digest_receipt['actual_running_digest']}."
     )
 
     # Merge or initialize UAT execution & sign-off minutes
-    default_matrix = {r["case_id"]: dict(r) for r in uat_form_doc["f01_to_f30_execution_matrix"]}
+    default_matrix = {
+        r["case_id"]: dict(r) for r in uat_form_doc["f01_to_f30_execution_matrix"]
+    }
     default_roles = {r["role_id"]: dict(r) for r in uat_form_doc["four_role_signoffs"]}
 
     loaded_uat_doc: dict[str, Any] = {}
     if uat_execution_json_path is not None and uat_execution_json_path.is_file():
-        loaded_uat_doc = json.loads(uat_execution_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-    g22_in = loaded_uat_doc.get("gate_g22_uat_f01_f30_and_role_signoff") or loaded_uat_doc
+        loaded_uat_doc = json.loads(
+            uat_execution_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
+    g22_in = (
+        loaded_uat_doc.get("gate_g22_uat_f01_f30_and_role_signoff") or loaded_uat_doc
+    )
 
-    for in_row in (g22_in.get("f01_to_f30_execution_matrix") or []):
+    for in_row in g22_in.get("f01_to_f30_execution_matrix") or []:
         if not isinstance(in_row, dict):
             continue
         cid = str(in_row.get("case_id") or "").strip()
@@ -16747,10 +20218,17 @@ def execute_g22_uat_and_package_t1c(
     for in_rr in in_roles:
         if not isinstance(in_rr, dict) or not in_rr.get("role_id"):
             continue
-        norm_rid = "TEAM_LEAD" if str(in_rr["role_id"]) == "LEADER" else str(in_rr["role_id"])
+        norm_rid = (
+            "TEAM_LEAD" if str(in_rr["role_id"]) == "LEADER" else str(in_rr["role_id"])
+        )
         if norm_rid in default_roles:
             merged_rr = dict(default_roles[norm_rid])
-            for k in ("assigned_human_name", "assigned_frappe_account", "signature_status", "signed_at"):
+            for k in (
+                "assigned_human_name",
+                "assigned_frappe_account",
+                "signature_status",
+                "signed_at",
+            ):
                 if k in in_rr and in_rr[k] is not None:
                     merged_rr[k] = in_rr[k]
             default_roles[norm_rid] = merged_rr
@@ -16765,7 +20243,9 @@ def execute_g22_uat_and_package_t1c(
 
     for row in ordered_matrix:
         cid = row["case_id"]
-        verdict = str(row.get("human_uat_verdict") or "PENDING_REAL_USER").strip().upper()
+        verdict = (
+            str(row.get("human_uat_verdict") or "PENDING_REAL_USER").strip().upper()
+        )
         row["human_uat_verdict"] = verdict
         if verdict == "PASS":
             passed_cases.append(cid)
@@ -16779,7 +20259,9 @@ def execute_g22_uat_and_package_t1c(
                 and all(_is_non_placeholder_str(str(x)) for x in ev_refs)
             )
             if not _is_non_placeholder_str(f_step) or not valid_ev:
-                validation_errors.append(f"failed_uat_case_missing_step_or_evidence:{cid}")
+                validation_errors.append(
+                    f"failed_uat_case_missing_step_or_evidence:{cid}"
+                )
             failed_cases_records.append(
                 {
                     "case_id": cid,
@@ -16787,7 +20269,10 @@ def execute_g22_uat_and_package_t1c(
                     "route_or_api": row["route_or_api"],
                     "title_vi": row["title_vi"],
                     "failed_step": f_step or None,
-                    "failure_detail": _scrub_t1b_failure_text(str(row.get("failure_detail") or "")) or None,
+                    "failure_detail": _scrub_t1b_failure_text(
+                        str(row.get("failure_detail") or "")
+                    )
+                    or None,
                     "evidence_refs": list(ev_refs) if isinstance(ev_refs, list) else [],
                     "executed_by_account": row.get("executed_by_account"),
                     "executed_at_utc": row.get("executed_at_utc"),
@@ -16810,7 +20295,10 @@ def execute_g22_uat_and_package_t1c(
         if _is_non_placeholder_str(h_name):
             designated_roles.append(rid)
             distinct_humans.add(str(h_name).strip().lower())
-        if _is_non_placeholder_str(f_acc) and str(f_acc).strip().lower() != "administrator":
+        if (
+            _is_non_placeholder_str(f_acc)
+            and str(f_acc).strip().lower() != "administrator"
+        ):
             distinct_accounts.add(str(f_acc).strip().lower())
         elif str(f_acc or "").strip().lower() == "administrator":
             validation_errors.append(f"administrator_account_forbidden_for_role:{rid}")
@@ -16828,14 +20316,15 @@ def execute_g22_uat_and_package_t1c(
     if len(passed_cases) < 30 and signed_roles:
         validation_errors.append("cannot_sign_off_before_30_of_30_f_cases_pass")
     if len(designated_roles) == 4 and len(distinct_humans) < 4:
-        validation_errors.append("four_roles_require_four_distinct_human_representatives")
+        validation_errors.append(
+            "four_roles_require_four_distinct_human_representatives"
+        )
     if len(distinct_accounts) < 4:
         validation_errors.append("four_roles_require_four_distinct_frappe_accounts")
 
-    eff_tested_digest = (
-        str(g22_in.get("app_image_digest") or loaded_uat_doc.get("app_image_digest") or "").strip()
-        or digest_receipt.get("actual_running_digest")
-    )
+    eff_tested_digest = str(
+        g22_in.get("app_image_digest") or loaded_uat_doc.get("app_image_digest") or ""
+    ).strip() or digest_receipt.get("actual_running_digest")
     valid_locked = _is_valid_pinned_sha256_digest(locked_release_digest)
     eff_locked = str(locked_release_digest).strip() if valid_locked else None
 
@@ -16846,7 +20335,10 @@ def execute_g22_uat_and_package_t1c(
         "locked_release_digest": eff_locked,
         "app_image_digest": eff_tested_digest,
         "actual_running_digest": digest_receipt.get("actual_running_digest"),
-        "isolated_staging_verified": bool(digest_receipt.get("isolated_staging_verified") and digest_receipt.get("digest_matches_locked_release")),
+        "isolated_staging_verified": bool(
+            digest_receipt.get("isolated_staging_verified")
+            and digest_receipt.get("digest_matches_locked_release")
+        ),
         "zero_fabricated_human_signatures": True,
         "summary": {
             "total_cases": 30,
@@ -16862,14 +20354,19 @@ def execute_g22_uat_and_package_t1c(
         "gate_g22_uat_f01_f30_and_role_signoff": {
             "app_image_digest": eff_tested_digest,
             "actual_running_digest": digest_receipt.get("actual_running_digest"),
-            "isolated_staging_verified": bool(digest_receipt.get("isolated_staging_verified") and digest_receipt.get("digest_matches_locked_release")),
+            "isolated_staging_verified": bool(
+                digest_receipt.get("isolated_staging_verified")
+                and digest_receipt.get("digest_matches_locked_release")
+            ),
             "f01_to_f30_execution_matrix": ordered_matrix,
             "four_role_signoffs": ordered_roles,
         },
         "validation_errors": validation_errors,
     }
     minutes_path = out_dir / "g22-uat-execution-and-signoff-minutes.json"
-    minutes_path.write_bytes((json.dumps(minutes_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    minutes_path.write_bytes(
+        (json.dumps(minutes_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
     _log(
         f"STEP 3: Recorded F01-F30 UAT minutes -> passed={len(passed_cases)}/30 "
         f"failed={len(failed_cases_records)} pending={len(pending_cases)} signed_roles={len(signed_roles)}/4."
@@ -16888,10 +20385,16 @@ def execute_g22_uat_and_package_t1c(
             "signoff_blocked_until_all_remediated_and_30_of_30_pass": True,
             "failed_cases": failed_cases_records,
             "defect_recording_errors": [
-                e for e in validation_errors if e.startswith("failed_uat_case_missing_step_or_evidence:")
+                e
+                for e in validation_errors
+                if e.startswith("failed_uat_case_missing_step_or_evidence:")
             ],
         }
-        failed_log_path.write_bytes((json.dumps(failed_log_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        failed_log_path.write_bytes(
+            (json.dumps(failed_log_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
         _log(
             f"STEP 3B: Emitted failed-case remediation log ({len(failed_cases_records)} failed case(s)) — acceptance sign-off is BLOCKED until fixed & re-verified."
         )
@@ -16921,9 +20424,13 @@ def execute_g22_uat_and_package_t1c(
     elif failed_cases_records:
         gate_status_str = "FAIL_REMEDIATION_REQUIRED_BEFORE_SIGNOFF"
     else:
-        gate_status_str = "BLOCKED_AWAITING_OWNER_RELEASE_DIGEST_AND_FOUR_REPRESENTATIVES"
+        gate_status_str = (
+            "BLOCKED_AWAITING_OWNER_RELEASE_DIGEST_AND_FOUR_REPRESENTATIVES"
+        )
 
-    _log(f"STEP 4: Gate G22 verdict -> gate_status={gate_status_str} ready_for_t1c_gate_closure={g22_closed}.")
+    _log(
+        f"STEP 4: Gate G22 verdict -> gate_status={gate_status_str} ready_for_t1c_gate_closure={g22_closed}."
+    )
 
     missing_items_with_providers: list[dict[str, str]] = []
     if not valid_locked:
@@ -16947,7 +20454,9 @@ def execute_g22_uat_and_package_t1c(
                 "required_provider": "T1A thực thi ngay khi Owner (T0) chốt digest phát hành",
             }
         )
-    missing_rep_roles = [r for r in G22_REQUIRED_FOUR_ROLES if r not in designated_roles]
+    missing_rep_roles = [
+        r for r in G22_REQUIRED_FOUR_ROLES if r not in designated_roles
+    ]
     if missing_rep_roles or len(distinct_humans) < 4:
         missing_items_with_providers.append(
             {
@@ -17004,7 +20513,11 @@ def execute_g22_uat_and_package_t1c(
             "missing_count": len(missing_items_with_providers),
             "missing_inputs_and_required_providers": missing_items_with_providers,
         }
-        missing_path.write_bytes((json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        missing_path.write_bytes(
+            (json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
 
     log_path = out_dir / "g22-execution.redacted.log"
     log_path.write_bytes(("\n".join(exec_log_lines) + "\n").encode("utf-8"))
@@ -17022,7 +20535,9 @@ def execute_g22_uat_and_package_t1c(
         "closure_rule_enforced": "30_OF_30_F01_F30_PASSED_AND_4_DISTINCT_ROLE_SIGNATURES_ON_LOCKED_DIGEST",
         "locked_release_digest": eff_locked,
         "actual_running_digest": digest_receipt.get("actual_running_digest"),
-        "digest_matches_locked_release": digest_receipt["digest_matches_locked_release"],
+        "digest_matches_locked_release": digest_receipt[
+            "digest_matches_locked_release"
+        ],
         "f01_f30_passed_count": len(passed_cases),
         "f01_f30_failed_count": len(failed_cases_records),
         "signed_roles_count": len(signed_roles),
@@ -17037,7 +20552,9 @@ def execute_g22_uat_and_package_t1c(
                 if (prov_receipt_path is not None and prov_receipt_path.is_file())
                 else None
             ),
-            "isolated_staging_running_digest_receipt": _file_ref_entry(digest_receipt_path),
+            "isolated_staging_running_digest_receipt": _file_ref_entry(
+                digest_receipt_path
+            ),
             "uat_execution_and_signoff_minutes": _file_ref_entry(minutes_path),
             "failed_cases_remediation_log": (
                 _file_ref_entry(failed_log_path)
@@ -17045,14 +20562,18 @@ def execute_g22_uat_and_package_t1c(
                 else None
             ),
             "missing_inputs_and_providers": (
-                _file_ref_entry(missing_path) if (missing_path is not None and missing_path.is_file()) else None
+                _file_ref_entry(missing_path)
+                if (missing_path is not None and missing_path.is_file())
+                else None
             ),
             "execution_log_redacted": _file_ref_entry(log_path),
         },
         "missing_inputs_and_required_providers": missing_items_with_providers,
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
     }
-    handover_path.write_bytes((json.dumps(handover_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    handover_path.write_bytes(
+        (json.dumps(handover_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     sums_lines: list[str] = []
     for fp in sorted(out_dir.iterdir()):
@@ -17078,11 +20599,15 @@ OPENSSH_PUBKEY_TYPES: tuple[str, ...] = (
 OPENSSH_SHA256_FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 
 
-def compute_or_verify_openssh_pubkey_fingerprint(pubkey_or_fp: str | None) -> dict[str, Any]:
+def compute_or_verify_openssh_pubkey_fingerprint(
+    pubkey_or_fp: str | None,
+) -> dict[str, Any]:
     """Compute or verify an OpenSSH `SHA256:<base64>` public key fingerprint while strictly rejecting any private key material."""
     raw = str(pubkey_or_fp or "").strip()
     if "PRIVATE KEY" in raw.upper():
-        raise ValueError("Private SSH key material is strictly forbidden in G24 evidence")
+        raise ValueError(
+            "Private SSH key material is strictly forbidden in G24 evidence"
+        )
     if not _is_non_placeholder_str(raw):
         return {
             "valid": False,
@@ -17101,8 +20626,14 @@ def compute_or_verify_openssh_pubkey_fingerprint(pubkey_or_fp: str | None) -> di
             klen = int.from_bytes(blob[:4], "big")
             embedded_type = blob[4 : 4 + klen].decode("ascii", errors="strict")
             if embedded_type != ktype:
-                raise ValueError(f"mismatched_embedded_key_type:{embedded_type}!={ktype}")
-            fp_b64 = base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii").rstrip("=")
+                raise ValueError(
+                    f"mismatched_embedded_key_type:{embedded_type}!={ktype}"
+                )
+            fp_b64 = (
+                base64.b64encode(hashlib.sha256(blob).digest())
+                .decode("ascii")
+                .rstrip("=")
+            )
             return {
                 "valid": True,
                 "fingerprint": f"SHA256:{fp_b64}",
@@ -17136,7 +20667,9 @@ def compute_or_verify_openssh_pubkey_fingerprint(pubkey_or_fp: str | None) -> di
     }
 
 
-def _infer_ssh_account_from_authorized_keys_path(authorized_keys_path: Path | None) -> str | None:
+def _infer_ssh_account_from_authorized_keys_path(
+    authorized_keys_path: Path | None,
+) -> str | None:
     """Safely infer Linux SSH account ONLY from canonical `/root/.ssh/authorized_keys` or `/home/<user>/.ssh/authorized_keys` paths."""
     if authorized_keys_path is None:
         return None
@@ -17161,16 +20694,30 @@ def verify_primary_operator_identity(
 ) -> dict[str, Any]:
     """Verify Owner-designated Primary On-Call Operator identity (`F-G24-01`: explicit Owner designation evidence with zero implicit default; `F-G24-02`: cross-check public SSH key/fingerprint against `authorized_keys` on the exact target VPS and SSH account)."""
     spec = operator_spec if isinstance(operator_spec, dict) else {}
-    op_sub = spec.get("primary_on_call_operator") if isinstance(spec.get("primary_on_call_operator"), dict) else spec
+    op_sub = (
+        spec.get("primary_on_call_operator")
+        if isinstance(spec.get("primary_on_call_operator"), dict)
+        else spec
+    )
     owner_desig_in = (
         spec.get("owner_designation")
         if isinstance(spec.get("owner_designation"), dict)
-        else (op_sub.get("owner_designation") if isinstance(op_sub.get("owner_designation"), dict) else {})
+        else (
+            op_sub.get("owner_designation")
+            if isinstance(op_sub.get("owner_designation"), dict)
+            else {}
+        )
     )
 
     full_name = str(op_sub.get("full_name") or "").strip()
-    frappe_user = str(op_sub.get("named_individual_frappe_user") or op_sub.get("personal_account") or "").strip()
-    raw_contact = str(op_sub.get("on_call_contact") or op_sub.get("CSKH_OPERATOR_CONTACT") or "").strip()
+    frappe_user = str(
+        op_sub.get("named_individual_frappe_user")
+        or op_sub.get("personal_account")
+        or ""
+    ).strip()
+    raw_contact = str(
+        op_sub.get("on_call_contact") or op_sub.get("CSKH_OPERATOR_CONTACT") or ""
+    ).strip()
     raw_ssh = str(
         op_sub.get("public_ssh_key")
         or op_sub.get("public_ssh_key_fingerprint")
@@ -17192,9 +20739,13 @@ def verify_primary_operator_identity(
         or spec.get("owner_designated_at")
         or ""
     ).strip()
-    owner_designated_at_dt = _parse_iso8601_utc(owner_designated_at_raw, require_timezone=True)
+    owner_designated_at_dt = _parse_iso8601_utc(
+        owner_designated_at_raw, require_timezone=True
+    )
     owner_designated_at_iso = (
-        owner_designated_at_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if owner_designated_at_dt is not None else None
+        owner_designated_at_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if owner_designated_at_dt is not None
+        else None
     )
     owner_designation_ref = str(
         owner_desig_in.get("designation_evidence_ref")
@@ -17209,7 +20760,9 @@ def verify_primary_operator_identity(
     owner_designated_by_ok = _is_non_placeholder_str(owner_designated_by)
     owner_designated_at_ok = owner_designated_at_dt is not None
     owner_designation_ref_ok = _is_non_placeholder_str(owner_designation_ref)
-    owner_designation_verified = bool(owner_designated_by_ok and owner_designated_at_ok and owner_designation_ref_ok)
+    owner_designation_verified = bool(
+        owner_designated_by_ok and owner_designated_at_ok and owner_designation_ref_ok
+    )
 
     full_name_ok = _is_non_placeholder_str(full_name)
     forbidden_shared_accounts = {"administrator", "guest", "root", "admin", "system"}
@@ -17217,7 +20770,9 @@ def verify_primary_operator_identity(
         _is_non_placeholder_str(frappe_user)
         and frappe_user.lower() not in forbidden_shared_accounts
     )
-    contact_ok = _is_non_placeholder_str(raw_contact) and "<pending" not in raw_contact.lower()
+    contact_ok = (
+        _is_non_placeholder_str(raw_contact) and "<pending" not in raw_contact.lower()
+    )
     ssh_check = compute_or_verify_openssh_pubkey_fingerprint(raw_ssh)
     ssh_ok = bool(ssh_check["valid"] and ssh_check["fingerprint"])
 
@@ -17243,10 +20798,15 @@ def verify_primary_operator_identity(
         or (expected_ssh_account or "")
     ).strip()
 
-    designated_vps_host_ok = bool(designated_vps_host and designated_vps_host.lower() in accepted_hosts_lower)
+    designated_vps_host_ok = bool(
+        designated_vps_host and designated_vps_host.lower() in accepted_hosts_lower
+    )
     designated_ssh_account_ok = bool(
         _is_non_placeholder_str(designated_ssh_account)
-        and (not expected_ssh_account or designated_ssh_account == str(expected_ssh_account).strip())
+        and (
+            not expected_ssh_account
+            or designated_ssh_account == str(expected_ssh_account).strip()
+        )
     )
 
     auth_keys_present: bool | None = None
@@ -17265,15 +20825,30 @@ def verify_primary_operator_identity(
             f"missing_or_mismatched_designated_ssh_account:expected={expected_ssh_account}:got={designated_ssh_account or None}"
         )
 
-    if ssh_access_verification_receipt_path is not None and ssh_access_verification_receipt_path.is_file():
+    if (
+        ssh_access_verification_receipt_path is not None
+        and ssh_access_verification_receipt_path.is_file()
+    ):
         verification_source = "ssh_access_verification_receipt"
         rec_doc = json.loads(
-            ssh_access_verification_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+            ssh_access_verification_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
         )
-        source_vps_host = str(rec_doc.get("vps_host") or rec_doc.get("hostname") or "").strip() or None
-        source_ssh_account = str(rec_doc.get("ssh_account") or rec_doc.get("ssh_user") or "").strip() or None
+        source_vps_host = (
+            str(rec_doc.get("vps_host") or rec_doc.get("hostname") or "").strip()
+            or None
+        )
+        source_ssh_account = (
+            str(rec_doc.get("ssh_account") or rec_doc.get("ssh_user") or "").strip()
+            or None
+        )
         fps_from_rec: set[str] = set()
-        raw_fps = rec_doc.get("authorized_key_fingerprints") or rec_doc.get("fingerprints") or []
+        raw_fps = (
+            rec_doc.get("authorized_key_fingerprints")
+            or rec_doc.get("fingerprints")
+            or []
+        )
         if isinstance(raw_fps, list):
             for entry in raw_fps:
                 chk = compute_or_verify_openssh_pubkey_fingerprint(str(entry))
@@ -17289,8 +20864,13 @@ def verify_primary_operator_identity(
         if ssh_ok:
             if fps_from_rec:
                 auth_keys_present = ssh_check["fingerprint"] in fps_from_rec
-            elif rec_doc.get("key_present_in_authorized_keys") is True and rec_doc.get("matched_fingerprint"):
-                auth_keys_present = str(rec_doc.get("matched_fingerprint")).strip() == ssh_check["fingerprint"]
+            elif rec_doc.get("key_present_in_authorized_keys") is True and rec_doc.get(
+                "matched_fingerprint"
+            ):
+                auth_keys_present = (
+                    str(rec_doc.get("matched_fingerprint")).strip()
+                    == ssh_check["fingerprint"]
+                )
             else:
                 auth_keys_present = False
     elif authorized_keys_path is not None and authorized_keys_path.is_file():
@@ -17303,10 +20883,15 @@ def verify_primary_operator_identity(
             if local_hn.lower() in accepted_hosts_lower:
                 source_vps_host = local_hn
         explicit_src_acct = str(authorized_keys_ssh_account or "").strip()
-        source_ssh_account = explicit_src_acct or _infer_ssh_account_from_authorized_keys_path(authorized_keys_path)
+        source_ssh_account = (
+            explicit_src_acct
+            or _infer_ssh_account_from_authorized_keys_path(authorized_keys_path)
+        )
 
         fps_on_host: set[str] = set()
-        for ln in authorized_keys_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        for ln in authorized_keys_path.read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
             clean_ln = ln.strip()
             if not clean_ln or clean_ln.startswith("#"):
                 continue
@@ -17321,7 +20906,9 @@ def verify_primary_operator_identity(
         if ssh_ok:
             auth_keys_present = ssh_check["fingerprint"] in fps_on_host
     else:
-        ssh_access_errors.append("missing_authorized_keys_or_ssh_access_verification_receipt")
+        ssh_access_errors.append(
+            "missing_authorized_keys_or_ssh_access_verification_receipt"
+        )
 
     vps_host_matched = bool(
         designated_vps_host_ok
@@ -17343,7 +20930,9 @@ def verify_primary_operator_identity(
                 f"authorized_keys_ssh_account_mismatch:designated={designated_ssh_account or None}:source={source_ssh_account}"
             )
         if auth_keys_present is not True:
-            ssh_access_errors.append("operator_ssh_fingerprint_not_found_in_target_authorized_keys")
+            ssh_access_errors.append(
+                "operator_ssh_fingerprint_not_found_in_target_authorized_keys"
+            )
 
     ssh_access_verified = bool(
         ssh_ok
@@ -17357,23 +20946,35 @@ def verify_primary_operator_identity(
     if not full_name_ok:
         missing_fields.append("full_name")
     if not frappe_user_ok:
-        missing_fields.append("named_individual_frappe_user (tài khoản cá nhân, cấm Administrator)")
+        missing_fields.append(
+            "named_individual_frappe_user (tài khoản cá nhân, cấm Administrator)"
+        )
     if not contact_ok:
         missing_fields.append("on_call_contact (thông tin liên hệ trực)")
     if not ssh_ok:
-        missing_fields.append("public_ssh_key_fingerprint (dấu vân tay khóa SSH công khai SHA256:...)")
+        missing_fields.append(
+            "public_ssh_key_fingerprint (dấu vân tay khóa SSH công khai SHA256:...)"
+        )
     if not owner_designated_by_ok:
-        missing_fields.append("owner_designated_by (người chỉ định từ phía Owner, không mặc định tự điền)")
+        missing_fields.append(
+            "owner_designated_by (người chỉ định từ phía Owner, không mặc định tự điền)"
+        )
     if not owner_designated_at_ok:
-        missing_fields.append("owner_designated_at (thời điểm chỉ định có múi giờ ISO-8601)")
+        missing_fields.append(
+            "owner_designated_at (thời điểm chỉ định có múi giờ ISO-8601)"
+        )
     if not owner_designation_ref_ok:
-        missing_fields.append("owner_designation_ref (mã/dẫn chiếu bằng chứng chỉ định của Owner)")
+        missing_fields.append(
+            "owner_designation_ref (mã/dẫn chiếu bằng chứng chỉ định của Owner)"
+        )
     if not ssh_access_verified:
         missing_fields.append(
             f"ssh_access_verified (đối chiếu public key trong authorized_keys trên đúng VPS {exp_host_clean} và tài khoản SSH)"
         )
 
-    redacted_contact = _mask_webhook_url_and_sensitive_text(raw_contact) if contact_ok else None
+    redacted_contact = (
+        _mask_webhook_url_and_sensitive_text(raw_contact) if contact_ok else None
+    )
     identity_verified = bool(
         full_name_ok
         and frappe_user_ok
@@ -17395,7 +20996,9 @@ def verify_primary_operator_identity(
             "owner_designation_verified": owner_designation_verified,
             "designated_by": owner_designated_by if owner_designated_by_ok else None,
             "designated_at_utc": owner_designated_at_iso,
-            "designation_evidence_ref": owner_designation_ref if owner_designation_ref_ok else None,
+            "designation_evidence_ref": owner_designation_ref
+            if owner_designation_ref_ok
+            else None,
             "implicit_default_owner_forbidden": True,
         },
         "ssh_access_verification": {
@@ -17568,18 +21171,24 @@ def execute_g24_sop_handover_and_package_t1c(
         BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
     ):
         if resolved_out == locked_dir:
-            raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+            raise ValueError(
+                f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+            )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     exec_log_lines: list[str] = []
 
     def _log(msg: str) -> None:
-        exec_log_lines.append(f"[{utc_now_iso()}] {_mask_webhook_url_and_sensitive_text(msg)}")
+        exec_log_lines.append(
+            f"[{utc_now_iso()}] {_mask_webhook_url_and_sensitive_text(msg)}"
+        )
 
     # 1. Evaluate prerequisite live G07 and G19 operational status & exact timezone-normalized max() verification timestamps (F-G24-05)
     nine_night_abs = REPO_ROOT / LOCKED_NINE_NIGHT_TIMER_PROOF_REL_PATH
     prereq_eval = evaluate_priority_open_ops_gates(
-        nine_night_timer_receipt_path=nine_night_abs if nine_night_abs.is_file() else None,
+        nine_night_timer_receipt_path=nine_night_abs
+        if nine_night_abs.is_file()
+        else None,
         offsite_backup_env_path=offsite_backup_env_path,
         offsite_upload_receipt_path=offsite_upload_receipt_path,
         key_escrow_receipt_path=key_escrow_receipt_path,
@@ -17600,8 +21209,14 @@ def execute_g24_sop_handover_and_package_t1c(
 
     g07_verified_dt: datetime | None = None
     if g07_passed and offsite_upload_receipt_path and key_escrow_receipt_path:
-        off_doc = json.loads(offsite_upload_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-        esc_doc = json.loads(key_escrow_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        off_doc = json.loads(
+            offsite_upload_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        esc_doc = json.loads(
+            key_escrow_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
         ts_off = _max_iso8601_utc(
             _extract_g07_upload_verification_timestamps(off_doc),
             require_timezone=True,
@@ -17614,16 +21229,28 @@ def execute_g24_sop_handover_and_package_t1c(
             g07_verified_dt = max(ts_off, ts_esc)
         else:
             g07_passed = False
-            validation_errors.append("g07_missing_timezone_aware_verification_timestamps")
+            validation_errors.append(
+                "g07_missing_timezone_aware_verification_timestamps"
+            )
 
     g19_verified_dt: datetime | None = None
     g19_sent_iso: str | None = None
     g19_received_iso: str | None = None
     g19_received_ge_sent_verified = False
     if g19_passed and alert_webhook_receipt_path:
-        wh_doc = json.loads(alert_webhook_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-        rec_sec = wh_doc.get("receipt") if isinstance(wh_doc.get("receipt"), dict) else {}
-        env_sec = wh_doc.get("alert_envelope") if isinstance(wh_doc.get("alert_envelope"), dict) else {}
+        wh_doc = json.loads(
+            alert_webhook_receipt_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        rec_sec = (
+            wh_doc.get("receipt") if isinstance(wh_doc.get("receipt"), dict) else {}
+        )
+        env_sec = (
+            wh_doc.get("alert_envelope")
+            if isinstance(wh_doc.get("alert_envelope"), dict)
+            else {}
+        )
         g19_sent_dt = _parse_iso8601_utc(
             wh_doc.get("sent_at_utc")
             or env_sec.get("timestamp_utc")
@@ -17632,14 +21259,25 @@ def execute_g24_sop_handover_and_package_t1c(
             require_timezone=True,
         )
         g19_recv_dt = _parse_iso8601_utc(
-            wh_doc.get("received_at_utc") or wh_doc.get("operator_confirmed_received_at_utc"),
+            wh_doc.get("received_at_utc")
+            or wh_doc.get("operator_confirmed_received_at_utc"),
             require_timezone=True,
         )
-        g19_sent_iso = g19_sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g19_sent_dt is not None else None
-        g19_received_iso = g19_recv_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g19_recv_dt is not None else None
+        g19_sent_iso = (
+            g19_sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if g19_sent_dt is not None
+            else None
+        )
+        g19_received_iso = (
+            g19_recv_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if g19_recv_dt is not None
+            else None
+        )
         if g19_sent_dt is None or g19_recv_dt is None:
             g19_passed = False
-            validation_errors.append("g19_missing_timezone_aware_sent_or_received_timestamp")
+            validation_errors.append(
+                "g19_missing_timezone_aware_sent_or_received_timestamp"
+            )
         elif g19_recv_dt < g19_sent_dt:
             g19_passed = False
             validation_errors.append(
@@ -17654,12 +21292,23 @@ def execute_g24_sop_handover_and_package_t1c(
 
     both_verified_dt: datetime | None = (
         max(g07_verified_dt, g19_verified_dt)
-        if (g07_passed and g19_passed and g07_verified_dt is not None and g19_verified_dt is not None)
+        if (
+            g07_passed
+            and g19_passed
+            and g07_verified_dt is not None
+            and g19_verified_dt is not None
+        )
         else None
     )
-    g07_verified_iso = g07_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g07_verified_dt else None
-    g19_verified_iso = g19_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g19_verified_dt else None
-    both_verified_iso = both_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if both_verified_dt else None
+    g07_verified_iso = (
+        g07_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g07_verified_dt else None
+    )
+    g19_verified_iso = (
+        g19_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if g19_verified_dt else None
+    )
+    both_verified_iso = (
+        both_verified_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if both_verified_dt else None
+    )
     _log(
         f"STEP 1: Checked live prerequisites -> g07_passed={g07_passed} (at={g07_verified_iso}) "
         f"g19_passed={g19_passed} (at={g19_verified_iso}, received>=sent={g19_received_ge_sent_verified}) "
@@ -17669,26 +21318,54 @@ def execute_g24_sop_handover_and_package_t1c(
     # 2. Load & verify Owner-designated Primary Operator identity (F-G24-01) + target VPS/account authorized_keys access (F-G24-02)
     merged_op_spec: dict[str, Any] = {}
     loaded_sop_doc: dict[str, Any] = {}
-    if owner_operator_spec_json_path is not None and owner_operator_spec_json_path.is_file():
+    if (
+        owner_operator_spec_json_path is not None
+        and owner_operator_spec_json_path.is_file()
+    ):
         merged_op_spec.update(
-            json.loads(owner_operator_spec_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+            json.loads(
+                owner_operator_spec_json_path.read_bytes()
+                .replace(b"\r\n", b"\n")
+                .decode("utf-8")
+            )
         )
     if sop_signed_json_path is not None and sop_signed_json_path.is_file():
-        loaded_sop_doc = json.loads(sop_signed_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
-        g24_in = loaded_sop_doc.get("gate_g24_primary_operator_sop_handover_record") or loaded_sop_doc
-        if isinstance(g24_in.get("owner_designation"), dict) and "owner_designation" not in merged_op_spec:
+        loaded_sop_doc = json.loads(
+            sop_signed_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        )
+        g24_in = (
+            loaded_sop_doc.get("gate_g24_primary_operator_sop_handover_record")
+            or loaded_sop_doc
+        )
+        if (
+            isinstance(g24_in.get("owner_designation"), dict)
+            and "owner_designation" not in merged_op_spec
+        ):
             merged_op_spec["owner_designation"] = dict(g24_in["owner_designation"])
-        for dk in ("owner_designated_by", "owner_designated_at", "owner_designation_ref", "owner_designation_evidence_ref"):
+        for dk in (
+            "owner_designated_by",
+            "owner_designated_at",
+            "owner_designation_ref",
+            "owner_designation_evidence_ref",
+        ):
             if g24_in.get(dk) and not merged_op_spec.get(dk):
                 merged_op_spec[dk] = g24_in[dk]
         if isinstance(g24_in.get("primary_on_call_operator"), dict):
             base_op = merged_op_spec.get("primary_on_call_operator")
             if isinstance(base_op, dict):
                 comb_op = dict(base_op)
-                comb_op.update({k: v for k, v in g24_in["primary_on_call_operator"].items() if v is not None})
+                comb_op.update(
+                    {
+                        k: v
+                        for k, v in g24_in["primary_on_call_operator"].items()
+                        if v is not None
+                    }
+                )
                 merged_op_spec["primary_on_call_operator"] = comb_op
             else:
-                merged_op_spec["primary_on_call_operator"] = dict(g24_in["primary_on_call_operator"])
+                merged_op_spec["primary_on_call_operator"] = dict(
+                    g24_in["primary_on_call_operator"]
+                )
 
     identity_doc = verify_primary_operator_identity(
         merged_op_spec,
@@ -17700,7 +21377,9 @@ def execute_g24_sop_handover_and_package_t1c(
         ssh_access_verification_receipt_path=ssh_access_verification_receipt_path,
     )
     id_path = out_dir / "02-g24-primary-operator-identity-verification.json"
-    id_path.write_bytes((json.dumps(identity_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    id_path.write_bytes(
+        (json.dumps(identity_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
     _log(
         f"STEP 2: Verified Primary Operator identity -> identity_verified={identity_doc['identity_verified']} "
         f"owner_designation_verified={identity_doc['owner_designation_verified']} "
@@ -17710,27 +21389,40 @@ def execute_g24_sop_handover_and_package_t1c(
 
     # 3. Extract signatures & enforce strict UTC temporal rule (F-G24-05) + Owner / T0 counter-signature per SOP §7.2 (F-G24-03)
     in_sigs = (
-        (loaded_sop_doc.get("gate_g24_primary_operator_sop_handover_record") or loaded_sop_doc).get("signatures")
+        (
+            loaded_sop_doc.get("gate_g24_primary_operator_sop_handover_record")
+            or loaded_sop_doc
+        ).get("signatures")
         if isinstance(loaded_sop_doc, dict)
         else None
     )
     in_sigs_dict = in_sigs if isinstance(in_sigs, dict) else {}
     eff_sig_str = str(
-        operator_signature or in_sigs_dict.get("primary_on_call_operator_signature") or ""
+        operator_signature
+        or in_sigs_dict.get("primary_on_call_operator_signature")
+        or ""
     ).strip()
     eff_signed_at_str = str(
         signed_at_utc or in_sigs_dict.get("primary_on_call_operator_signed_at") or ""
     ).strip()
     sig_present = _is_non_placeholder_str(eff_sig_str)
-    signed_dt = _parse_iso8601_utc(eff_signed_at_str, require_timezone=True) if eff_signed_at_str else None
-    signed_iso = signed_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if signed_dt is not None else None
+    signed_dt = (
+        _parse_iso8601_utc(eff_signed_at_str, require_timezone=True)
+        if eff_signed_at_str
+        else None
+    )
+    signed_iso = (
+        signed_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if signed_dt is not None else None
+    )
 
     signed_strictly_after_both = False
     if sig_present or eff_signed_at_str:
         if not (g07_passed and g19_passed and both_verified_dt is not None):
             validation_errors.append("cannot_sign_g24_before_live_g07_and_g19_verified")
         elif signed_dt is None:
-            validation_errors.append("missing_or_naive_iso8601_primary_on_call_operator_signed_at")
+            validation_errors.append(
+                "missing_or_naive_iso8601_primary_on_call_operator_signed_at"
+            )
         elif not sig_present:
             validation_errors.append("missing_primary_on_call_operator_signature")
         elif signed_dt < both_verified_dt:
@@ -17745,7 +21437,9 @@ def execute_g24_sop_handover_and_package_t1c(
             signed_strictly_after_both = True
 
     eff_owner_sig_str = str(
-        owner_approval_signature or in_sigs_dict.get("owner_t0_approval_signature") or ""
+        owner_approval_signature
+        or in_sigs_dict.get("owner_t0_approval_signature")
+        or ""
     ).strip()
     eff_owner_approved_at_str = str(
         owner_approved_at_utc or in_sigs_dict.get("owner_t0_approved_at") or ""
@@ -17756,12 +21450,18 @@ def execute_g24_sop_handover_and_package_t1c(
         if eff_owner_approved_at_str
         else None
     )
-    owner_approved_iso = owner_approved_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if owner_approved_dt is not None else None
+    owner_approved_iso = (
+        owner_approved_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if owner_approved_dt is not None
+        else None
+    )
 
     owner_countersignature_verified = False
     if owner_sig_present or eff_owner_approved_at_str:
         if not (g07_passed and g19_passed and both_verified_dt is not None):
-            validation_errors.append("cannot_owner_countersign_g24_before_live_g07_and_g19_verified")
+            validation_errors.append(
+                "cannot_owner_countersign_g24_before_live_g07_and_g19_verified"
+            )
         elif owner_approved_dt is None:
             validation_errors.append("missing_or_naive_iso8601_owner_t0_approved_at")
         elif not owner_sig_present:
@@ -17775,7 +21475,9 @@ def execute_g24_sop_handover_and_package_t1c(
                 f"owner_t0_countersigned_before_primary_operator_signature:approved_at={owner_approved_iso}:operator_signed_at={signed_iso}"
             )
         elif not signed_strictly_after_both:
-            validation_errors.append("owner_t0_countersignature_requires_valid_primary_operator_signature_first")
+            validation_errors.append(
+                "owner_t0_countersignature_requires_valid_primary_operator_signature_first"
+            )
         else:
             owner_countersignature_verified = True
 
@@ -17789,7 +21491,9 @@ def execute_g24_sop_handover_and_package_t1c(
         owner_countersignature_verified=owner_countersignature_verified,
     )
     sop_10_path = out_dir / "01-g24-sop-10-items-and-final-item10-checklist.json"
-    sop_10_path.write_bytes((json.dumps(sop_10_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    sop_10_path.write_bytes(
+        (json.dumps(sop_10_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
     _log(
         f"STEP 3: Prepared SOP checklist -> completed={sop_10_doc['sop_completed_items_count']}/10 "
         f"item10_completed={sop_10_doc['sop_10_of_10_items_completed']} "
@@ -17804,26 +21508,36 @@ def execute_g24_sop_handover_and_package_t1c(
         bundled_g07_upload_path = out_dir / "g07-verified-offsite-upload-receipt.json"
         bundled_g07_upload_path.write_bytes(
             _mask_webhook_url_and_sensitive_text(
-                offsite_upload_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+                offsite_upload_receipt_path.read_bytes()
+                .replace(b"\r\n", b"\n")
+                .decode("utf-8")
             ).encode("utf-8")
         )
         bundled_g07_escrow_path = out_dir / "g07-verified-key-escrow-receipt.json"
         bundled_g07_escrow_path.write_bytes(
             _mask_webhook_url_and_sensitive_text(
-                key_escrow_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+                key_escrow_receipt_path.read_bytes()
+                .replace(b"\r\n", b"\n")
+                .decode("utf-8")
             ).encode("utf-8")
         )
     if g19_passed and alert_webhook_receipt_path:
-        bundled_g19_webhook_path = out_dir / "g19-verified-webhook-alert-receipt.redacted.json"
+        bundled_g19_webhook_path = (
+            out_dir / "g19-verified-webhook-alert-receipt.redacted.json"
+        )
         bundled_g19_webhook_path.write_bytes(
             _mask_webhook_url_and_sensitive_text(
-                alert_webhook_receipt_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+                alert_webhook_receipt_path.read_bytes()
+                .replace(b"\r\n", b"\n")
+                .decode("utf-8")
             ).encode("utf-8")
         )
 
     op_out = dict(identity_doc["primary_on_call_operator"])
     op_out["on_call_contact"] = op_out.get("on_call_contact_redacted")
-    op_full_verified = bool(identity_doc["identity_verified"] and identity_doc["ssh_access_verified"])
+    op_full_verified = bool(
+        identity_doc["identity_verified"] and identity_doc["ssh_access_verified"]
+    )
 
     sop_record_doc = {
         "schema_version": "cskh-p4-g24-primary-operator-sop-handover-record-v2",
@@ -17833,7 +21547,9 @@ def execute_g24_sop_handover_and_package_t1c(
         "gate_g24_primary_operator_sop_handover_record": {
             "sop_completed_items_count": sop_10_doc["sop_completed_items_count"],
             "sop_10_of_10_items_completed": sop_10_doc["sop_10_of_10_items_completed"],
-            "sop_7_2_countersignature_policy": sop_10_doc["sop_7_2_countersignature_policy"],
+            "sop_7_2_countersignature_policy": sop_10_doc[
+                "sop_7_2_countersignature_policy"
+            ],
             "sop_checklist_items": sop_10_doc["sop_checklist_items"],
             "owner_designation": identity_doc["owner_designation"],
             "ssh_access_verification": identity_doc["ssh_access_verification"],
@@ -17851,15 +21567,25 @@ def execute_g24_sop_handover_and_package_t1c(
             "signatures": {
                 "engineering_handover_by": "T1A (Operational Acceptance Lead)",
                 "primary_on_call_operator_signature": (
-                    eff_sig_str if (sig_present and signed_strictly_after_both and op_full_verified) else None
+                    eff_sig_str
+                    if (sig_present and signed_strictly_after_both and op_full_verified)
+                    else None
                 ),
                 "primary_on_call_operator_signed_at": (
-                    signed_iso if (sig_present and signed_strictly_after_both and op_full_verified) else None
+                    signed_iso
+                    if (sig_present and signed_strictly_after_both and op_full_verified)
+                    else None
                 ),
                 "attempted_signed_at_utc": signed_iso,
                 "signed_strictly_after_g07_and_g19_verified": signed_strictly_after_both,
                 "secondary_on_call_operator_optional_signature": (
-                    str(in_sigs_dict.get("secondary_on_call_operator_optional_signature") or "").strip() or None
+                    str(
+                        in_sigs_dict.get(
+                            "secondary_on_call_operator_optional_signature"
+                        )
+                        or ""
+                    ).strip()
+                    or None
                 ),
                 "owner_t0_approval_signature": (
                     eff_owner_sig_str
@@ -17878,11 +21604,17 @@ def execute_g24_sop_handover_and_package_t1c(
         "validation_errors": validation_errors,
     }
     sop_record_path = out_dir / "g24-primary-operator-sop-handover-record.json"
-    sop_record_path.write_bytes((json.dumps(sop_record_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    sop_record_path.write_bytes(
+        (json.dumps(sop_record_doc, indent=2, ensure_ascii=False) + "\n").encode(
+            "utf-8"
+        )
+    )
 
     # 6. Cross-verify full G07 + G19 + G24 via evaluate_priority_open_ops_gates (all F-G24-01..05 checks active)
     final_eval = evaluate_priority_open_ops_gates(
-        nine_night_timer_receipt_path=nine_night_abs if nine_night_abs.is_file() else None,
+        nine_night_timer_receipt_path=nine_night_abs
+        if nine_night_abs.is_file()
+        else None,
         offsite_backup_env_path=offsite_backup_env_path,
         offsite_upload_receipt_path=offsite_upload_receipt_path,
         key_escrow_receipt_path=key_escrow_receipt_path,
@@ -18007,7 +21739,11 @@ def execute_g24_sop_handover_and_package_t1c(
             "missing_count": len(missing_items_with_providers),
             "missing_inputs_and_required_providers": missing_items_with_providers,
         }
-        missing_path.write_bytes((json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        missing_path.write_bytes(
+            (json.dumps(missing_doc, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
 
     log_path = out_dir / "g24-execution.redacted.log"
     log_path.write_bytes(("\n".join(exec_log_lines) + "\n").encode("utf-8"))
@@ -18029,7 +21765,9 @@ def execute_g24_sop_handover_and_package_t1c(
             "LIVE_G07_AND_G19_VERIFIED_PLUS_OWNER_DESIGNATION_PLUS_TARGET_VPS_SSH_AUTHORIZED_KEYS_"
             "PLUS_10_OF_10_SOP_PLUS_PRIMARY_OPERATOR_SIGNED_STRICTLY_AFTER_MAX_G07_G19_PLUS_OWNER_T0_COUNTERSIGNATURE"
         ),
-        "sop_7_2_countersignature_policy": sop_10_doc["sop_7_2_countersignature_policy"],
+        "sop_7_2_countersignature_policy": sop_10_doc[
+            "sop_7_2_countersignature_policy"
+        ],
         "sop_completed_items_count": sop_10_doc["sop_completed_items_count"],
         "sop_total_items_count": 10,
         "g07_verified_at_utc": g07_verified_iso,
@@ -18038,8 +21776,12 @@ def execute_g24_sop_handover_and_package_t1c(
         "g19_received_ge_sent_verified": g19_received_ge_sent_verified,
         "g19_verified_at_utc": g19_verified_iso,
         "both_gates_verified_at_utc": both_verified_iso,
-        "signed_at_utc": sop_record_doc["gate_g24_primary_operator_sop_handover_record"]["signatures"]["primary_on_call_operator_signed_at"],
-        "owner_t0_approved_at_utc": sop_record_doc["gate_g24_primary_operator_sop_handover_record"]["signatures"]["owner_t0_approved_at"],
+        "signed_at_utc": sop_record_doc[
+            "gate_g24_primary_operator_sop_handover_record"
+        ]["signatures"]["primary_on_call_operator_signed_at"],
+        "owner_t0_approved_at_utc": sop_record_doc[
+            "gate_g24_primary_operator_sop_handover_record"
+        ]["signatures"]["owner_t0_approved_at"],
         "signed_strictly_after_g07_and_g19_verified": signed_strictly_after_both,
         "owner_t0_countersignature_verified": owner_countersignature_verified,
         "owner_designation_verified": identity_doc["owner_designation_verified"],
@@ -18053,43 +21795,67 @@ def execute_g24_sop_handover_and_package_t1c(
             "signed_sop_handover_record": _file_ref_entry(sop_record_path),
             "g07_verified_offsite_upload_receipt": (
                 _file_ref_entry(bundled_g07_upload_path)
-                if (bundled_g07_upload_path is not None and bundled_g07_upload_path.is_file())
+                if (
+                    bundled_g07_upload_path is not None
+                    and bundled_g07_upload_path.is_file()
+                )
                 else None
             ),
             "g07_verified_key_escrow_receipt": (
                 _file_ref_entry(bundled_g07_escrow_path)
-                if (bundled_g07_escrow_path is not None and bundled_g07_escrow_path.is_file())
+                if (
+                    bundled_g07_escrow_path is not None
+                    and bundled_g07_escrow_path.is_file()
+                )
                 else None
             ),
             "g19_verified_webhook_alert_receipt": (
                 _file_ref_entry(bundled_g19_webhook_path)
-                if (bundled_g19_webhook_path is not None and bundled_g19_webhook_path.is_file())
+                if (
+                    bundled_g19_webhook_path is not None
+                    and bundled_g19_webhook_path.is_file()
+                )
                 else None
             ),
             "current_g07_status_pack_ref": (
-                _file_ref_entry(g07_status_ref_path) if g07_status_ref_path.is_file() else None
+                _file_ref_entry(g07_status_ref_path)
+                if g07_status_ref_path.is_file()
+                else None
             ),
             "current_g19_status_pack_ref": (
-                _file_ref_entry(g19_status_ref_path) if g19_status_ref_path.is_file() else None
+                _file_ref_entry(g19_status_ref_path)
+                if g19_status_ref_path.is_file()
+                else None
             ),
             "missing_inputs_and_providers": (
-                _file_ref_entry(missing_path) if (missing_path is not None and missing_path.is_file()) else None
+                _file_ref_entry(missing_path)
+                if (missing_path is not None and missing_path.is_file())
+                else None
             ),
             "execution_log_redacted": _file_ref_entry(log_path),
         },
         "missing_inputs_and_required_providers": missing_items_with_providers,
         "live_crm_inspection_mode": "READ_ONLY_ZERO_MUTATION",
     }
-    handover_path.write_bytes((json.dumps(handover_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    handover_path.write_bytes(
+        (json.dumps(handover_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    )
 
     # Final leak check across out_dir
     for fp in sorted(out_dir.iterdir()):
         if fp.is_file() and fp.name != "SHA256SUMS.txt":
             txt_chk = fp.read_text(encoding="utf-8")
             if "PRIVATE KEY" in txt_chk.upper():
-                raise RuntimeError(f"CRITICAL: Private key material leaked into {fp.name}!")
-            if len(health_tool.PHONE_RE.findall(_strip_hashes_for_phone_scan(txt_chk))) > 0:
-                raise RuntimeError(f"CRITICAL: Unmasked phone number leaked into {fp.name}!")
+                raise RuntimeError(
+                    f"CRITICAL: Private key material leaked into {fp.name}!"
+                )
+            if (
+                len(health_tool.PHONE_RE.findall(_strip_hashes_for_phone_scan(txt_chk)))
+                > 0
+            ):
+                raise RuntimeError(
+                    f"CRITICAL: Unmasked phone number leaked into {fp.name}!"
+                )
 
     sums_lines: list[str] = []
     for fp in sorted(out_dir.iterdir()):
@@ -18111,8 +21877,14 @@ def evaluate_root_homepage_and_vietnam_setup_observations(
 
     # HOME-01: Authenticated root `/` -> `/crm` (+ optional System Settings.default_app == 'crm')
     h1_in = obs.get("HOME-01") if isinstance(obs.get("HOME-01"), dict) else {}
-    h1_status_code = int(h1_in.get("http_status") or 0) if h1_in.get("http_status") is not None else 0
-    h1_location = str(h1_in.get("redirect_location") or h1_in.get("final_path") or "").strip()
+    h1_status_code = (
+        int(h1_in.get("http_status") or 0)
+        if h1_in.get("http_status") is not None
+        else 0
+    )
+    h1_location = str(
+        h1_in.get("redirect_location") or h1_in.get("final_path") or ""
+    ).strip()
     h1_final_path = str(h1_in.get("final_path") or h1_location).strip()
     h1_parsed_path = urllib.parse.urlparse(h1_final_path).path if h1_final_path else ""
     h1_default_app = str(h1_in.get("system_settings_default_app") or "").strip()
@@ -18122,8 +21894,14 @@ def evaluate_root_homepage_and_vietnam_setup_observations(
         h1_has_data
         and h1_default_app_ok
         and (
-            (h1_status_code in (301, 302, 303, 307, 308) and (h1_parsed_path == "/crm" or h1_parsed_path.startswith("/crm/")))
-            or (h1_status_code == 200 and (h1_parsed_path == "/crm" or h1_parsed_path.startswith("/crm/")))
+            (
+                h1_status_code in (301, 302, 303, 307, 308)
+                and (h1_parsed_path == "/crm" or h1_parsed_path.startswith("/crm/"))
+            )
+            or (
+                h1_status_code == 200
+                and (h1_parsed_path == "/crm" or h1_parsed_path.startswith("/crm/"))
+            )
         )
         and "setup-wizard" not in h1_final_path.lower()
     )
@@ -18135,8 +21913,14 @@ def evaluate_root_homepage_and_vietnam_setup_observations(
 
     # HOME-02: Unauthenticated guest root `/` -> login page (200 login form or 3xx -> /login, zero PII leak, Website Settings.home_page == 'login' if provided)
     h2_in = obs.get("HOME-02") if isinstance(obs.get("HOME-02"), dict) else {}
-    h2_status_code = int(h2_in.get("http_status") or 0) if h2_in.get("http_status") is not None else 0
-    h2_location = str(h2_in.get("redirect_location") or h2_in.get("final_path") or "").strip()
+    h2_status_code = (
+        int(h2_in.get("http_status") or 0)
+        if h2_in.get("http_status") is not None
+        else 0
+    )
+    h2_location = str(
+        h2_in.get("redirect_location") or h2_in.get("final_path") or ""
+    ).strip()
     h2_parsed_path = urllib.parse.urlparse(h2_location).path if h2_location else ""
     h2_login_rendered = bool(h2_in.get("login_page_rendered") is True)
     h2_zero_leak = h2_in.get("zero_internal_crm_data_leak") is not False
@@ -18149,7 +21933,10 @@ def evaluate_root_homepage_and_vietnam_setup_observations(
         and h2_ws_home_ok
         and (
             (h2_status_code == 200 and h2_login_rendered)
-            or (h2_status_code in (301, 302, 303, 307, 308) and (h2_parsed_path == "/login" or h2_parsed_path.startswith("/login")))
+            or (
+                h2_status_code in (301, 302, 303, 307, 308)
+                and (h2_parsed_path == "/login" or h2_parsed_path.startswith("/login"))
+            )
         )
     )
     h2_errors: list[str] = []
@@ -18180,19 +21967,41 @@ def evaluate_root_homepage_and_vietnam_setup_observations(
 
     items_out: list[dict[str, Any]] = []
     for spec, has_d, passed, errs, raw_obs in (
-        (ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC[0], h1_has_data, h1_pass, h1_errors, h1_in),
-        (ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC[1], h2_has_data, h2_pass, h2_errors, h2_in),
-        (ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC[2], h3_has_data, h3_pass, h3_errors, h3_in),
+        (
+            ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC[0],
+            h1_has_data,
+            h1_pass,
+            h1_errors,
+            h1_in,
+        ),
+        (
+            ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC[1],
+            h2_has_data,
+            h2_pass,
+            h2_errors,
+            h2_in,
+        ),
+        (
+            ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC[2],
+            h3_has_data,
+            h3_pass,
+            h3_errors,
+            h3_in,
+        ),
     ):
         row = dict(spec)
-        row["status"] = ("PASS" if passed else "FAIL") if has_d else "PENDING_STAGING_VERIFICATION"
+        row["status"] = (
+            ("PASS" if passed else "FAIL") if has_d else "PENDING_STAGING_VERIFICATION"
+        )
         row["observed"] = raw_obs if has_d else None
         row["errors"] = errs
         items_out.append(row)
 
     passed_count = sum(1 for r in items_out if r["status"] == "PASS")
     failed_count = sum(1 for r in items_out if r["status"] == "FAIL")
-    pending_count = sum(1 for r in items_out if r["status"] == "PENDING_STAGING_VERIFICATION")
+    pending_count = sum(
+        1 for r in items_out if r["status"] == "PENDING_STAGING_VERIFICATION"
+    )
     all_passed = passed_count == 3 and failed_count == 0
     return {
         "schema_version": "cskh-p4-root-homepage-and-vietnam-setup-checklist-v1",
@@ -18205,7 +22014,9 @@ def evaluate_root_homepage_and_vietnam_setup_observations(
         "overall_status": (
             "PASS"
             if all_passed
-            else ("FAIL" if failed_count > 0 else "PENDING_ISOLATED_STAGING_VERIFICATION")
+            else (
+                "FAIL" if failed_count > 0 else "PENDING_ISOLATED_STAGING_VERIFICATION"
+            )
         ),
         "checks": items_out,
     }
@@ -18223,8 +22034,14 @@ def verify_live_homepage_config_preserved(
     def _norm(snap: dict[str, Any]) -> dict[str, Any]:
         sc = snap.get("setup_complete")
         return {
-            "website_settings_home_page": str(snap.get("website_settings_home_page") or snap.get("website_home_page") or "").strip(),
-            "system_settings_default_app": str(snap.get("system_settings_default_app") or snap.get("default_app") or "").strip(),
+            "website_settings_home_page": str(
+                snap.get("website_settings_home_page")
+                or snap.get("website_home_page")
+                or ""
+            ).strip(),
+            "system_settings_default_app": str(
+                snap.get("system_settings_default_app") or snap.get("default_app") or ""
+            ).strip(),
             "setup_complete": 1 if sc in (1, True, "1", "true", "True") else 0,
             "country": str(snap.get("country") or "").strip(),
             "time_zone": str(snap.get("time_zone") or "").strip(),
@@ -18235,9 +22052,13 @@ def verify_live_homepage_config_preserved(
     aft_norm = _norm(aft)
     for k, exp_v in EXPECTED_LIVE_HOMEPAGE_CONFIG.items():
         if bef_norm.get(k) != exp_v:
-            errors.append(f"live_before_mismatch:{k}:expected={exp_v!r}:got={bef_norm.get(k)!r}")
+            errors.append(
+                f"live_before_mismatch:{k}:expected={exp_v!r}:got={bef_norm.get(k)!r}"
+            )
         if aft_norm.get(k) != exp_v:
-            errors.append(f"live_after_mismatch:{k}:expected={exp_v!r}:got={aft_norm.get(k)!r}")
+            errors.append(
+                f"live_after_mismatch:{k}:expected={exp_v!r}:got={aft_norm.get(k)!r}"
+            )
     if bef_norm != aft_norm:
         errors.append("live_homepage_config_drifted_between_before_and_after")
 
@@ -18272,7 +22093,10 @@ def verify_evidence_sha256sums_inventory(
     for sf in sums_files:
         rel_sf = sf.relative_to(ev_root).as_posix()
         top_dir = rel_sf.split("/", 1)[0]
-        is_hist_20261109 = top_dir in ("p4-https-delta-20261109", "p4-g07-g08-dr-20261109")
+        is_hist_20261109 = top_dir in (
+            "p4-https-delta-20261109",
+            "p4-g07-g08-dr-20261109",
+        )
         if not is_hist_20261109:
             active_bundles_checked += 1
 
@@ -18288,7 +22112,11 @@ def verify_evidence_sha256sums_inventory(
                 fp = REPO_ROOT / fname
                 if not fname.startswith("deploy/ops/evidence/p4-g07-g08-dr-20261109/"):
                     raw_cur = fp.read_bytes() if fp.is_file() else b""
-                    cur_lf = hashlib.sha256(raw_cur.replace(b"\r\n", b"\n")).hexdigest() if fp.is_file() else None
+                    cur_lf = (
+                        hashlib.sha256(raw_cur.replace(b"\r\n", b"\n")).hexdigest()
+                        if fp.is_file()
+                        else None
+                    )
                     historical_20261109_findings.append(
                         {
                             "sha256sums_file": f"deploy/ops/evidence/{rel_sf}",
@@ -18302,19 +22130,42 @@ def verify_evidence_sha256sums_inventory(
                     )
                     continue
                 if not fp.is_file():
-                    historical_unexpected_failures.append({"sha256sums_file": rel_sf, "entry": fname, "reason": "missing_evidence_file"})
+                    historical_unexpected_failures.append(
+                        {
+                            "sha256sums_file": rel_sf,
+                            "entry": fname,
+                            "reason": "missing_evidence_file",
+                        }
+                    )
                     continue
                 raw_b = fp.read_bytes()
-                lf_h = hashlib.sha256(raw_b.replace(b"\r\n", b"\n") if b"\x00" not in raw_b else raw_b).hexdigest()
+                lf_h = hashlib.sha256(
+                    raw_b.replace(b"\r\n", b"\n") if b"\x00" not in raw_b else raw_b
+                ).hexdigest()
                 if lf_h != exp_h:
-                    historical_unexpected_failures.append({"sha256sums_file": rel_sf, "entry": fname, "expected": exp_h, "actual_lf": lf_h})
+                    historical_unexpected_failures.append(
+                        {
+                            "sha256sums_file": rel_sf,
+                            "entry": fname,
+                            "expected": exp_h,
+                            "actual_lf": lf_h,
+                        }
+                    )
                 continue
 
-            fp = sf.parent / fname if (sf.parent / fname).is_file() else (REPO_ROOT / fname)
+            fp = (
+                sf.parent / fname
+                if (sf.parent / fname).is_file()
+                else (REPO_ROOT / fname)
+            )
             if not is_hist_20261109:
                 active_entries_checked += 1
             if not fp.is_file():
-                rec = {"sha256sums_file": f"deploy/ops/evidence/{rel_sf}", "entry": fname, "reason": "missing_file"}
+                rec = {
+                    "sha256sums_file": f"deploy/ops/evidence/{rel_sf}",
+                    "entry": fname,
+                    "reason": "missing_file",
+                }
                 if is_hist_20261109:
                     historical_unexpected_failures.append(rec)
                 else:
@@ -18328,7 +22179,11 @@ def verify_evidence_sha256sums_inventory(
                 continue
 
             # Check whether a historical 2026-11-09/11 text file was hashed with Windows CRLF in commit 2d679498
-            crlf_h = hashlib.sha256(lf_b.replace(b"\n", b"\r\n")).hexdigest() if b"\x00" not in raw_b else lf_h
+            crlf_h = (
+                hashlib.sha256(lf_b.replace(b"\n", b"\r\n")).hexdigest()
+                if b"\x00" not in raw_b
+                else lf_h
+            )
             if is_hist_20261109 and crlf_h == exp_h:
                 historical_20261109_findings.append(
                     {
@@ -18367,7 +22222,9 @@ def verify_evidence_sha256sums_inventory(
         "active_handover_entries_verified": active_entries_checked,
         "active_handover_failures_count": len(active_failures),
         "active_handover_integrity_verified": active_ok,
-        "historical_20261109_explained_discrepancies_count": len(historical_20261109_findings),
+        "historical_20261109_explained_discrepancies_count": len(
+            historical_20261109_findings
+        ),
         "historical_unexpected_failures_count": len(historical_unexpected_failures),
         "zero_tampering_across_all_bundles": zero_tampering,
         "overall_status": "PASS" if zero_tampering else "FAIL",
@@ -18377,7 +22234,9 @@ def verify_evidence_sha256sums_inventory(
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_bytes((json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        out_json.write_bytes(
+            (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        )
     return report
 
 
@@ -18415,7 +22274,9 @@ def prepare_candidate_ed76b1e_staging_readiness(
             BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
         ):
             if resolved_out == locked_dir:
-                raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+                raise ValueError(
+                    f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+                )
         out_dir.mkdir(parents=True, exist_ok=True)
 
     t1c_receipt_sha: str | None = None
@@ -18427,7 +22288,11 @@ def prepare_candidate_ed76b1e_staging_readiness(
     elif isinstance(t1c_confirmation, dict):
         t1c_receipt_doc = dict(t1c_confirmation)
 
-    proposal_out = (out_dir / "02-ed76b1e-owner-4-field-slo-approval-proposal.json") if out_dir is not None else None
+    proposal_out = (
+        (out_dir / "02-ed76b1e-owner-4-field-slo-approval-proposal.json")
+        if out_dir is not None
+        else None
+    )
     base_readiness = assess_post_35f512c_candidate_staging_readiness(
         candidate_digest=candidate_digest,
         candidate_commit_sha=candidate_commit_sha,
@@ -18442,29 +22307,54 @@ def prepare_candidate_ed76b1e_staging_readiness(
     )
 
     loaded_home_obs: dict[str, Any] | None = None
-    if homepage_observations_json_path is not None and homepage_observations_json_path.is_file():
+    if (
+        homepage_observations_json_path is not None
+        and homepage_observations_json_path.is_file()
+    ):
         loaded_home_obs = json.loads(
-            homepage_observations_json_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+            homepage_observations_json_path.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
         )
-    homepage_eval = evaluate_root_homepage_and_vietnam_setup_observations(loaded_home_obs)
+    homepage_eval = evaluate_root_homepage_and_vietnam_setup_observations(
+        loaded_home_obs
+    )
 
     sealed_prior_bundles: dict[str, dict[str, Any]] = {}
     for label, b_dir, exp_sha in (
         ("ops_5945539_g24_template", BASELINE_5945539_DIR, BASELINE_5945539_SHA256SUMS),
         ("ops_43d74ff_live_ops_run", BASELINE_43D74FF_DIR, BASELINE_43D74FF_SHA256SUMS),
-        ("ops_1789b98_fg24_remediation", BASELINE_1789B98_DIR, BASELINE_1789B98_SHA256SUMS),
+        (
+            "ops_1789b98_fg24_remediation",
+            BASELINE_1789B98_DIR,
+            BASELINE_1789B98_SHA256SUMS,
+        ),
     ):
         sf = b_dir / "SHA256SUMS.txt"
-        act_sha = hashlib.sha256(sf.read_bytes().replace(b"\r\n", b"\n")).hexdigest() if sf.is_file() else None
+        act_sha = (
+            hashlib.sha256(sf.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            if sf.is_file()
+            else None
+        )
         sealed_prior_bundles[label] = {
-            "dir": b_dir.relative_to(REPO_ROOT).as_posix() if b_dir.is_relative_to(REPO_ROOT) else b_dir.as_posix(),
+            "dir": b_dir.relative_to(REPO_ROOT).as_posix()
+            if b_dir.is_relative_to(REPO_ROOT)
+            else b_dir.as_posix(),
             "expected_sha256sums_sha256": exp_sha,
             "actual_sha256sums_sha256": act_sha,
             "immutable_verified": act_sha == exp_sha,
         }
 
-    t1c_ok = bool(base_readiness["signature_and_t1c_validity_for_candidate"]["t1c_receipt_valid_for_candidate"])
-    owner_ok = bool(base_readiness["signature_and_t1c_validity_for_candidate"]["owner_signature_valid_for_candidate"])
+    t1c_ok = bool(
+        base_readiness["signature_and_t1c_validity_for_candidate"][
+            "t1c_receipt_valid_for_candidate"
+        ]
+    )
+    owner_ok = bool(
+        base_readiness["signature_and_t1c_validity_for_candidate"][
+            "owner_signature_valid_for_candidate"
+        ]
+    )
 
     missing_prereqs: list[dict[str, str]] = []
     if not t1c_ok:
@@ -18500,9 +22390,15 @@ def prepare_candidate_ed76b1e_staging_readiness(
     else:
         gate_st = "STANDBY_AWAITING_T1C_RECEIPT_AND_OWNER_SLO_APPROVAL_FOR_ED76B1E"
 
-    short_dig = candidate_digest.split("sha256:")[-1][:8] if "sha256:" in candidate_digest else "70f58e2b"
+    short_dig = (
+        candidate_digest.split("sha256:")[-1][:8]
+        if "sha256:" in candidate_digest
+        else "70f58e2b"
+    )
     t1c_receipt_ref_str = (
-        t1c_confirmation.as_posix() if isinstance(t1c_confirmation, Path) else "<T1C_RECEIPT_70F58E2B>"
+        t1c_confirmation.as_posix()
+        if isinstance(t1c_confirmation, Path)
+        else "<T1C_RECEIPT_70F58E2B>"
     )
 
     res: dict[str, Any] = {
@@ -18513,19 +22409,35 @@ def prepare_candidate_ed76b1e_staging_readiness(
             "candidate_commit_sha": candidate_commit_sha,
             "candidate_digest": candidate_digest,
             "target_configuration_profile": target_configuration_profile,
-            "config_spec_sha256": base_readiness["candidate_under_conditional_preparation"]["config_spec_sha256"],
-            "slo_spec_sha256": base_readiness["candidate_under_conditional_preparation"]["slo_spec_sha256"],
-            "runner_sha256": base_readiness["candidate_under_conditional_preparation"]["runner_sha256"],
-            "runner_verified": base_readiness["candidate_under_conditional_preparation"]["runner_verified"],
+            "config_spec_sha256": base_readiness[
+                "candidate_under_conditional_preparation"
+            ]["config_spec_sha256"],
+            "slo_spec_sha256": base_readiness[
+                "candidate_under_conditional_preparation"
+            ]["slo_spec_sha256"],
+            "runner_sha256": base_readiness["candidate_under_conditional_preparation"][
+                "runner_sha256"
+            ],
+            "runner_verified": base_readiness[
+                "candidate_under_conditional_preparation"
+            ]["runner_verified"],
         },
         "t1c_candidate_confirmation_intake": {
             "t1c_receipt_valid_for_candidate": t1c_ok,
             "t1c_receipt_sha256_lf": t1c_receipt_sha,
-            "confirmed_by": (t1c_receipt_doc or {}).get("confirmed_by") if t1c_ok else None,
-            "confirmed_at": (t1c_receipt_doc or {}).get("confirmed_at") if t1c_ok else None,
-            "verification_scope": (t1c_receipt_doc or {}).get("verification_scope") if t1c_ok else None,
+            "confirmed_by": (t1c_receipt_doc or {}).get("confirmed_by")
+            if t1c_ok
+            else None,
+            "confirmed_at": (t1c_receipt_doc or {}).get("confirmed_at")
+            if t1c_ok
+            else None,
+            "verification_scope": (t1c_receipt_doc or {}).get("verification_scope")
+            if t1c_ok
+            else None,
             "owner_proposal_submission_ready": bool(
-                (base_readiness.get("prepared_owner_4_field_proposal") or {}).get("submission_ready_for_owner_signature")
+                (base_readiness.get("prepared_owner_4_field_proposal") or {}).get(
+                    "submission_ready_for_owner_signature"
+                )
             ),
         },
         "strict_three_candidate_dossier_separation": {
@@ -18535,11 +22447,17 @@ def prepare_candidate_ed76b1e_staging_readiness(
             "prior_g18_results_extrapolated_to_ed76b1e": False,
         },
         "sealed_bundles_immutability": {
-            "dual_35f512c_and_bd99619": base_readiness["dual_35f512c_and_bd99619_immutability"],
+            "dual_35f512c_and_bd99619": base_readiness[
+                "dual_35f512c_and_bd99619_immutability"
+            ],
             "ops_5945539_43d74ff_and_1789b98": sealed_prior_bundles,
         },
-        "governance_prerequisites": base_readiness["signature_and_t1c_validity_for_candidate"],
-        "ready_for_staging_acceptance_execution": base_readiness["ready_for_staging_acceptance_execution"],
+        "governance_prerequisites": base_readiness[
+            "signature_and_t1c_validity_for_candidate"
+        ],
+        "ready_for_staging_acceptance_execution": base_readiness[
+            "ready_for_staging_acceptance_execution"
+        ],
         "gate_status": gate_st,
         "missing_prerequisites_and_providers": missing_prereqs,
         "root_homepage_and_vietnam_setup_checklist": homepage_eval,
@@ -18579,10 +22497,18 @@ def prepare_candidate_ed76b1e_staging_readiness(
     }
 
     if out_dir is not None:
-        readiness_p = out_dir / "01-ed76b1e-staging-readiness-and-homepage-checklist.json"
-        readiness_p.write_bytes((json.dumps(res, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        readiness_p = (
+            out_dir / "01-ed76b1e-staging-readiness-and-homepage-checklist.json"
+        )
+        readiness_p.write_bytes(
+            (json.dumps(res, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        )
         home_p = out_dir / "03-root-homepage-and-vietnam-setup-checklist.json"
-        home_p.write_bytes((json.dumps(homepage_eval, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        home_p.write_bytes(
+            (json.dumps(homepage_eval, indent=2, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
         sums_lines: list[str] = []
         for fp in sorted(out_dir.iterdir()):
             if fp.is_file() and fp.name != "SHA256SUMS.txt":
@@ -18626,7 +22552,9 @@ def prepare_upcoming_fkpi1305_staging_and_uat_plan(
             BASELINE_119A9F1_EVIDENCE_DIR.resolve(),
         ):
             if resolved_out == locked_dir:
-                raise ValueError(f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}")
+                raise ValueError(
+                    f"Refusing to overwrite immutable baseline directory: {locked_dir.as_posix()}"
+                )
         out_dir.mkdir(parents=True, exist_ok=True)
 
     has_valid_digest = _is_valid_pinned_sha256_digest(candidate_digest)
@@ -18634,21 +22562,34 @@ def prepare_upcoming_fkpi1305_staging_and_uat_plan(
     eff_commit = str(candidate_commit_sha or "").strip() or None
     distinct_from_prior = bool(
         eff_digest is not None
-        and eff_digest not in (BASELINE_35F512C_CANDIDATE_DIGEST, CANDIDATE_CAF6A8EF_DIGEST, CANDIDATE_70F58E2B_DIGEST)
+        and eff_digest
+        not in (
+            BASELINE_35F512C_CANDIDATE_DIGEST,
+            CANDIDATE_CAF6A8EF_DIGEST,
+            CANDIDATE_70F58E2B_DIGEST,
+        )
     )
 
     cfg_spec = get_staging_resource_profile_spec(target_configuration_profile)
     slo_spec_bytes = DEFAULT_P4_S1_SLO_SPEC_PATH.read_bytes().replace(b"\r\n", b"\n")
     slo_spec_sha = hashlib.sha256(slo_spec_bytes).hexdigest()
     runner_p = REPO_ROOT / "deploy/release/benchmark_p4_isolated.py"
-    runner_sha = hashlib.sha256(runner_p.read_bytes().replace(b"\r\n", b"\n")).hexdigest() if runner_p.is_file() else None
+    runner_sha = (
+        hashlib.sha256(runner_p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        if runner_p.is_file()
+        else None
+    )
     runner_verified = runner_sha == LOCKED_P4_BENCHMARK_RUNNER_SHA256
 
     proposal_doc: dict[str, Any] | None = None
     t1c_valid = False
     owner_valid = False
     if eff_digest and distinct_from_prior:
-        prop_out = (out_dir / "02-fkpi1305-owner-4-field-slo-approval-proposal.json") if out_dir is not None else None
+        prop_out = (
+            (out_dir / "02-fkpi1305-owner-4-field-slo-approval-proposal.json")
+            if out_dir is not None
+            else None
+        )
         readiness_sub = assess_post_35f512c_candidate_staging_readiness(
             candidate_digest=eff_digest,
             candidate_commit_sha=eff_commit or "PENDING_COMMIT_SHA",
@@ -18657,16 +22598,28 @@ def prepare_upcoming_fkpi1305_staging_and_uat_plan(
             t1c_confirmation=t1c_confirmation,
             out_proposal_json=prop_out,
         )
-        t1c_valid = bool(readiness_sub["signature_and_t1c_validity_for_candidate"]["t1c_receipt_valid_for_candidate"])
-        owner_valid = bool(readiness_sub["signature_and_t1c_validity_for_candidate"]["owner_signature_valid_for_candidate"])
+        t1c_valid = bool(
+            readiness_sub["signature_and_t1c_validity_for_candidate"][
+                "t1c_receipt_valid_for_candidate"
+            ]
+        )
+        owner_valid = bool(
+            readiness_sub["signature_and_t1c_validity_for_candidate"][
+                "owner_signature_valid_for_candidate"
+            ]
+        )
         proposal_doc = readiness_sub.get("prepared_owner_4_field_proposal")
 
     live_home_pres = (
-        verify_live_homepage_config_preserved(live_homepage_snapshot, live_homepage_snapshot)
+        verify_live_homepage_config_preserved(
+            live_homepage_snapshot, live_homepage_snapshot
+        )
         if live_homepage_snapshot is not None
         else None
     )
-    uat_form = build_g22_uat_form_from_existing_templates(locked_release_digest=eff_digest)
+    uat_form = build_g22_uat_form_from_existing_templates(
+        locked_release_digest=eff_digest
+    )
 
     missing_inputs: list[dict[str, str]] = []
     if not (eff_digest and distinct_from_prior):
@@ -18703,7 +22656,9 @@ def prepare_upcoming_fkpi1305_staging_and_uat_plan(
             }
         )
 
-    short_dig = eff_digest.split("sha256:")[-1][:8] if eff_digest else "<NEW_DIGEST_8HEX>"
+    short_dig = (
+        eff_digest.split("sha256:")[-1][:8] if eff_digest else "<NEW_DIGEST_8HEX>"
+    )
     plan_doc: dict[str, Any] = {
         "schema_version": "cskh-p4-fkpi1305-staging-vps-and-uat-readiness-v1",
         "generated_at_utc": utc_now_iso(),
@@ -18743,21 +22698,39 @@ def prepare_upcoming_fkpi1305_staging_and_uat_plan(
             for c in ROOT_HOMEPAGE_AND_VIETNAM_SETUP_CHECKLIST_SPEC
         ],
         "g22_uat_readiness_summary": {
-            "four_separate_accounts_count": len(uat_form["prepared_four_separate_frappe_accounts"]),
+            "four_separate_accounts_count": len(
+                uat_form["prepared_four_separate_frappe_accounts"]
+            ),
             "f01_f30_cases_count": len(uat_form["f01_to_f30_execution_matrix"]),
-            "homepage_checks_count": len(uat_form["root_homepage_and_vietnam_setup_checklist"]),
+            "homepage_checks_count": len(
+                uat_form["root_homepage_and_vietnam_setup_checklist"]
+            ),
             "administrator_forbidden": True,
         },
         "t1c_receipt_verified": t1c_valid,
         "owner_4_field_slo_approval_verified": owner_valid,
         "prepared_owner_4_field_proposal": proposal_doc,
-        "ready_for_vps_execution": bool(eff_digest and distinct_from_prior and t1c_valid and owner_valid and runner_verified),
+        "ready_for_vps_execution": bool(
+            eff_digest
+            and distinct_from_prior
+            and t1c_valid
+            and owner_valid
+            and runner_verified
+        ),
         "gate_status": (
             "READY_FOR_FKPI1305_ISOLATED_STAGING_EXECUTION"
-            if (eff_digest and distinct_from_prior and t1c_valid and owner_valid and runner_verified)
+            if (
+                eff_digest
+                and distinct_from_prior
+                and t1c_valid
+                and owner_valid
+                and runner_verified
+            )
             else (
                 "T1C_RECEIPT_VERIFIED_AWAITING_OWNER_4_FIELD_SLO_APPROVAL"
-                if (eff_digest and distinct_from_prior and t1c_valid and not owner_valid)
+                if (
+                    eff_digest and distinct_from_prior and t1c_valid and not owner_valid
+                )
                 else "STANDBY_AWAITING_T1B_FKPI1305_DIGEST_AND_T1C_RECEIPT"
             )
         ),
@@ -18792,7 +22765,9 @@ def prepare_upcoming_fkpi1305_staging_and_uat_plan(
 
     if out_dir is not None:
         plan_p = out_dir / "01-fkpi1305-vps-g18-and-uat-readiness-plan.json"
-        plan_p.write_bytes((json.dumps(plan_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        plan_p.write_bytes(
+            (json.dumps(plan_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        )
         sums_lines: list[str] = []
         for fp in sorted(out_dir.iterdir()):
             if fp.is_file() and fp.name != "SHA256SUMS.txt":
@@ -18854,14 +22829,20 @@ def _build_t1b_failure_dossier(
         "failed_scenarios": dedup_scenarios,
         "measured_metrics": measured_metrics,
         "execution_error": _scrub_t1b_failure_text(execution_error or "") or None,
-        "redacted_stderr_tail": _scrub_t1b_failure_text(stderr_tail[-2000:] if stderr_tail else ""),
+        "redacted_stderr_tail": _scrub_t1b_failure_text(
+            stderr_tail[-2000:] if stderr_tail else ""
+        ),
     }
     if effective_runtime_config is not None:
         dossier["effective_runtime_config"] = effective_runtime_config
     if baseline_before_after_comparison is not None:
-        dossier["baseline_1617644_before_after_comparison"] = baseline_before_after_comparison
+        dossier["baseline_1617644_before_after_comparison"] = (
+            baseline_before_after_comparison
+        )
     if baseline_23fd5e4_before_after_comparison is not None:
-        dossier["baseline_23fd5e4_before_after_comparison"] = baseline_23fd5e4_before_after_comparison
+        dossier["baseline_23fd5e4_before_after_comparison"] = (
+            baseline_23fd5e4_before_after_comparison
+        )
     return dossier
 
 
@@ -18877,7 +22858,9 @@ def _execute_isolated_p1_p4_stages(
     """Execute P1–P4 on the S1 baseline dataset (50k leads / 75k WIs / 250k Contact Attempts) via `benchmark_p4_isolated.py --probe-s1-short`."""
     port_free = _check_loopback_port_free(canary_port)
     if not port_free:
-        raise RuntimeError(f"Loopback canary port 127.0.0.1:{canary_port} is already bound")
+        raise RuntimeError(
+            f"Loopback canary port 127.0.0.1:{canary_port} is already bound"
+        )
 
     bounded_items = max(100, min(2000, int(canary_items)))
     expected_cfg = get_staging_resource_profile_spec(resolved_profile)
@@ -18919,7 +22902,9 @@ def _execute_isolated_p1_p4_stages(
         ]
         probe_proc = run_sub(probe_cmd, check=False)
         probe_rc = int(getattr(probe_proc, "returncode", 0))
-        probe_stderr_tail = _scrub_t1b_failure_text((getattr(probe_proc, "stderr", "") or "")[-2000:])
+        probe_stderr_tail = _scrub_t1b_failure_text(
+            (getattr(probe_proc, "stderr", "") or "")[-2000:]
+        )
 
         if not actual_probe_out.is_file():
             raise RuntimeError(
@@ -18936,14 +22921,24 @@ def _execute_isolated_p1_p4_stages(
             "canary_loopback_port_free": port_free,
         }
 
-        verdict = probe_doc.get("probe_gate_verdict") if isinstance(probe_doc.get("probe_gate_verdict"), dict) else {}
+        verdict = (
+            probe_doc.get("probe_gate_verdict")
+            if isinstance(probe_doc.get("probe_gate_verdict"), dict)
+            else {}
+        )
         v_items = verdict.get("items") if isinstance(verdict.get("items"), dict) else {}
         eff_lock_item = (
             v_items.get("effective_mariadb_and_worker_config_locked")
-            if isinstance(v_items.get("effective_mariadb_and_worker_config_locked"), dict)
+            if isinstance(
+                v_items.get("effective_mariadb_and_worker_config_locked"), dict
+            )
             else {}
         )
-        eff_checks = eff_lock_item.get("checks") if isinstance(eff_lock_item.get("checks"), dict) else {}
+        eff_checks = (
+            eff_lock_item.get("checks")
+            if isinstance(eff_lock_item.get("checks"), dict)
+            else {}
+        )
 
         probe_tel = (
             probe_doc.get("s1_short_probe_telemetry")
@@ -18971,7 +22966,9 @@ def _execute_isolated_p1_p4_stages(
             else {}
         )
 
-        digest_ok = str(probe_doc.get("app_image_tested") or "").strip() == expected_digest
+        digest_ok = (
+            str(probe_doc.get("app_image_tested") or "").strip() == expected_digest
+        )
         prof_ok = str(probe_doc.get("resource_profile") or "").strip() in {
             resolved_profile,
             _resolve_slo_spec_profile_column(resolved_profile),
@@ -18997,14 +22994,18 @@ def _execute_isolated_p1_p4_stages(
         )
         agg_item = (
             v_items.get("agg03c_drilldown_covering_index_probe_le_3000ms")
-            if isinstance(v_items.get("agg03c_drilldown_covering_index_probe_le_3000ms"), dict)
+            if isinstance(
+                v_items.get("agg03c_drilldown_covering_index_probe_le_3000ms"), dict
+            )
             else {}
         )
         cover_verified = bool(
             eff_cfg.get("covering_index_idx_cskh_attempt_ownevt_cover_present")
             and eff_checks.get("covering_index_present_and_using_index")
         )
-        p3_ok = bool(cover_verified and qs_item.get("passed") and agg_item.get("passed"))
+        p3_ok = bool(
+            cover_verified and qs_item.get("passed") and agg_item.get("passed")
+        )
         p3_stage = {
             "status": "PASS" if p3_ok else "FAIL",
             "cover_index_name": REQUIRED_COVER_INDEX_NAME,
@@ -19028,11 +23029,15 @@ def _execute_isolated_p1_p4_stages(
             bg01_probe.get("ms_per_item")
             if bg01_probe.get("ms_per_item") is not None
             else (
-                (v_items.get("bg01_per_item_le_95ms_extrapolated_10k_le_950s") or {}).get("measured_ms_per_item")
+                (
+                    v_items.get("bg01_per_item_le_95ms_extrapolated_10k_le_950s") or {}
+                ).get("measured_ms_per_item")
                 or 999999.0
             )
         )
-        extrapolated_10k_sec = float(bg01_probe.get("extrapolated_10000_items_sec") or 999999.0)
+        extrapolated_10k_sec = float(
+            bg01_probe.get("extrapolated_10000_items_sec") or 999999.0
+        )
         hit_ratio_pct = float(disk_tel.get("buffer_pool_hit_ratio_pct") or 0.0)
         p4_passed = bool(
             probe_doc.get("status") == "COMPLETED"
@@ -19056,7 +23061,9 @@ def _execute_isolated_p1_p4_stages(
             "max_ms_per_item_threshold": float(max_ms_per_item),
             "extrapolated_10000_items_sec": extrapolated_10k_sec,
             "buffer_pool_hit_ratio_pct": hit_ratio_pct,
-            "innodb_buffer_pool_reads_delta": disk_tel.get("innodb_buffer_pool_reads_delta"),
+            "innodb_buffer_pool_reads_delta": disk_tel.get(
+                "innodb_buffer_pool_reads_delta"
+            ),
             "probe_gate_verdict": verdict,
         }
 
@@ -19096,10 +23103,19 @@ def _execute_isolated_p1_p4_stages(
                 "acceptance_verdict": probe_doc.get("acceptance_verdict"),
                 "failed_stage": probe_doc.get("failed_stage"),
                 "failed_checks": verdict.get("failed_checks") or [],
-                "queue_long_scaling_evaluation": probe_doc.get("queue_long_scaling_evaluation") or {},
-                "queue_short_load_telemetry": probe_doc.get("queue_short_load_telemetry") or {},
-                "run4_vs_probe_comparison": probe_doc.get("run4_vs_probe_comparison") or {},
-                "probe_out_json": str(actual_probe_out) if probe_out_json is not None else None,
+                "queue_long_scaling_evaluation": probe_doc.get(
+                    "queue_long_scaling_evaluation"
+                )
+                or {},
+                "queue_short_load_telemetry": probe_doc.get(
+                    "queue_short_load_telemetry"
+                )
+                or {},
+                "run4_vs_probe_comparison": probe_doc.get("run4_vs_probe_comparison")
+                or {},
+                "probe_out_json": str(actual_probe_out)
+                if probe_out_json is not None
+                else None,
                 "redacted_stderr_tail": probe_stderr_tail,
             },
         }
@@ -19155,7 +23171,10 @@ def run_g18_precheck_p1_p4(
         return blocked
 
     live_before = capture_readonly_live_stack_snapshot(live_project_name)
-    if not live_before.get("all_running") or int(live_before.get("container_count") or 0) <= 0:
+    if (
+        not live_before.get("all_running")
+        or int(live_before.get("container_count") or 0) <= 0
+    ):
         raise RuntimeError(
             f"Refusing P1–P4 precheck because live stack {live_project_name!r} is not healthy/running: {live_before}"
         )
@@ -19187,7 +23206,10 @@ def run_g18_precheck_p1_p4(
     all_stages_pass = bool(
         stages_err is None
         and stages
-        and all(isinstance(stages.get(k), dict) and stages[k].get("status") == "PASS" for k in stage_keys)
+        and all(
+            isinstance(stages.get(k), dict) and stages[k].get("status") == "PASS"
+            for k in stage_keys
+        )
     )
     if not live_ok:
         final_status = "FAIL_LIVE_SERVICE_MUTATED_DURING_P1_P4"
@@ -19247,7 +23269,11 @@ def run_g18_precheck_p1_p4(
             else {}
         )
         failed_scens: list[str] = [
-            k for k in stage_keys if not (isinstance(stages.get(k), dict) and stages[k].get("status") == "PASS")
+            k
+            for k in stage_keys
+            if not (
+                isinstance(stages.get(k), dict) and stages[k].get("status") == "PASS"
+            )
         ]
         for fc in probe_sum.get("failed_checks") or []:
             failed_scens.append(str(fc))
@@ -19268,9 +23294,13 @@ def run_g18_precheck_p1_p4(
                 "canary_items_target": canary_items,
                 "max_ms_per_item_threshold": max_ms_per_item,
                 "measured_ms_per_item": p4_info.get("ms_per_item"),
-                "extrapolated_10000_items_sec": p4_info.get("extrapolated_10000_items_sec"),
+                "extrapolated_10000_items_sec": p4_info.get(
+                    "extrapolated_10000_items_sec"
+                ),
                 "buffer_pool_hit_ratio_pct": p4_info.get("buffer_pool_hit_ratio_pct"),
-                "innodb_buffer_pool_reads_delta": p4_info.get("innodb_buffer_pool_reads_delta"),
+                "innodb_buffer_pool_reads_delta": p4_info.get(
+                    "innodb_buffer_pool_reads_delta"
+                ),
                 "created_work_items": p4_info.get("created_work_items"),
                 "duplicate_work_items": p4_info.get("duplicate_work_items"),
             },
@@ -19326,7 +23356,9 @@ def run_staging_vps_g18_short_probe(
     )
     res["probe_executed"] = bool(res.get("p1_p4_executed"))
     res["ready_for_official_g18_full_run"] = bool(res.get("g18_official_run_allowed"))
-    res["probe_out_json"] = str(probe_out_json.resolve()) if res.get("p1_p4_executed") else None
+    res["probe_out_json"] = (
+        str(probe_out_json.resolve()) if res.get("p1_p4_executed") else None
+    )
     if summary_out_json is not None:
         summary_out_json.parent.mkdir(parents=True, exist_ok=True)
         summary_out_json.write_text(
@@ -19419,7 +23451,10 @@ def run_staging_vps_g18_acceptance(
             return fail_p14
 
     live_before = capture_readonly_live_stack_snapshot(live_project_name)
-    if not live_before.get("all_running") or int(live_before.get("container_count") or 0) <= 0:
+    if (
+        not live_before.get("all_running")
+        or int(live_before.get("container_count") or 0) <= 0
+    ):
         raise RuntimeError(
             f"Refusing G18 benchmark execution because live stack {live_project_name!r} is not healthy/running: {live_before}"
         )
@@ -19427,8 +23462,12 @@ def run_staging_vps_g18_acceptance(
     benchmark_out_json = benchmark_out_json.resolve()
     benchmark_out_json.parent.mkdir(parents=True, exist_ok=True)
     benchmark_out_json.unlink(missing_ok=True)
-    live_pres_path = benchmark_out_json.parent / "g18-live-preservation-before-after.json"
-    _runner_sha256 = gate.get("benchmark_runner_sha256") or _compute_benchmark_runner_lf_sha256()
+    live_pres_path = (
+        benchmark_out_json.parent / "g18-live-preservation-before-after.json"
+    )
+    _runner_sha256 = (
+        gate.get("benchmark_runner_sha256") or _compute_benchmark_runner_lf_sha256()
+    )
     _bench_exit_code = 0
     _bench_stderr_tail = ""
 
@@ -19474,7 +23513,9 @@ def run_staging_vps_g18_acceptance(
             "benchmark_executed": True,
             "benchmark_exit_code": _bench_exit_code,
             "benchmark_runner_sha256": _runner_sha256,
-            "benchmark_runner_sha256_verified": bool(gate.get("benchmark_runner_sha256_verified")),
+            "benchmark_runner_sha256_verified": bool(
+                gate.get("benchmark_runner_sha256_verified")
+            ),
             "live_zero_mutation": True,
             "g18_live_preservation_before_after": live_preservation,
             "benchmark_output_error": _scrub_t1b_failure_text(err_msg),
@@ -19510,7 +23551,10 @@ def run_staging_vps_g18_acceptance(
             if isinstance(vps_receipts, Path)
             else (
                 vps_receipts["summary"].get("t1c_candidate_confirmation")
-                if (isinstance(vps_receipts, dict) and isinstance(vps_receipts.get("summary"), dict))
+                if (
+                    isinstance(vps_receipts, dict)
+                    and isinstance(vps_receipts.get("summary"), dict)
+                )
                 else None
             )
         )
@@ -19566,16 +23610,23 @@ def run_staging_vps_g18_acceptance(
     rec["benchmark_raw_json_path"] = str(benchmark_out_json)
     rec["benchmark_raw_json_sha256"] = bench_raw_sha256
     rec["benchmark_runner_sha256"] = _runner_sha256
-    rec["benchmark_runner_sha256_verified"] = bool(gate.get("benchmark_runner_sha256_verified"))
+    rec["benchmark_runner_sha256_verified"] = bool(
+        gate.get("benchmark_runner_sha256_verified")
+    )
     rec["effective_runtime_config"] = eff_runtime_cfg_g18
     rec["baseline_1617644_before_after_comparison"] = before_after_cmp_g18
     rec["baseline_23fd5e4_before_after_comparison"] = before_after_23fd5e4_cmp_g18
     rec["baseline_602eb0e_before_after_comparison"] = before_after_602eb0e_cmp_g18
     rec["redacted_stderr_tail"] = _scrub_t1b_failure_text(_bench_stderr_tail)
-    rec["benchmark_report_status"] = bench_doc.get("status") if isinstance(bench_doc, dict) else None
+    rec["benchmark_report_status"] = (
+        bench_doc.get("status") if isinstance(bench_doc, dict) else None
+    )
     rec["benchmark_acceptance_verdict"] = (
         bench_doc.get("p4_9_2_acceptance_matrix", {}).get("all_passed")
-        if (isinstance(bench_doc, dict) and isinstance(bench_doc.get("p4_9_2_acceptance_matrix"), dict))
+        if (
+            isinstance(bench_doc, dict)
+            and isinstance(bench_doc.get("p4_9_2_acceptance_matrix"), dict)
+        )
         else None
     )
     rec["g18_live_preservation_before_after"] = live_preservation
@@ -19598,7 +23649,9 @@ def run_staging_vps_g18_acceptance(
                     failed_scens_g18.append(str(fc))
         s1_eval = _s1_bundle_eval
         if isinstance(s1_eval, dict):
-            for r_eval in (s1_eval.get("s1_rule_results") or s1_eval.get("rule_evaluations") or []):
+            for r_eval in (
+                s1_eval.get("s1_rule_results") or s1_eval.get("rule_evaluations") or []
+            ):
                 if isinstance(r_eval, dict) and not r_eval.get("passed"):
                     rid = str(
                         r_eval.get("slo_id")
@@ -19610,9 +23663,12 @@ def run_staging_vps_g18_acceptance(
                     failed_scens_g18.append(rid)
                     failed_metrics_g18[rid] = {
                         "category": r_eval.get("category"),
-                        "scenario_id": r_eval.get("scenario_key") or r_eval.get("scenario_id"),
-                        "report_json_path": r_eval.get("report_json_path") or r_eval.get("metric_path"),
-                        "thresholds_applied": r_eval.get("thresholds_applied") or r_eval.get("threshold"),
+                        "scenario_id": r_eval.get("scenario_key")
+                        or r_eval.get("scenario_id"),
+                        "report_json_path": r_eval.get("report_json_path")
+                        or r_eval.get("metric_path"),
+                        "thresholds_applied": r_eval.get("thresholds_applied")
+                        or r_eval.get("threshold"),
                         "measured": r_eval.get("measured"),
                         "invariant_results": r_eval.get("invariant_results"),
                         "failures": r_eval.get("failures"),
@@ -19662,7 +23718,11 @@ def _scrub_attempt_diagnostic_text(raw_text: str) -> str:
         r"\1<REDACTED>",
         cleaned,
     )
-    cleaned = re.sub(r"(?<![0-9a-fA-F.])(?:\+?84|0)\d{8,10}(?![0-9a-fA-F])", "<REDACTED_PHONE>", cleaned)
+    cleaned = re.sub(
+        r"(?<![0-9a-fA-F.])(?:\+?84|0)\d{8,10}(?![0-9a-fA-F])",
+        "<REDACTED_PHONE>",
+        cleaned,
+    )
     return cleaned
 
 
@@ -19679,9 +23739,9 @@ def _validate_isolated_project_for_archive(compose_project: str) -> str:
         raise ValueError(
             f"Refusing diagnostic archive on protected/invalid compose project: {proj!r}"
         )
-    if not any(tok in proj_low for tok in ("dr", "reh", "uat", "bench", "diag", "iso")) and not proj_low.startswith(
-        ("cskh-p4-ab-", "crm-cskh-p4-ab-")
-    ):
+    if not any(
+        tok in proj_low for tok in ("dr", "reh", "uat", "bench", "diag", "iso")
+    ) and not proj_low.startswith(("cskh-p4-ab-", "crm-cskh-p4-ab-")):
         raise ValueError(
             f"Refusing diagnostic archive: compose project {proj!r} must include an isolated marker "
             "('dr', 'reh', 'uat', 'bench', 'diag', 'iso', or 'cskh-p4-ab-*')."
@@ -19823,7 +23883,7 @@ print("RQ_FAILED_JOBS_ARCHIVE_JSON=" + json.dumps(result, ensure_ascii=False))
     parsed: dict[str, Any] | None = None
     for line in (proc.stdout or "").splitlines():
         if line.startswith(marker):
-            parsed = json.loads(line[len(marker):])
+            parsed = json.loads(line[len(marker) :])
     if parsed is None:
         return {
             "captured_at_utc": utc_now_iso(),
@@ -19840,11 +23900,17 @@ print("RQ_FAILED_JOBS_ARCHIVE_JSON=" + json.dumps(result, ensure_ascii=False))
             if fj.get("exc_info"):
                 fj["exc_info"] = _scrub_attempt_diagnostic_text(str(fj["exc_info"]))
             if fj.get("description"):
-                fj["description"] = _scrub_attempt_diagnostic_text(str(fj["description"]))
+                fj["description"] = _scrub_attempt_diagnostic_text(
+                    str(fj["description"])
+                )
             if fj.get("fetch_error"):
-                fj["fetch_error"] = _scrub_attempt_diagnostic_text(str(fj["fetch_error"]))
+                fj["fetch_error"] = _scrub_attempt_diagnostic_text(
+                    str(fj["fetch_error"])
+                )
     if parsed.get("probe_error"):
-        parsed["probe_error"] = _scrub_attempt_diagnostic_text(str(parsed["probe_error"]))
+        parsed["probe_error"] = _scrub_attempt_diagnostic_text(
+            str(parsed["probe_error"])
+        )
     return parsed
 
 
@@ -19860,7 +23926,14 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
     attempt_status: str = "COMPLETED",
     attempt_notes: str = "",
     pre_action_stage: str = "pre_cleanup",
-    services: tuple[str, ...] = ("backend", "queue-short", "queue-long", "scheduler", "db", "frontend"),
+    services: tuple[str, ...] = (
+        "backend",
+        "queue-short",
+        "queue-long",
+        "scheduler",
+        "db",
+        "frontend",
+    ),
     log_tail_lines: int = 400,
     out_json: Path | None = None,
 ) -> dict[str, Any]:
@@ -19882,7 +23955,12 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
     resolved_project = _validate_isolated_project_for_archive(resolved_project)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(attempt_label or "attempt").strip()).strip("-").lower() or "attempt"
+    slug = (
+        re.sub(r"[^a-zA-Z0-9._-]+", "-", str(attempt_label or "attempt").strip())
+        .strip("-")
+        .lower()
+        or "attempt"
+    )
     prefix = f"attempt-{attempt_index:02d}-{slug}"
 
     # 1. Discover isolated project containers via docker ps --filter label=com.docker.compose.project=...
@@ -19902,7 +23980,9 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
     for raw_ln in (ps_proc.stdout or "").splitlines():
         parts = raw_ln.split("\t")
         if len(parts) >= 3 and parts[0].strip():
-            discovered_containers.append((parts[0].strip(), parts[1].strip(), parts[2].strip()))
+            discovered_containers.append(
+                (parts[0].strip(), parts[1].strip(), parts[2].strip())
+            )
 
     container_inspect_summary: list[dict[str, Any]] = []
     container_log_files: list[dict[str, Any]] = []
@@ -19949,11 +24029,20 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
 
         if not services or svc in services:
             lg_proc = run_sub(
-                ["docker", "logs", "--timestamps", "--tail", str(int(log_tail_lines)), cname],
+                [
+                    "docker",
+                    "logs",
+                    "--timestamps",
+                    "--tail",
+                    str(int(log_tail_lines)),
+                    cname,
+                ],
                 check=False,
             )
             combined_log = (lg_proc.stdout or "") + (
-                ("\n--- STDERR ---\n" + lg_proc.stderr) if (lg_proc.stderr or "").strip() else ""
+                ("\n--- STDERR ---\n" + lg_proc.stderr)
+                if (lg_proc.stderr or "").strip()
+                else ""
             )
             scrubbed_log = _scrub_attempt_diagnostic_text(combined_log)
             svc_slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", svc or cname).strip("-").lower()
@@ -19966,7 +24055,9 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
                     "container": cname,
                     "file": log_path.name,
                     "bytes": len(log_bytes),
-                    "sha256_lf": hashlib.sha256(log_bytes.replace(b"\r\n", b"\n")).hexdigest(),
+                    "sha256_lf": hashlib.sha256(
+                        log_bytes.replace(b"\r\n", b"\n")
+                    ).hexdigest(),
                 }
             )
 
@@ -19986,12 +24077,14 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
             "probe_error": "no_running_or_existing_isolated_backend_container_found",
         }
     failed_jobs_path = out_dir / f"{prefix}-failed-jobs-metadata-and-tracebacks.json"
-    failed_jobs_bytes = (json.dumps(failed_jobs_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    failed_jobs_bytes = (
+        json.dumps(failed_jobs_doc, indent=2, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
     failed_jobs_path.write_bytes(failed_jobs_bytes)
 
     # 3. Copy & scrub raw attempt logs (preserving every attempt, including failed/aborted attempts)
     archived_attempt_logs: list[dict[str, Any]] = []
-    for raw_log_p in (attempt_log_paths or []):
+    for raw_log_p in attempt_log_paths or []:
         src = Path(raw_log_p)
         if not src.is_file():
             archived_attempt_logs.append(
@@ -20015,7 +24108,9 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
                 "present": True,
                 "file": dst_path.name,
                 "bytes": len(dst_bytes),
-                "sha256_lf": hashlib.sha256(dst_bytes.replace(b"\r\n", b"\n")).hexdigest(),
+                "sha256_lf": hashlib.sha256(
+                    dst_bytes.replace(b"\r\n", b"\n")
+                ).hexdigest(),
             }
         )
 
@@ -20031,12 +24126,16 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
         "compose_project": resolved_project,
         "site_name": resolved_site or failed_jobs_doc.get("site_name"),
         "backend_container_probed": backend_container_name,
-        "failed_job_count_total": int(failed_jobs_doc.get("failed_job_count_total") or 0),
+        "failed_job_count_total": int(
+            failed_jobs_doc.get("failed_job_count_total") or 0
+        ),
         "failed_jobs_probe_error": failed_jobs_doc.get("probe_error"),
         "failed_jobs_file": {
             "file": failed_jobs_path.name,
             "bytes": len(failed_jobs_bytes),
-            "sha256_lf": hashlib.sha256(failed_jobs_bytes.replace(b"\r\n", b"\n")).hexdigest(),
+            "sha256_lf": hashlib.sha256(
+                failed_jobs_bytes.replace(b"\r\n", b"\n")
+            ).hexdigest(),
         },
         "queues_snapshot": failed_jobs_doc.get("queues") or {},
         "container_inspect_summary": container_inspect_summary,
@@ -20046,7 +24145,11 @@ def archive_isolated_attempt_diagnostics_and_failed_jobs(
     }
     manifest_path = out_json or (out_dir / f"{prefix}-archive-manifest.json")
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     return manifest
 
 
@@ -20058,7 +24161,9 @@ def build_parser() -> argparse.ArgumentParser:
         "full-rehearsal",
         help="Boot isolated Staging/DR HTTPS stack, run HTTPS smoke + UAT/RBAC + Playwright browser + restart/retry + N->N-1 rollback, and tear down cleanly",
     )
-    p_full.add_argument("--app-image", default=os.environ.get("APP_IMAGE", ""), required=False)
+    p_full.add_argument(
+        "--app-image", default=os.environ.get("APP_IMAGE", ""), required=False
+    )
     p_full.add_argument("--n-minus-1-image", default="", required=False)
     p_full.add_argument("--browser-report-out", type=Path, default=None)
     p_full.add_argument("--runtime-audit-out", type=Path, default=None)
@@ -20066,7 +24171,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_full.add_argument("--run-id", default=None)
     p_full.add_argument("--out", type=Path, required=True)
 
-    p_up = sub.add_parser("up", help="Provision persistent isolated Staging/DR HTTPS stack for interactive UAT")
+    p_up = sub.add_parser(
+        "up",
+        help="Provision persistent isolated Staging/DR HTTPS stack for interactive UAT",
+    )
     p_up.add_argument("--state-dir", type=Path, required=True)
     p_up.add_argument("--app-image", required=True)
     p_up.add_argument("--project-name", default="crm-cskh-staging-dr-https")
@@ -20083,20 +24191,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_mig.add_argument("--state-dir", type=Path, required=True)
     p_mig.add_argument("--out", type=Path)
 
-    p_uat = sub.add_parser("verify-uat-and-permissions", help="Run 15-screen UAT + RBAC + offboarding over HTTPS")
+    p_uat = sub.add_parser(
+        "verify-uat-and-permissions",
+        help="Run 15-screen UAT + RBAC + offboarding over HTTPS",
+    )
     p_uat.add_argument("--state-dir", type=Path, required=True)
     p_uat.add_argument("--out", type=Path)
 
-    p_rst = sub.add_parser("rehearse-restart-and-retry", help="Run worker/scheduler restart + cron x2 retry drill")
+    p_rst = sub.add_parser(
+        "rehearse-restart-and-retry",
+        help="Run worker/scheduler restart + cron x2 retry drill",
+    )
     p_rst.add_argument("--state-dir", type=Path, required=True)
     p_rst.add_argument("--out", type=Path)
 
-    p_rbk = sub.add_parser("rehearse-rollback", help="Run Tier 1/3/4 rollback & restore drills over HTTPS")
+    p_rbk = sub.add_parser(
+        "rehearse-rollback", help="Run Tier 1/3/4 rollback & restore drills over HTTPS"
+    )
     p_rbk.add_argument("--state-dir", type=Path, required=True)
     p_rbk.add_argument("--n-minus-1-image", default="", required=False)
     p_rbk.add_argument("--out", type=Path)
 
-    p_down = sub.add_parser("down", help="Tear down isolated Staging/DR HTTPS stack and volumes")
+    p_down = sub.add_parser(
+        "down", help="Tear down isolated Staging/DR HTTPS stack and volumes"
+    )
     grp = p_down.add_mutually_exclusive_group(required=True)
     grp.add_argument("--state-dir", type=Path)
     grp.add_argument("--env-file", type=Path)
@@ -20172,8 +24290,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_g18_prep.add_argument("--vps-receipt-dir", type=Path, required=True)
     p_g18_prep.add_argument("--expected-digest", default=CURRENT_CANDIDATE_DIGEST)
     p_g18_prep.add_argument("--target-config-profile", default="auto")
-    p_g18_prep.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_g18_prep.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_g18_prep.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_g18_prep.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_g18_prep.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_g18_prep.add_argument("--g18-diag-json", type=Path, default=None)
     p_g18_prep.add_argument("--bench-port", type=int, default=18880)
@@ -20187,14 +24309,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_g18_p1p4.add_argument("--vps-receipt-dir", type=Path, required=True)
     p_g18_p1p4.add_argument("--expected-digest", default=CURRENT_CANDIDATE_DIGEST)
     p_g18_p1p4.add_argument("--target-config-profile", default="auto")
-    p_g18_p1p4.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_g18_p1p4.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_g18_p1p4.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_g18_p1p4.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_g18_p1p4.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_g18_p1p4.add_argument("--g18-diag-json", type=Path, default=None)
     p_g18_p1p4.add_argument("--live-project", default="crm-cskh-vps-staging")
     p_g18_p1p4.add_argument("--canary-port", type=int, default=18882)
     p_g18_p1p4.add_argument("--canary-items", type=int, default=G18_CANARY_500_ITEMS)
-    p_g18_p1p4.add_argument("--max-ms-per-item", type=float, default=G18_CANARY_500_MAX_MS_PER_ITEM)
+    p_g18_p1p4.add_argument(
+        "--max-ms-per-item", type=float, default=G18_CANARY_500_MAX_MS_PER_ITEM
+    )
     p_g18_p1p4.add_argument("--probe-out", type=Path, default=None)
     p_g18_p1p4.add_argument("--out", type=Path, default=None)
 
@@ -20203,16 +24331,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Execute S1 short throughput probe (500 items <=95 ms/item) ONLY if Owner-signed 4-field config SLO gate passes and live stack stays untouched",
     )
     p_g18_probe.add_argument("--vps-receipt-dir", type=Path, required=True)
-    p_g18_probe.add_argument("--expected-digest", default=REMEDIATED_BG01_CANDIDATE_DIGEST)
+    p_g18_probe.add_argument(
+        "--expected-digest", default=REMEDIATED_BG01_CANDIDATE_DIGEST
+    )
     p_g18_probe.add_argument("--target-config-profile", default="staging_vps_capped")
-    p_g18_probe.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_g18_probe.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_g18_probe.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_g18_probe.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_g18_probe.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_g18_probe.add_argument("--g18-diag-json", type=Path, default=None)
     p_g18_probe.add_argument("--live-project", default="crm-cskh-vps-staging")
     p_g18_probe.add_argument("--bench-port", type=int, default=18882)
     p_g18_probe.add_argument("--probe-items", type=int, default=G18_CANARY_500_ITEMS)
-    p_g18_probe.add_argument("--max-ms-per-item", type=float, default=G18_CANARY_500_MAX_MS_PER_ITEM)
+    p_g18_probe.add_argument(
+        "--max-ms-per-item", type=float, default=G18_CANARY_500_MAX_MS_PER_ITEM
+    )
     p_g18_probe.add_argument("--probe-out", type=Path, required=True)
     p_g18_probe.add_argument("--summary-out", type=Path, default=None)
 
@@ -20223,15 +24359,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_g18_run.add_argument("--vps-receipt-dir", type=Path, required=True)
     p_g18_run.add_argument("--expected-digest", default=CURRENT_CANDIDATE_DIGEST)
     p_g18_run.add_argument("--target-config-profile", default="auto")
-    p_g18_run.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_g18_run.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_g18_run.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_g18_run.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_g18_run.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_g18_run.add_argument("--g18-diag-json", type=Path, default=None)
     p_g18_run.add_argument("--live-project", default="crm-cskh-vps-staging")
     p_g18_run.add_argument("--bench-port", type=int, default=18880)
     p_g18_run.add_argument("--run-p1-p4-precheck", action="store_true")
     p_g18_run.add_argument("--p1-p4-out", type=Path, default=None)
-    p_g18_run.add_argument("--canary-max-ms-per-item", type=float, default=G18_CANARY_500_MAX_MS_PER_ITEM)
+    p_g18_run.add_argument(
+        "--canary-max-ms-per-item", type=float, default=G18_CANARY_500_MAX_MS_PER_ITEM
+    )
     p_g18_run.add_argument("--benchmark-out", type=Path, required=True)
     p_g18_run.add_argument("--reconcile-out", type=Path, default=None)
 
@@ -20255,10 +24397,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Assess post-23fd5e4 candidate rerun readiness: verify 23fd5e4 immutability, T1C/Owner re-approval & G03/G05/migration recollection impact, and S1/profile parity",
     )
     p_plan23.add_argument("--candidate-digest", required=True)
-    p_plan23.add_argument("--target-config-profile", default=BASELINE_23FD5E4_RESOURCE_PROFILE)
+    p_plan23.add_argument(
+        "--target-config-profile", default=BASELINE_23FD5E4_RESOURCE_PROFILE
+    )
     p_plan23.add_argument("--vps-receipt-dir", type=Path, default=None)
-    p_plan23.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_plan23.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_plan23.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_plan23.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_plan23.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_plan23.add_argument("--out", type=Path, default=None)
 
@@ -20267,8 +24415,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Prepare 4-field Owner SLO approval submission (digest, staging_vps_capped, config_spec_sha256, slo_spec_sha256) and verify runtime runner hash",
     )
     p_prop.add_argument("--candidate-digest", required=True)
-    p_prop.add_argument("--target-config-profile", default=BASELINE_23FD5E4_RESOURCE_PROFILE)
-    p_prop.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
+    p_prop.add_argument(
+        "--target-config-profile", default=BASELINE_23FD5E4_RESOURCE_PROFILE
+    )
+    p_prop.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
     p_prop.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_prop.add_argument("--allow-parallel-before-t1c", action="store_true")
     p_prop.add_argument("--runner-path", type=Path, default=None)
@@ -20293,10 +24445,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Assess post-602eb0e candidate rerun readiness, verify runner hash, and prepare 4-field Owner approval keeping 602eb0e as latest VPS baseline and 23fd5e4 as historical baseline",
     )
     p_plan602.add_argument("--candidate-digest", required=True)
-    p_plan602.add_argument("--target-config-profile", default=BASELINE_602EB0E_RESOURCE_PROFILE)
+    p_plan602.add_argument(
+        "--target-config-profile", default=BASELINE_602EB0E_RESOURCE_PROFILE
+    )
     p_plan602.add_argument("--vps-receipt-dir", type=Path, default=None)
-    p_plan602.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_plan602.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_plan602.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_plan602.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_plan602.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_plan602.add_argument("--runner-path", type=Path, default=None)
     p_plan602.add_argument("--expected-runner-sha256", default=None)
@@ -20319,10 +24477,18 @@ def build_parser() -> argparse.ArgumentParser:
         "verify-bd99619-and-signature-validity",
         help="Verify bd99619 baseline immutability and check whether existing T1C receipt + Owner 4-field signature remain valid",
     )
-    p_verbd.add_argument("--candidate-digest", default=BASELINE_BD99619_CANDIDATE_DIGEST)
-    p_verbd.add_argument("--target-config-profile", default=BASELINE_BD99619_RESOURCE_PROFILE)
-    p_verbd.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_verbd.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_verbd.add_argument(
+        "--candidate-digest", default=BASELINE_BD99619_CANDIDATE_DIGEST
+    )
+    p_verbd.add_argument(
+        "--target-config-profile", default=BASELINE_BD99619_RESOURCE_PROFILE
+    )
+    p_verbd.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_verbd.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_verbd.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_verbd.add_argument("--runner-path", type=Path, default=None)
     p_verbd.add_argument("--expected-runner-sha256", default=None)
@@ -20353,14 +24519,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Prepare conditional Staging acceptance readiness & non-active Owner 4-field proposal for a post-35f512c digest (e.g. caf6a8ef...)",
     )
     p_plan35.add_argument("--candidate-digest", default=CANDIDATE_CAF6A8EF_DIGEST)
-    p_plan35.add_argument("--candidate-commit-sha", default=CANDIDATE_CAF6A8EF_COMMIT_SHA)
-    p_plan35.add_argument("--target-config-profile", default=BASELINE_35F512C_RESOURCE_PROFILE)
+    p_plan35.add_argument(
+        "--candidate-commit-sha", default=CANDIDATE_CAF6A8EF_COMMIT_SHA
+    )
+    p_plan35.add_argument(
+        "--target-config-profile", default=BASELINE_35F512C_RESOURCE_PROFILE
+    )
     p_plan35.add_argument("--vps-receipt-dir", type=Path, default=None)
-    p_plan35.add_argument("--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH)
-    p_plan35.add_argument("--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH)
+    p_plan35.add_argument(
+        "--thresholds-json", type=Path, default=DEFAULT_P4_S1_SLO_SPEC_PATH
+    )
+    p_plan35.add_argument(
+        "--owner-approval-json", type=Path, default=DEFAULT_P4_S1_SLO_APPROVAL_PATH
+    )
     p_plan35.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_plan35.add_argument("--runner-path", type=Path, default=None)
-    p_plan35.add_argument("--expected-runner-sha256", default=LOCKED_P4_BENCHMARK_RUNNER_SHA256)
+    p_plan35.add_argument(
+        "--expected-runner-sha256", default=LOCKED_P4_BENCHMARK_RUNNER_SHA256
+    )
     p_plan35.add_argument("--out-proposal-json", type=Path, default=None)
     p_plan35.add_argument("--out", type=Path, default=None)
 
@@ -20378,9 +24554,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_evalops.add_argument("--sop-handover-signed-json", type=Path, default=None)
     p_evalops.add_argument("--nine-night-timer-receipt", type=Path, default=None)
     p_evalops.add_argument("--require-14d-8w-3m-confirmation", action="store_true")
-    p_evalops.add_argument("--require-channel-arrival-confirmation", action="store_true")
+    p_evalops.add_argument(
+        "--require-channel-arrival-confirmation", action="store_true"
+    )
     p_evalops.add_argument("--locked-release-digest", default=None)
-    p_evalops.add_argument("--require-explicit-release-digest-lock", action="store_true")
+    p_evalops.add_argument(
+        "--require-explicit-release-digest-lock", action="store_true"
+    )
     p_evalops.add_argument("--require-10-of-10-sop-items", action="store_true")
     p_evalops.add_argument("--out", type=Path, default=None)
 
@@ -20404,11 +24584,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_pergate.add_argument("--key-escrow-receipt", type=Path, default=None)
     p_pergate.add_argument("--alerting-env", type=Path, default=None)
     p_pergate.add_argument("--alert-webhook-receipt", type=Path, default=None)
-    p_pergate.add_argument("--require-channel-arrival-confirmation", action="store_true")
+    p_pergate.add_argument(
+        "--require-channel-arrival-confirmation", action="store_true"
+    )
     p_pergate.add_argument("--uat-f01-f30-signed-json", type=Path, default=None)
     p_pergate.add_argument("--sop-handover-signed-json", type=Path, default=None)
-    p_pergate.add_argument("--locked-release-digest", default=BASELINE_35F512C_CANDIDATE_DIGEST)
-    p_pergate.add_argument("--require-explicit-release-digest-lock", action="store_true")
+    p_pergate.add_argument(
+        "--locked-release-digest", default=BASELINE_35F512C_CANDIDATE_DIGEST
+    )
+    p_pergate.add_argument(
+        "--require-explicit-release-digest-lock", action="store_true"
+    )
 
     p_proc = sub.add_parser(
         "process-ready-ops-gates",
@@ -20419,7 +24605,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_proc.add_argument("--offsite-upload-receipt", type=Path, default=None)
     p_proc.add_argument("--key-escrow-receipt", type=Path, default=None)
     p_proc.add_argument("--local-backup-bundle-dir", type=Path, default=None)
-    p_proc.add_argument("--backup-root-dir", type=Path, default=Path("/var/backups/crm-cskh"))
+    p_proc.add_argument(
+        "--backup-root-dir", type=Path, default=Path("/var/backups/crm-cskh")
+    )
     p_proc.add_argument("--alerting-env", type=Path, default=None)
     p_proc.add_argument("--alert-webhook-receipt", type=Path, default=None)
     p_proc.add_argument("--channel-arrival-confirmed", action="store_true")
@@ -20439,7 +24627,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pkg35.add_argument("--reconcile-summary-json", type=Path, required=True)
     p_pkg35.add_argument("--p1-p4-probe-raw-json", type=Path, default=None)
     p_pkg35.add_argument("--runner-path", type=Path, default=None)
-    p_pkg35.add_argument("--expected-runner-sha256", default=LOCKED_P4_BENCHMARK_RUNNER_SHA256)
+    p_pkg35.add_argument(
+        "--expected-runner-sha256", default=LOCKED_P4_BENCHMARK_RUNNER_SHA256
+    )
 
     p_prepcaf = sub.add_parser(
         "prepare-caf6a8ef-from-technical-inputs",
@@ -20461,7 +24651,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_disp119.add_argument("--offsite-upload-receipt", type=Path, default=None)
     p_disp119.add_argument("--key-escrow-receipt", type=Path, default=None)
     p_disp119.add_argument("--local-backup-bundle-dir", type=Path, default=None)
-    p_disp119.add_argument("--backup-root-dir", type=Path, default=Path("/var/backups/crm-cskh"))
+    p_disp119.add_argument(
+        "--backup-root-dir", type=Path, default=Path("/var/backups/crm-cskh")
+    )
     p_disp119.add_argument("--alerting-env", type=Path, default=None)
     p_disp119.add_argument("--alert-webhook-receipt", type=Path, default=None)
     p_disp119.add_argument("--channel-arrival-confirmed", action="store_true")
@@ -20479,7 +24671,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_g07fb.add_argument("--s3-provisioning-json", type=Path, default=None)
     p_g07fb.add_argument("--rclone-conf", type=Path, default=None)
     p_g07fb.add_argument("--offsite-backup-env", type=Path, default=None)
-    p_g07fb.add_argument("--backup-root-dir", type=Path, default=Path("/var/backups/crm-cskh"))
+    p_g07fb.add_argument(
+        "--backup-root-dir", type=Path, default=Path("/var/backups/crm-cskh")
+    )
     p_g07fb.add_argument("--local-backup-bundle-dir", type=Path, default=None)
     p_g07fb.add_argument("--offsite-upload-receipt", type=Path, default=None)
     p_g07fb.add_argument("--key-escrow-receipt", type=Path, default=None)
@@ -20499,7 +24693,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_g19ex.add_argument("--channel-arrival-confirmed", action="store_true")
     p_g19ex.add_argument("--operator-confirmed-by", default="")
     p_g19ex.add_argument("--received-at-utc", default="")
-    p_g19ex.add_argument("--internal-ops-channel-label", default="internal-ops-alert-channel")
+    p_g19ex.add_argument(
+        "--internal-ops-channel-label", default="internal-ops-alert-channel"
+    )
     p_g19ex.add_argument("--environment-label", default="staging")
 
     p_g22prov = sub.add_parser(
@@ -20520,7 +24716,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_g22ex.add_argument("--locked-release-digest", default=None)
     p_g22ex.add_argument("--owner-representatives-json", type=Path, default=None)
     p_g22ex.add_argument("--isolated-env-file", type=Path, default=None)
-    p_g22ex.add_argument("--provision-accounts-on-isolated-staging", action="store_true")
+    p_g22ex.add_argument(
+        "--provision-accounts-on-isolated-staging", action="store_true"
+    )
     p_g22ex.add_argument("--isolated-site-name", default=DEFAULT_DR_SITE)
     p_g22ex.add_argument("--existing-running-digest-receipt", type=Path, default=None)
     p_g22ex.add_argument("--uat-execution-json", type=Path, default=None)
@@ -20555,13 +24753,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_ed76.add_argument("--out-dir", type=Path, default=None)
     p_ed76.add_argument("--candidate-digest", default=CANDIDATE_70F58E2B_DIGEST)
     p_ed76.add_argument("--candidate-commit-sha", default=CANDIDATE_ED76B1E_COMMIT_SHA)
-    p_ed76.add_argument("--target-config-profile", default=BASELINE_35F512C_RESOURCE_PROFILE)
+    p_ed76.add_argument(
+        "--target-config-profile", default=BASELINE_35F512C_RESOURCE_PROFILE
+    )
     p_ed76.add_argument("--vps-receipt-dir", type=Path, default=None)
     p_ed76.add_argument("--thresholds-json", type=Path, default=None)
     p_ed76.add_argument("--owner-approval-json", type=Path, default=None)
     p_ed76.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_ed76.add_argument("--runner-path", type=Path, default=None)
-    p_ed76.add_argument("--expected-runner-sha256", default=LOCKED_P4_BENCHMARK_RUNNER_SHA256)
+    p_ed76.add_argument(
+        "--expected-runner-sha256", default=LOCKED_P4_BENCHMARK_RUNNER_SHA256
+    )
     p_ed76.add_argument("--homepage-observations-json", type=Path, default=None)
 
     p_aud = sub.add_parser(
@@ -20580,7 +24782,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_fkpi.add_argument("--candidate-digest", default=None)
     p_fkpi.add_argument("--t1c-confirmation-json", type=Path, default=None)
     p_fkpi.add_argument("--owner-approval-json", type=Path, default=None)
-    p_fkpi.add_argument("--target-config-profile", default=BASELINE_35F512C_RESOURCE_PROFILE)
+    p_fkpi.add_argument(
+        "--target-config-profile", default=BASELINE_35F512C_RESOURCE_PROFILE
+    )
 
     p_arch = sub.add_parser(
         "archive-isolated-attempt-diagnostics",
@@ -20627,7 +24831,11 @@ def main(argv: list[str] | None = None) -> int:
         res = rehearse_migration_x2_and_reconcile(env_file=env_file)
         return _write_or_print_scrubbed(
             res,
-            [sec_f.read_text(encoding="ascii").strip(), creds["admin_password"], creds["seed_password"]],
+            [
+                sec_f.read_text(encoding="ascii").strip(),
+                creds["admin_password"],
+                creds["seed_password"],
+            ],
             args.out,
         )
     if args.command == "verify-uat-and-permissions":
@@ -20642,7 +24850,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return _write_or_print_scrubbed(
             res,
-            [sec_f.read_text(encoding="ascii").strip(), creds["admin_password"], creds["seed_password"]],
+            [
+                sec_f.read_text(encoding="ascii").strip(),
+                creds["admin_password"],
+                creds["seed_password"],
+            ],
             args.out,
         )
     if args.command == "rehearse-restart-and-retry":
@@ -20650,7 +24862,11 @@ def main(argv: list[str] | None = None) -> int:
         res = rehearse_worker_restart_and_cron_retry(env_file=env_file)
         return _write_or_print_scrubbed(
             res,
-            [sec_f.read_text(encoding="ascii").strip(), creds["admin_password"], creds["seed_password"]],
+            [
+                sec_f.read_text(encoding="ascii").strip(),
+                creds["admin_password"],
+                creds["seed_password"],
+            ],
             args.out,
         )
     if args.command == "rehearse-rollback":
@@ -20667,7 +24883,9 @@ def main(argv: list[str] | None = None) -> int:
             scrubber=scrubber,
             n_minus_1_image=args.n_minus_1_image,
         )
-        return _write_or_print_scrubbed(res, [db_pw, creds["admin_password"], creds["seed_password"]], args.out)
+        return _write_or_print_scrubbed(
+            res, [db_pw, creds["admin_password"], creds["seed_password"]], args.out
+        )
     if args.command == "down":
         return _cmd_down(args)
     if args.command == "readonly-vps-preflight":
@@ -20800,9 +25018,13 @@ def main(argv: list[str] | None = None) -> int:
         if (
             cli_t1c_src is None
             and isinstance(args.vps_receipt_dir, Path)
-            and (args.vps_receipt_dir / "t1c-candidate-confirmation-receipt.json").is_file()
+            and (
+                args.vps_receipt_dir / "t1c-candidate-confirmation-receipt.json"
+            ).is_file()
         ):
-            cli_t1c_src = args.vps_receipt_dir / "t1c-candidate-confirmation-receipt.json"
+            cli_t1c_src = (
+                args.vps_receipt_dir / "t1c-candidate-confirmation-receipt.json"
+            )
         cli_t1c_ok = False
         if cli_t1c_src is not None and bench_tested_digest:
             cli_t1c_ok, _, _ = verify_t1c_candidate_confirmation(
@@ -20819,18 +25041,15 @@ def main(argv: list[str] | None = None) -> int:
             or bench_eligible_s1
             or (
                 isinstance(owner_peek, dict)
-                and owner_peek.get("schema_version") == s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
+                and owner_peek.get("schema_version")
+                == s1_slo_tool.EXPECTED_APPROVAL_SCHEMA_VERSION
             )
         )
         eff_digest = (
             args.expected_digest
             if explicit_digest
             else (
-                (
-                    bench_tested_digest
-                    if bench_eligible_s1
-                    else CURRENT_CANDIDATE_DIGEST
-                )
+                (bench_tested_digest if bench_eligible_s1 else CURRENT_CANDIDATE_DIGEST)
                 if auto_s1_slo_mode
                 else args.expected_digest
             )
@@ -20874,7 +25093,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            args.out.write_text(
+                json.dumps(res, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
         return 0 if res["submission_ready_for_owner_signature"] else 2
     if args.command == "package-post-23fd5e4-g18-handover":
@@ -20929,9 +25152,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            args.out.write_text(
+                json.dumps(res, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
-        return 0 if (res["existing_signature_valid_for_official_g18"] and res["baseline_bd99619_immutability"]["immutable_verified"]) else 2
+        return (
+            0
+            if (
+                res["existing_signature_valid_for_official_g18"]
+                and res["baseline_bd99619_immutability"]["immutable_verified"]
+            )
+            else 2
+        )
     if args.command == "package-post-bd99619-g18-handover":
         res = emit_post_bd99619_t1c_and_t1b_handover_packs(
             evidence_out_dir=args.evidence_out_dir,
@@ -20946,9 +25180,15 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
         return 0 if res["runner_verified"] else 2
     if args.command == "dispatch-35f512c-and-bd99619-to-t1c":
-        res = build_t1c_35f512c_and_bd99619_separated_dispatch_dossier(out_json=args.out)
+        res = build_t1c_35f512c_and_bd99619_separated_dispatch_dossier(
+            out_json=args.out
+        )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
-        return 0 if res["dual_immutability_and_separation_proof"]["immutable_verified"] else 2
+        return (
+            0
+            if res["dual_immutability_and_separation_proof"]["immutable_verified"]
+            else 2
+        )
     if args.command == "plan-post-35f512c-candidate":
         res = assess_post_35f512c_candidate_staging_readiness(
             candidate_digest=args.candidate_digest,
@@ -20977,9 +25217,13 @@ def main(argv: list[str] | None = None) -> int:
             uat_f01_f30_signed_json_path=args.uat_f01_f30_signed_json,
             sop_handover_signed_json_path=args.sop_handover_signed_json,
             require_14d_8w_3m_confirmation=bool(args.require_14d_8w_3m_confirmation),
-            require_channel_arrival_confirmation=bool(args.require_channel_arrival_confirmation),
+            require_channel_arrival_confirmation=bool(
+                args.require_channel_arrival_confirmation
+            ),
             locked_release_digest=args.locked_release_digest,
-            require_explicit_release_digest_lock=bool(args.require_explicit_release_digest_lock),
+            require_explicit_release_digest_lock=bool(
+                args.require_explicit_release_digest_lock
+            ),
             require_10_of_10_sop_items=bool(args.require_10_of_10_sop_items),
             out_json=args.out,
         )
@@ -21003,11 +25247,15 @@ def main(argv: list[str] | None = None) -> int:
             key_escrow_receipt_path=args.key_escrow_receipt,
             alerting_env_path=args.alerting_env,
             alert_webhook_receipt_path=args.alert_webhook_receipt,
-            require_channel_arrival_confirmation=bool(args.require_channel_arrival_confirmation),
+            require_channel_arrival_confirmation=bool(
+                args.require_channel_arrival_confirmation
+            ),
             uat_f01_f30_signed_json_path=args.uat_f01_f30_signed_json,
             sop_handover_signed_json_path=args.sop_handover_signed_json,
             locked_release_digest=args.locked_release_digest,
-            require_explicit_release_digest_lock=bool(args.require_explicit_release_digest_lock),
+            require_explicit_release_digest_lock=bool(
+                args.require_explicit_release_digest_lock
+            ),
         )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
         return 0 if res["all_four_ops_gates_passed"] else 2
@@ -21051,7 +25299,14 @@ def main(argv: list[str] | None = None) -> int:
             owner_slo_approval=args.owner_approval_json,
         )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
-        return 0 if (res["ready_for_caf6a8ef_g03_g05_and_g18_measurement"] and res["ops_gates_waiting_count"] == 0) else 2
+        return (
+            0
+            if (
+                res["ready_for_caf6a8ef_g03_g05_and_g18_measurement"]
+                and res["ops_gates_waiting_count"] == 0
+            )
+            else 2
+        )
     if args.command == "dispatch-119a9f1-and-ops-gates":
         res = dispatch_intact_119a9f1_and_parallel_ops_gates(
             out_dir=args.out_dir,
@@ -21085,7 +25340,9 @@ def main(argv: list[str] | None = None) -> int:
             vault_label=args.vault_label,
             custodian_signed_by=args.custodian_signed_by,
             site_encryption_key_escrowed=bool(args.site_encryption_key_escrowed),
-            retention_14d_8w_3m_confirmed=(True if args.retention_14d_8w_3m_confirmed else None),
+            retention_14d_8w_3m_confirmed=(
+                True if args.retention_14d_8w_3m_confirmed else None
+            ),
         )
         sys.stdout.write(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
         return 0 if res["ready_for_t1c_gate_closure"] else 2
@@ -21105,8 +25362,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["ready_for_t1c_gate_closure"] else 2
     if args.command == "provision-g22-uat-accounts":
         rep_doc = None
-        if args.owner_representatives_json is not None and args.owner_representatives_json.is_file():
-            rep_doc = json.loads(args.owner_representatives_json.read_bytes().replace(b"\r\n", b"\n").decode("utf-8"))
+        if (
+            args.owner_representatives_json is not None
+            and args.owner_representatives_json.is_file()
+        ):
+            rep_doc = json.loads(
+                args.owner_representatives_json.read_bytes()
+                .replace(b"\r\n", b"\n")
+                .decode("utf-8")
+            )
         res = provision_g22_four_separate_staging_accounts(
             env_file=args.env_file,
             site_name=args.site_name,
@@ -21122,7 +25386,9 @@ def main(argv: list[str] | None = None) -> int:
             locked_release_digest=args.locked_release_digest,
             owner_representatives_json_path=args.owner_representatives_json,
             isolated_env_file=args.isolated_env_file,
-            provision_accounts_on_isolated_staging=bool(args.provision_accounts_on_isolated_staging),
+            provision_accounts_on_isolated_staging=bool(
+                args.provision_accounts_on_isolated_staging
+            ),
             isolated_site_name=args.isolated_site_name,
             existing_running_digest_receipt_path=args.existing_running_digest_receipt,
             uat_execution_json_path=args.uat_execution_json,

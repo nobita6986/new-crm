@@ -85,15 +85,22 @@ def validate_digest_bound_governance(
         )
         errors.extend(app_errs)
         if profile in dr_mod.STAGING_VPS_RESOURCE_PROFILES:
-            exp_cfg_sha = dr_mod.get_staging_resource_profile_spec(profile)["config_spec_sha256"]
+            exp_cfg_sha = dr_mod.get_staging_resource_profile_spec(profile)[
+                "config_spec_sha256"
+            ]
             prof_map = app_doc.get("approved_profile_config_spec_sha256")
             got_cfg_sha = (
                 str(prof_map.get(profile) or "").strip()
                 if (isinstance(prof_map, dict) and profile in prof_map)
                 else str(app_doc.get("approved_config_spec_sha256") or "").strip()
             )
-            if expected_image_digest != dr_mod.CURRENT_CANDIDATE_DIGEST and not got_cfg_sha:
-                errors.append("Missing approved_config_spec_sha256 in Owner SLO approval document")
+            if (
+                expected_image_digest != dr_mod.CURRENT_CANDIDATE_DIGEST
+                and not got_cfg_sha
+            ):
+                errors.append(
+                    "Missing approved_config_spec_sha256 in Owner SLO approval document"
+                )
             elif got_cfg_sha and got_cfg_sha != exp_cfg_sha:
                 errors.append(
                     f"Owner approval config_spec_sha256 mismatch: expected={exp_cfg_sha} got={got_cfg_sha}"
@@ -125,7 +132,9 @@ def validate_digest_bound_governance(
     }
 
 
-def _query_isolated_mariadb(compose_base: list[str], site: str, sql: str, timeout: int = 120) -> list[dict[str, Any]]:
+def _query_isolated_mariadb(
+    compose_base: list[str], site: str, sql: str, timeout: int = 120
+) -> list[dict[str, Any]]:
     py_snippet = (
         "import json, os, frappe; "
         "os.chdir('/home/frappe/frappe-bench/sites'); "
@@ -136,13 +145,23 @@ def _query_isolated_mariadb(compose_base: list[str], site: str, sql: str, timeou
         "frappe.destroy()"
     )
     cp = subprocess.run(
-        compose_base + ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", py_snippet],
+        compose_base
+        + [
+            "exec",
+            "-T",
+            "backend",
+            "/home/frappe/frappe-bench/env/bin/python",
+            "-c",
+            py_snippet,
+        ],
         capture_output=True,
         text=True,
         timeout=timeout,
     )
     if cp.returncode != 0:
-        raise RuntimeError(f"Isolated MariaDB query failed ({cp.returncode}): {cp.stderr.strip()}")
+        raise RuntimeError(
+            f"Isolated MariaDB query failed ({cp.returncode}): {cp.stderr.strip()}"
+        )
     lines = [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()]
     return json.loads(lines[-1]) if lines else []
 
@@ -161,7 +180,9 @@ def _mariadb_lock_status_snapshot(compose_base: list[str], site: str) -> dict[st
     return {str(r["Variable_name"]): r["Value"] for r in rows}
 
 
-def _inspect_index_columns(compose_base: list[str], site: str, index_name: str) -> list[str]:
+def _inspect_index_columns(
+    compose_base: list[str], site: str, index_name: str
+) -> list[str]:
     rows = _query_isolated_mariadb(
         compose_base,
         site,
@@ -235,14 +256,26 @@ finally:
     frappe.destroy()
 """
     seed_cp = subprocess.run(
-        compose_base + ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", seed_py],
+        compose_base
+        + [
+            "exec",
+            "-T",
+            "backend",
+            "/home/frappe/frappe-bench/env/bin/python",
+            "-c",
+            seed_py,
+        ],
         capture_output=True,
         text=True,
         timeout=900,
     )
     if seed_cp.returncode != 0:
-        raise RuntimeError(f"Synthetic 250k row preparation failed ({seed_cp.returncode}): {seed_cp.stderr.strip()}")
-    seed_meta = json.loads([ln.strip() for ln in seed_cp.stdout.splitlines() if ln.strip()][-1])
+        raise RuntimeError(
+            f"Synthetic 250k row preparation failed ({seed_cp.returncode}): {seed_cp.stderr.strip()}"
+        )
+    seed_meta = json.loads(
+        [ln.strip() for ln in seed_cp.stdout.splitlines() if ln.strip()][-1]
+    )
 
     status_before = _mariadb_lock_status_snapshot(compose_base, site)
     samples: list[dict[str, Any]] = []
@@ -252,7 +285,9 @@ finally:
     def _sampler() -> None:
         while not stop_evt.is_set():
             try:
-                plist = _query_isolated_mariadb(compose_base, site, "SHOW FULL PROCESSLIST", timeout=30)
+                plist = _query_isolated_mariadb(
+                    compose_base, site, "SHOW FULL PROCESSLIST", timeout=30
+                )
                 mdl_waiters = []
                 active_ddl = []
                 for p in plist:
@@ -267,7 +302,11 @@ finally:
                                 "state": st,
                             }
                         )
-                    if "alter table" in info.lower() or "create index" in info.lower() or "add index" in info.lower():
+                    if (
+                        "alter table" in info.lower()
+                        or "create index" in info.lower()
+                        or "add index" in info.lower()
+                    ):
                         ddl_states_seen.add(st or "executing_ddl")
                         active_ddl.append(
                             {
@@ -302,7 +341,11 @@ finally:
     try:
         t0 = time.perf_counter()
         mig1 = subprocess.run(
-            dr_mod.compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            dr_mod.compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
             capture_output=True,
             text=True,
@@ -312,7 +355,11 @@ finally:
 
         t1 = time.perf_counter()
         mig2 = subprocess.run(
-            dr_mod.compose_cmd(env_file, ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"], profile_migrate=True),
+            dr_mod.compose_cmd(
+                env_file,
+                ["run", "--rm", "-e", "MIGRATE_SITES=true", "migrator"],
+                profile_migrate=True,
+            ),
             env=mig_env,
             capture_output=True,
             text=True,
@@ -356,16 +403,24 @@ finally:
         "mariadb_status_after": status_after,
         "innodb_row_lock_waits_delta": int(status_after.get("Innodb_row_lock_waits", 0))
         - int(status_before.get("Innodb_row_lock_waits", 0)),
-        "innodb_row_lock_time_ms_delta": int(status_after.get("Innodb_row_lock_time", 0))
+        "innodb_row_lock_time_ms_delta": int(
+            status_after.get("Innodb_row_lock_time", 0)
+        )
         - int(status_before.get("Innodb_row_lock_time", 0)),
         "slow_queries_delta": int(status_after.get("Slow_queries", 0))
         - int(status_before.get("Slow_queries", 0)),
         "lock_sampler_summary": {
             "sample_count": len(samples),
             "ddl_processlist_states_observed": sorted(ddl_states_seen),
-            "max_lock_wait_processes": max((len(s["lock_wait_processes"]) for s in samples), default=0),
-            "max_active_innodb_trx": max((int(s["active_innodb_trx_count"]) for s in samples), default=0),
-            "ddl_Observed_samples": [s for s in samples if s["active_ddl_processes"]][:25],
+            "max_lock_wait_processes": max(
+                (len(s["lock_wait_processes"]) for s in samples), default=0
+            ),
+            "max_active_innodb_trx": max(
+                (int(s["active_innodb_trx_count"]) for s in samples), default=0
+            ),
+            "ddl_Observed_samples": [s for s in samples if s["active_ddl_processes"]][
+                :25
+            ],
             "samples_head": samples[:25],
         },
     }
@@ -427,7 +482,9 @@ def run_isolated_migration_probe(
     def _sampler() -> None:
         while not stop_evt.is_set():
             try:
-                plist = _query_isolated_mariadb(compose_base, site, "SHOW FULL PROCESSLIST", timeout=30)
+                plist = _query_isolated_mariadb(
+                    compose_base, site, "SHOW FULL PROCESSLIST", timeout=30
+                )
                 mdl_waiters = [
                     {
                         "id": p.get("Id"),
@@ -461,7 +518,8 @@ def run_isolated_migration_probe(
     try:
         t0 = time.perf_counter()
         cp1 = subprocess.run(
-            compose_base + ["exec", "-T", "backend", "bench", "--site", site, "migrate"],
+            compose_base
+            + ["exec", "-T", "backend", "bench", "--site", site, "migrate"],
             capture_output=True,
             text=True,
             timeout=1800,
@@ -470,7 +528,8 @@ def run_isolated_migration_probe(
 
         t1 = time.perf_counter()
         cp2 = subprocess.run(
-            compose_base + ["exec", "-T", "backend", "bench", "--site", site, "migrate"],
+            compose_base
+            + ["exec", "-T", "backend", "bench", "--site", site, "migrate"],
             capture_output=True,
             text=True,
             timeout=1800,
@@ -565,7 +624,9 @@ def run_isolated_migration_probe(
         "mariadb_status_after": status_after,
         "innodb_row_lock_waits_delta": int(status_after.get("Innodb_row_lock_waits", 0))
         - int(status_before.get("Innodb_row_lock_waits", 0)),
-        "innodb_row_lock_time_ms_delta": int(status_after.get("Innodb_row_lock_time", 0))
+        "innodb_row_lock_time_ms_delta": int(
+            status_after.get("Innodb_row_lock_time", 0)
+        )
         - int(status_before.get("Innodb_row_lock_time", 0)),
         "slow_queries_delta": int(status_after.get("Slow_queries", 0))
         - int(status_before.get("Slow_queries", 0)),
@@ -607,7 +668,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--t1c-confirmation-json",
         type=Path,
-        default=REPO_ROOT / "deploy" / "release" / "t1c-candidate-confirmation-receipt.json",
+        default=REPO_ROOT
+        / "deploy"
+        / "release"
+        / "t1c-candidate-confirmation-receipt.json",
     )
     parser.add_argument("--env-file", type=Path, default=None)
     parser.add_argument("--site", default=dr_mod.DEFAULT_DR_SITE)
@@ -631,13 +695,17 @@ def main(argv: list[str] | None = None) -> int:
         approval_doc_path=args.owner_approval_json,
         t1c_receipt_path=args.t1c_confirmation_json,
     )
-    if args.gate_check_only or (not gate["allowed"] and not args.pre_measurement_isolated_rehearsal):
+    if args.gate_check_only or (
+        not gate["allowed"] and not args.pre_measurement_isolated_rehearsal
+    ):
         payload: dict[str, Any] = {
             "schema_version": "cskh-p4-isolated-migration-gate-check-v1",
             "checked_at_utc": utc_now_iso(),
             "gate": gate,
             "migration_executed": False,
-            "status": "READY_FOR_ISOLATED_MIGRATION" if gate["allowed"] else "BLOCKED_GOVERNANCE_GATE",
+            "status": "READY_FOR_ISOLATED_MIGRATION"
+            if gate["allowed"]
+            else "BLOCKED_GOVERNANCE_GATE",
         }
         rendered = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         if args.out:

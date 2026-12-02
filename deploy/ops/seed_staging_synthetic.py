@@ -48,7 +48,9 @@ FORBIDDEN_OWNER_SITES = {
 }
 
 
-def validate_staging_seed_target(env: dict[str, str], confirmed_site: str) -> tuple[bool, list[str]]:
+def validate_staging_seed_target(
+    env: dict[str, str], confirmed_site: str
+) -> tuple[bool, list[str]]:
     errors: list[str] = []
     proj = env.get("COMPOSE_PROJECT_NAME", "").strip().lower()
     site = env.get("SITE_NAME", "").strip()
@@ -84,7 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--confirm-staging-site", required=True)
-    parser.add_argument("--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls")
+    parser.add_argument(
+        "--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls"
+    )
     parser.add_argument("--seed-password-env", default="CSKH_STAGING_SEED_PASSWORD")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
@@ -96,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         return 2
 
-    seed_pw = os.environ.get(args.seed_password_env, "") or ("Stg-" + secrets.token_urlsafe(18) + "!")
+    seed_pw = os.environ.get(args.seed_password_env, "") or (
+        "Stg-" + secrets.token_urlsafe(18) + "!"
+    )
     site = env["SITE_NAME"].strip()
 
     py_code = r"""
@@ -124,7 +130,14 @@ finally:
 """
     proc = subprocess.run(
         p403_tool._compose_cmd(args.env_file, mode=args.mode)
-        + ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", py_code],
+        + [
+            "exec",
+            "-T",
+            "backend",
+            "/home/frappe/frappe-bench/env/bin/python",
+            "-c",
+            py_code,
+        ],
         input=json.dumps({"site": site, "seed_pw": seed_pw}),
         capture_output=True,
         text=True,
@@ -133,8 +146,16 @@ finally:
     )
     for line in proc.stdout.splitlines():
         if line.startswith("STAGING_SEED_JSON="):
-            res = {"status": "SEEDED", "seed_summary": json.loads(line.split("=", 1)[1])}
-            out_txt = p403_tool.redact_sensitive(json.dumps(res, indent=2, ensure_ascii=False), [seed_pw]) + "\n"
+            res = {
+                "status": "SEEDED",
+                "seed_summary": json.loads(line.split("=", 1)[1]),
+            }
+            out_txt = (
+                p403_tool.redact_sensitive(
+                    json.dumps(res, indent=2, ensure_ascii=False), [seed_pw]
+                )
+                + "\n"
+            )
             if args.out:
                 args.out.parent.mkdir(parents=True, exist_ok=True)
                 args.out.write_text(out_txt, encoding="utf-8", newline="\n")

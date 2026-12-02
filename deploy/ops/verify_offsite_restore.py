@@ -482,15 +482,23 @@ def build_rto_metrics(
         raise ValueError(f"Missing required RTO phases: {missing}")
     normalized = {k: round(float(phases_seconds[k]), 3) for k in required_phases}
     if measured_dr_rto_seconds < normalized["sql_and_files_restore_only"]:
-        raise ValueError("End-to-end DR RTO cannot be smaller than SQL+files restore phase")
+        raise ValueError(
+            "End-to-end DR RTO cannot be smaller than SQL+files restore phase"
+        )
     return {
         "measurement_scope": "isolated_single_host_container_dr_drill_excluding_offsite_wan_transfer",
         "sql_import_only_is_full_rto": False,
         "phases_seconds": normalized,
         "sql_and_files_restore_only_seconds": normalized["sql_and_files_restore_only"],
-        "measured_end_to_end_isolated_dr_rto_seconds": round(float(measured_dr_rto_seconds), 3),
-        "positive_control_drill_seconds_excluded_from_rto": round(float(positive_control_seconds), 3),
-        "total_drill_wall_seconds_with_positive_control": round(float(total_wall_seconds), 3),
+        "measured_end_to_end_isolated_dr_rto_seconds": round(
+            float(measured_dr_rto_seconds), 3
+        ),
+        "positive_control_drill_seconds_excluded_from_rto": round(
+            float(positive_control_seconds), 3
+        ),
+        "total_drill_wall_seconds_with_positive_control": round(
+            float(total_wall_seconds), 3
+        ),
     }
 
 
@@ -1919,7 +1927,12 @@ def run(args: argparse.Namespace) -> int:
             for name in prep_data["staged_names"]:
                 dst = pos_dir / name
                 command(
-                    ["docker", "cp", f"{app_id}:/tmp/posctrl-backup-out/{name}", str(dst)]
+                    [
+                        "docker",
+                        "cp",
+                        f"{app_id}:/tmp/posctrl-backup-out/{name}",
+                        str(dst),
+                    ]
                 )
                 dst.chmod(0o600)
                 pos_members.append(dst)

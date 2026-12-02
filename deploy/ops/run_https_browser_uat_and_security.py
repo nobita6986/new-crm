@@ -34,7 +34,9 @@ import check_health_and_invariants as health_tool  # noqa: E402
 import staging_https_smoke_and_reconcile as p403_tool  # noqa: E402
 
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)\d{8,10}(?!\d)")
-VI_DIACRITICS_RE = re.compile(r"[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]", re.I)
+VI_DIACRITICS_RE = re.compile(
+    r"[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]", re.I
+)
 
 # Every /cskh/* and /crm route mapped to a real authorized non-Administrator business actor
 AUTHORIZED_ROUTE_ACTORS: tuple[tuple[str, str], ...] = (
@@ -87,7 +89,18 @@ def install_ca_into_nss_store(ca_crt_path: Path) -> dict[str, Any]:
         )
     nick = f"cskh-dr-ca-{int(time.time())}"
     subprocess.run(
-        [certutil_bin, "-d", f"sql:{nss_dir}", "-A", "-t", "C,,", "-n", nick, "-i", str(ca_crt_path)],
+        [
+            certutil_bin,
+            "-d",
+            f"sql:{nss_dir}",
+            "-A",
+            "-t",
+            "C,,",
+            "-n",
+            nick,
+            "-i",
+            str(ca_crt_path),
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -101,7 +114,9 @@ def install_ca_into_nss_store(ca_crt_path: Path) -> dict[str, Any]:
     }
 
 
-def _prepare_technical_fixtures(env_file: Path, site_name: str, staff_a: str, staff_b: str, leader_b: str) -> dict[str, Any]:
+def _prepare_technical_fixtures(
+    env_file: Path, site_name: str, staff_a: str, staff_b: str, leader_b: str
+) -> dict[str, Any]:
     """Technical-only DB lookup & S06 private file fixture creation (zero business mutation on roles)."""
     prep_py = r"""
 import json, os, sys, frappe
@@ -201,7 +216,9 @@ finally:
     raise RuntimeError("Failed to emit BROWSER_FIXTURE_JSON")
 
 
-def _toggle_user_enabled_technical_control(env_file: Path, site_name: str, email: str, enabled: int) -> None:
+def _toggle_user_enabled_technical_control(
+    env_file: Path, site_name: str, email: str, enabled: int
+) -> None:
     toggle_py = r"""
 import os, sys, frappe
 site, email, enabled = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -284,7 +301,9 @@ finally:
     )
 
 
-def _count_kpi_runs_and_stale_grants(env_file: Path, site_name: str, lead_name: str, former_owner: str) -> dict[str, int]:
+def _count_kpi_runs_and_stale_grants(
+    env_file: Path, site_name: str, lead_name: str, former_owner: str
+) -> dict[str, int]:
     check_py = r"""
 import json, os, sys, frappe
 site, lead_name, former_owner = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -345,7 +364,15 @@ finally:
         proc = subprocess.run(
             compose_cmd(
                 env_file,
-                ["exec", "-T", "backend", "/home/frappe/frappe-bench/env/bin/python", "-c", err_py, site_name],
+                [
+                    "exec",
+                    "-T",
+                    "backend",
+                    "/home/frappe/frappe-bench/env/bin/python",
+                    "-c",
+                    err_py,
+                    site_name,
+                ],
             ),
             capture_output=True,
             text=True,
@@ -360,7 +387,9 @@ finally:
     return ""
 
 
-def _select_seeded_month_if_needed(page: Any, period_key: str, api_fragment: str) -> None:
+def _select_seeded_month_if_needed(
+    page: Any, period_key: str, api_fragment: str
+) -> None:
     """Sync `#p3-filter-anchor` to `seed_info['period_key']` and wait for `.cskh-loading` to detach."""
     anchor_loc = page.locator("#p3-filter-anchor")
     if period_key and anchor_loc.count() > 0:
@@ -378,7 +407,14 @@ def _select_seeded_month_if_needed(page: Any, period_key: str, api_fragment: str
         pass
 
 
-def _browser_fetch_json(page: Any, path: str, *, method: str = "GET", body: dict[str, Any] | None = None, include_csrf: bool = True) -> dict[str, Any]:
+def _browser_fetch_json(
+    page: Any,
+    path: str,
+    *,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    include_csrf: bool = True,
+) -> dict[str, Any]:
     """Execute an in-browser fetch() using the active persona's cookies and window.frappe.csrf_token."""
     return page.evaluate(
         """async ({ path, method, body, includeCsrf }) => {
@@ -488,8 +524,12 @@ def run_browser_https_suite(
                 ignore_https_errors=False,
             )
             pg = ctx.new_page()
-            resp = pg.goto(f"{base_url}/login", wait_until="domcontentloaded", timeout=30000)
-            assert resp is not None and resp.status == 200, f"/login failed for {role_key}"
+            resp = pg.goto(
+                f"{base_url}/login", wait_until="domcontentloaded", timeout=30000
+            )
+            assert resp is not None and resp.status == 200, (
+                f"/login failed for {role_key}"
+            )
             if use_html_form:
                 pg.locator("#login_email").fill(email)
                 pg.locator("#login_password").fill(seed_pw)
@@ -514,20 +554,36 @@ def run_browser_https_suite(
                     }""",
                     {"usr": email, "pwd": seed_pw},
                 )
-                assert login_status == 200, f"Browser fetch /api/method/login failed for {role_key}: HTTP {login_status}"
+                assert login_status == 200, (
+                    f"Browser fetch /api/method/login failed for {role_key}: HTTP {login_status}"
+                )
 
             sid_cookie = None
             for ck in ctx.cookies():
-                if ck.get("name") == "sid" and ck.get("value") and ck.get("value") != "Guest":
+                if (
+                    ck.get("name") == "sid"
+                    and ck.get("value")
+                    and ck.get("value") != "Guest"
+                ):
                     sid_cookie = ck
                     break
-            assert sid_cookie is not None, f"Real browser login did not issue authenticated sid cookie for {role_key}"
+            assert sid_cookie is not None, (
+                f"Real browser login did not issue authenticated sid cookie for {role_key}"
+            )
 
             if landing_route != "/login":
-                r2 = pg.goto(f"{base_url}{landing_route}", wait_until="networkidle", timeout=30000)
+                r2 = pg.goto(
+                    f"{base_url}{landing_route}",
+                    wait_until="networkidle",
+                    timeout=30000,
+                )
                 if r2 is not None and r2.status >= 500:
                     pg.wait_for_timeout(500)
-                    r2 = pg.goto(f"{base_url}{landing_route}", wait_until="networkidle", timeout=30000)
+                    r2 = pg.goto(
+                        f"{base_url}{landing_route}",
+                        wait_until="networkidle",
+                        timeout=30000,
+                    )
                 if r2 is None or r2.status != 200:
                     err_hint = _fetch_latest_backend_error(env_file, site_name)
                     raise AssertionError(
@@ -539,10 +595,16 @@ def run_browser_https_suite(
 
         try:
             # 1. Authenticate all 6 real business actors + Staff C + Outside + Guest over verified TLS
-            sid_admin = login_persona("admin", users["admin"], "/cskh/campaigns", use_html_form=True)
+            sid_admin = login_persona(
+                "admin", users["admin"], "/cskh/campaigns", use_html_form=True
+            )
             sid_bod = login_persona("bod", users["bod"], "/cskh/quality-overview")
-            sid_ldr_a = login_persona("leader_a", users["leader_a"], "/cskh/team-quality")
-            sid_ldr_b = login_persona("leader_b", users["leader_b"], "/cskh/team-quality")
+            sid_ldr_a = login_persona(
+                "leader_a", users["leader_a"], "/cskh/team-quality"
+            )
+            sid_ldr_b = login_persona(
+                "leader_b", users["leader_b"], "/cskh/team-quality"
+            )
             sid_stf_a = login_persona("staff_a", users["staff_a"], "/cskh/my-customers")
             sid_stf_b = login_persona("staff_b", users["staff_b"], "/cskh/my-customers")
             sid_stf_c = login_persona("staff_c", users["staff_c"], "/cskh/my-customers")
@@ -559,7 +621,15 @@ def run_browser_https_suite(
 
             cookies_secure_ok = all(
                 bool(ck.get("secure")) and bool(ck.get("httpOnly"))
-                for ck in (sid_admin, sid_bod, sid_ldr_a, sid_ldr_b, sid_stf_a, sid_stf_b, sid_stf_c)
+                for ck in (
+                    sid_admin,
+                    sid_bod,
+                    sid_ldr_a,
+                    sid_ldr_b,
+                    sid_stf_a,
+                    sid_stf_b,
+                    sid_stf_c,
+                )
             )
             record_case(
                 acceptance_id="G10-TLS-COOKIE / F01 / F02",
@@ -571,14 +641,23 @@ def run_browser_https_suite(
                 evidence={
                     "tls_ignore_https_errors": False,
                     "administrator_used_for_business_journeys": False,
-                    "personas_logged_in": ["admin", "bod", "leader_a", "leader_b", "staff_a", "staff_b"],
+                    "personas_logged_in": [
+                        "admin",
+                        "bod",
+                        "leader_a",
+                        "leader_b",
+                        "staff_a",
+                        "staff_b",
+                    ],
                 },
             )
 
             # 2. G20: Visit all 16 /cskh* routes + /crm using authorized non-Administrator business actors
             for route_path, actor_key in AUTHORIZED_ROUTE_ACTORS:
                 pg = pages[actor_key]
-                resp = pg.goto(f"{base_url}{route_path}", wait_until="networkidle", timeout=30000)
+                resp = pg.goto(
+                    f"{base_url}{route_path}", wait_until="networkidle", timeout=30000
+                )
                 http_code = resp.status if resp else 0
                 pg.wait_for_timeout(250)
                 dom_audit = pg.evaluate(
@@ -616,10 +695,20 @@ def run_browser_https_suite(
                     }"""
                 )
                 is_cskh = route_path.startswith("/cskh")
-                has_vi = bool(VI_DIACRITICS_RE.search(dom_audit["body_sample"])) if is_cskh else True
-                lang_ok = (dom_audit["html_lang"].lower().startswith("vi")) if is_cskh else True
+                has_vi = (
+                    bool(VI_DIACRITICS_RE.search(dom_audit["body_sample"]))
+                    if is_cskh
+                    else True
+                )
+                lang_ok = (
+                    (dom_audit["html_lang"].lower().startswith("vi"))
+                    if is_cskh
+                    else True
+                )
                 no_overflow = dom_audit["horizontal_overflow_px"] <= 4
-                a11y_ok = (dom_audit["unlabeled_visible_controls"] == 0) if is_cskh else True
+                a11y_ok = (
+                    (dom_audit["unlabeled_visible_controls"] == 0) if is_cskh else True
+                )
                 hdrs = {k.lower(): v for k, v in (resp.headers.items() if resp else [])}
                 tls_hdrs_ok = (
                     "max-age=" in hdrs.get("strict-transport-security", "")
@@ -640,7 +729,9 @@ def run_browser_https_suite(
                     "html_lang": dom_audit["html_lang"],
                     "has_vietnamese_copy": has_vi,
                     "horizontal_overflow_px": dom_audit["horizontal_overflow_px"],
-                    "unlabeled_visible_controls": dom_audit["unlabeled_visible_controls"],
+                    "unlabeled_visible_controls": dom_audit[
+                        "unlabeled_visible_controls"
+                    ],
                     "tls_security_headers_ok": tls_hdrs_ok,
                     "pass": rt_ok,
                 }
@@ -654,27 +745,51 @@ def run_browser_https_suite(
                 expected="All /cskh* and /crm routes render HTTP 200 for authorized business actors, lang=vi, Vietnamese terminology, <=0px overflow at 1366x768, 0 unlabeled controls, HSTS+nosniff headers",
                 actual=f"{sum(1 for v in route_matrix.values() if v['pass'])}/{len(route_matrix)} routes PASS",
                 passed=all_routes_ok,
-                evidence={"routes_checked": len(route_matrix), "failed_routes": failed_routes},
+                evidence={
+                    "routes_checked": len(route_matrix),
+                    "failed_routes": failed_routes,
+                },
             )
 
             # 3. G20 + G16 + P4.md §8.4 #12 + S12 + F26 + F27: BOD interactive Drill-down Modal, Keyboard Focus/Close & 0-PII Masking
             bod_pg = pages["bod"]
-            bod_pg.goto(f"{base_url}/cskh/quality-overview", wait_until="networkidle", timeout=30000)
+            bod_pg.goto(
+                f"{base_url}/cskh/quality-overview",
+                wait_until="networkidle",
+                timeout=30000,
+            )
             _select_seeded_month_if_needed(bod_pg, period_key, "get_executive_overview")
-            bod_pg.locator("[data-drilldown-metric]").first.wait_for(state="visible", timeout=20000)
+            bod_pg.locator("[data-drilldown-metric]").first.wait_for(
+                state="visible", timeout=20000
+            )
 
             # Keyboard Tab progression check on BOD Quality Overview
             bod_pg.keyboard.press("Tab")
-            first_focus = bod_pg.evaluate("() => document.activeElement ? document.activeElement.tagName : ''")
+            first_focus = bod_pg.evaluate(
+                "() => document.activeElement ? document.activeElement.tagName : ''"
+            )
             bod_pg.keyboard.press("Tab")
-            second_focus = bod_pg.evaluate("() => document.activeElement ? document.activeElement.tagName : ''")
-            kb_tab_ok = first_focus in ("A", "BUTTON", "SELECT", "INPUT") and second_focus in ("A", "BUTTON", "SELECT", "INPUT")
+            second_focus = bod_pg.evaluate(
+                "() => document.activeElement ? document.activeElement.tagName : ''"
+            )
+            kb_tab_ok = first_focus in (
+                "A",
+                "BUTTON",
+                "SELECT",
+                "INPUT",
+            ) and second_focus in ("A", "BUTTON", "SELECT", "INPUT")
 
             # Click KPI Drill-down button -> real modal opens
-            bod_pg.locator('[data-drilldown-metric="FIRST_ATTEMPT_SLA_RATE"], [data-drilldown-metric]').first.click()
-            modal_loc = bod_pg.locator('#p3-modal-host .cskh-modal[role="dialog"][aria-modal="true"]')
+            bod_pg.locator(
+                '[data-drilldown-metric="FIRST_ATTEMPT_SLA_RATE"], [data-drilldown-metric]'
+            ).first.click()
+            modal_loc = bod_pg.locator(
+                '#p3-modal-host .cskh-modal[role="dialog"][aria-modal="true"]'
+            )
             modal_loc.wait_for(state="visible", timeout=15000)
-            bod_pg.locator("#p3-drilldown-table").wait_for(state="visible", timeout=15000)
+            bod_pg.locator("#p3-drilldown-table").wait_for(
+                state="visible", timeout=15000
+            )
             dd_modal_text = modal_loc.inner_text()
             dd_raw_phones = len(PHONE_RE.findall(dd_modal_text))
 
@@ -683,28 +798,49 @@ def run_browser_https_suite(
             close_btn.focus()
             bod_pg.keyboard.press("Enter")
             bod_pg.wait_for_timeout(200)
-            modal_closed_ok = bod_pg.locator('#p3-modal-host .cskh-modal[role="dialog"]').count() == 0
+            modal_closed_ok = (
+                bod_pg.locator('#p3-modal-host .cskh-modal[role="dialog"]').count() == 0
+            )
 
             # Check BOD Employee Quality in browser for 86,47 provisional & N/A separation
-            bod_pg.goto(f"{base_url}/cskh/employee-quality", wait_until="networkidle", timeout=30000)
+            bod_pg.goto(
+                f"{base_url}/cskh/employee-quality",
+                wait_until="networkidle",
+                timeout=30000,
+            )
             _select_seeded_month_if_needed(bod_pg, period_key, "get_employee_quality")
-            bod_pg.locator("tr[data-employee]").first.wait_for(state="visible", timeout=20000)
+            bod_pg.locator("tr[data-employee]").first.wait_for(
+                state="visible", timeout=20000
+            )
             emp_page_text = bod_pg.locator("#p3-main-content").inner_text()
             has_86_47_ui = ("86,47" in emp_page_text) or ("86.47" in emp_page_text)
             has_na_ui = "N/A" in emp_page_text
 
             # BOD denied on PII workspace (/cskh/work-item), personal scorecard (/cskh/scorecard), recompute & include_pii=1
-            bod_wi_resp = bod_pg.goto(f"{base_url}/cskh/work-item?id={urllib.parse.quote(fx['wi_a'])}", wait_until="domcontentloaded")
+            bod_wi_resp = bod_pg.goto(
+                f"{base_url}/cskh/work-item?id={urllib.parse.quote(fx['wi_a'])}",
+                wait_until="domcontentloaded",
+            )
             bod_wi_code = bod_wi_resp.status if bod_wi_resp else 0
-            bod_sc_resp = bod_pg.goto(f"{base_url}/cskh/scorecard", wait_until="domcontentloaded")
+            bod_sc_resp = bod_pg.goto(
+                f"{base_url}/cskh/scorecard", wait_until="domcontentloaded"
+            )
             bod_sc_code = bod_sc_resp.status if bod_sc_resp else 0
-            bod_pg.goto(f"{base_url}/cskh/quality-overview", wait_until="networkidle", timeout=30000)
+            bod_pg.goto(
+                f"{base_url}/cskh/quality-overview",
+                wait_until="networkidle",
+                timeout=30000,
+            )
             _select_seeded_month_if_needed(bod_pg, period_key, "get_executive_overview")
             bod_recompute = _browser_fetch_json(
                 bod_pg,
                 "/api/method/crm_cskh.api.reporting.request_recompute",
                 method="POST",
-                body={"period_type": "monthly", "period_key": period_key, "reason": "bod-unauthorized"},
+                body={
+                    "period_type": "monthly",
+                    "period_key": period_key,
+                    "reason": "bod-unauthorized",
+                },
             )
             bod_pii_dd = _browser_fetch_json(
                 bod_pg,
@@ -741,7 +877,9 @@ def run_browser_https_suite(
             )
 
             # 3b. P4.md §8.4 #16: Read-only report endpoints do not trigger new KPI Run mutations (measured before write mutations)
-            pre_ro_check = _count_kpi_runs_and_stale_grants(env_file, site_name, fx["lead_a"], users["staff_b"])
+            pre_ro_check = _count_kpi_runs_and_stale_grants(
+                env_file, site_name, fx["lead_a"], users["staff_b"]
+            )
             for _ in range(3):
                 _browser_fetch_json(
                     bod_pg,
@@ -751,7 +889,9 @@ def run_browser_https_suite(
                     bod_pg,
                     f"/api/method/crm_cskh.api.reporting.get_team_comparison?period_type=monthly&period_key={urllib.parse.quote(period_key)}",
                 )
-            post_ro_check = _count_kpi_runs_and_stale_grants(env_file, site_name, fx["lead_a"], users["staff_b"])
+            post_ro_check = _count_kpi_runs_and_stale_grants(
+                env_file, site_name, fx["lead_a"], users["staff_b"]
+            )
             ro_idempotent_ok = (
                 pre_ro_check["kpi_runs"] == post_ro_check["kpi_runs"]
                 and post_ro_check["bod_kpi_runs"] == 0
@@ -771,11 +911,15 @@ def run_browser_https_suite(
             )
 
             # 4. P4.md §8.4 #6 & #14 / S07 / F29: BOD UI Export Modal on /cskh/team-quality -> CSV download (0 PII, =CMD formula neutralized) & Staff A / Guest 403
-            bod_pg.goto(f"{base_url}/cskh/team-quality", wait_until="networkidle", timeout=30000)
+            bod_pg.goto(
+                f"{base_url}/cskh/team-quality", wait_until="networkidle", timeout=30000
+            )
             _select_seeded_month_if_needed(bod_pg, period_key, "get_team_comparison")
             bod_pg.locator("#p3-btn-export").click()
             bod_pg.locator("#p3-export-submit").wait_for(state="visible", timeout=10000)
-            bod_pg.locator("#p3-export-purpose").fill("Kiểm thử xuất CSV BOD trên trình duyệt HTTPS cô lập")
+            bod_pg.locator("#p3-export-purpose").fill(
+                "Kiểm thử xuất CSV BOD trên trình duyệt HTTPS cô lập"
+            )
             bod_pg.locator("#p3-export-submit").click()
 
             export_id = ""
@@ -790,7 +934,12 @@ def run_browser_https_suite(
                             bod_pg,
                             f"/api/method/crm_cskh.api.reporting.get_export_status?export_id={urllib.parse.quote(export_id)}",
                         )
-                        export_status = str(((st_res.get("json") or {}).get("message") or {}).get("status") or "")
+                        export_status = str(
+                            ((st_res.get("json") or {}).get("message") or {}).get(
+                                "status"
+                            )
+                            or ""
+                        )
                         if export_status in ("completed", "ready", "failed"):
                             break
 
@@ -815,7 +964,9 @@ def run_browser_https_suite(
             )
             stf_a_pg = pages["staff_a"]
             stf_a_export_dl = _browser_fetch_json(stf_a_pg, dl_path)
-            guest_export_resp = pages["guest"].goto(f"{base_url}{dl_path}", wait_until="domcontentloaded")
+            guest_export_resp = pages["guest"].goto(
+                f"{base_url}{dl_path}", wait_until="domcontentloaded"
+            )
             guest_export_code = guest_export_resp.status if guest_export_resp else 0
 
             export_ok = (
@@ -853,7 +1004,9 @@ def run_browser_https_suite(
                 timeout=30000,
             )
             _select_seeded_month_if_needed(ldr_a_pg, period_key, "get_employee_quality")
-            ldr_a_pg.locator("tr[data-employee]").first.wait_for(state="visible", timeout=15000)
+            ldr_a_pg.locator("tr[data-employee]").first.wait_for(
+                state="visible", timeout=15000
+            )
             ldr_a_own_rows = ldr_a_pg.locator("tr[data-employee]").count()
 
             # Leader A tampers URL to Team B
@@ -878,7 +1031,9 @@ def run_browser_https_suite(
                 timeout=30000,
             )
             _select_seeded_month_if_needed(ldr_b_pg, period_key, "get_employee_quality")
-            ldr_b_pg.locator("tr[data-employee]").first.wait_for(state="visible", timeout=15000)
+            ldr_b_pg.locator("tr[data-employee]").first.wait_for(
+                state="visible", timeout=15000
+            )
             ldr_b_own_rows = ldr_b_pg.locator("tr[data-employee]").count()
             ldr_b_pg.goto(
                 f"{base_url}/cskh/employee-quality?team={urllib.parse.quote(team_a)}",
@@ -919,7 +1074,9 @@ def run_browser_https_suite(
             )
 
             # 6. P4.md §8.4 #1, #2, #3, #4, #9, #10 / S01-S06, S08, S10, S18, S19, S20: Staff A cross-scope UI + API boundary
-            stf_a_pg.goto(f"{base_url}/cskh/my-customers", wait_until="networkidle", timeout=30000)
+            stf_a_pg.goto(
+                f"{base_url}/cskh/my-customers", wait_until="networkidle", timeout=30000
+            )
             stf_a_pg.locator("#mine-table").wait_for(state="visible", timeout=15000)
             stf_a_own_rows = stf_a_pg.locator("#mine-rows tr").count()
 
@@ -931,12 +1088,18 @@ def run_browser_https_suite(
             )
             stf_a_pg.wait_for_timeout(400)
             wi_b_card_hidden = stf_a_pg.locator("#wi-summary-card").is_hidden()
-            wi_b_dom_phones = len(PHONE_RE.findall(stf_a_pg.locator("body").inner_text()))
+            wi_b_dom_phones = len(
+                PHONE_RE.findall(stf_a_pg.locator("body").inner_text())
+            )
 
             # Staff A direct SSR check on /cskh/pool & /cskh/campaigns -> 403
-            stf_pool_resp = stf_a_pg.goto(f"{base_url}/cskh/pool", wait_until="domcontentloaded")
+            stf_pool_resp = stf_a_pg.goto(
+                f"{base_url}/cskh/pool", wait_until="domcontentloaded"
+            )
             stf_pool_ssr = stf_pool_resp.status if stf_pool_resp else 0
-            stf_camp_resp = stf_a_pg.goto(f"{base_url}/cskh/campaigns", wait_until="domcontentloaded")
+            stf_camp_resp = stf_a_pg.goto(
+                f"{base_url}/cskh/campaigns", wait_until="domcontentloaded"
+            )
             stf_camp_ssr = stf_camp_resp.status if stf_camp_resp else 0
 
             # Return Staff A to own workspace to run in-browser fetch negative matrix
@@ -945,9 +1108,13 @@ def run_browser_https_suite(
                 wait_until="networkidle",
                 timeout=30000,
             )
-            stf_a_pg.locator("#wi-summary-card").wait_for(state="visible", timeout=15000)
+            stf_a_pg.locator("#wi-summary-card").wait_for(
+                state="visible", timeout=15000
+            )
 
-            s01_get = _browser_fetch_json(stf_a_pg, f"/api/resource/CRM%20Lead/{urllib.parse.quote(fx['lead_b'])}")
+            s01_get = _browser_fetch_json(
+                stf_a_pg, f"/api/resource/CRM%20Lead/{urllib.parse.quote(fx['lead_b'])}"
+            )
             s02_put = _browser_fetch_json(
                 stf_a_pg,
                 f"/api/resource/CRM%20Lead/{urllib.parse.quote(fx['lead_b'])}",
@@ -968,20 +1135,25 @@ def run_browser_https_suite(
             )
             s03_att = (
                 _browser_fetch_json(
-                    stf_a_pg, f"/api/resource/CSKH%20Contact%20Attempt/{urllib.parse.quote(fx['attempt_b'])}"
+                    stf_a_pg,
+                    f"/api/resource/CSKH%20Contact%20Attempt/{urllib.parse.quote(fx['attempt_b'])}",
                 )["status"]
                 if fx["attempt_b"]
                 else 403
             )
             s04_call = (
                 _browser_fetch_json(
-                    stf_a_pg, f"/api/resource/CRM%20Call%20Log/{urllib.parse.quote(fx['call_log_b'])}"
+                    stf_a_pg,
+                    f"/api/resource/CRM%20Call%20Log/{urllib.parse.quote(fx['call_log_b'])}",
                 )["status"]
                 if fx["call_log_b"]
                 else 403
             )
             s05_task = (
-                _browser_fetch_json(stf_a_pg, f"/api/resource/CRM%20Task/{urllib.parse.quote(fx['task_b'])}")["status"]
+                _browser_fetch_json(
+                    stf_a_pg,
+                    f"/api/resource/CRM%20Task/{urllib.parse.quote(fx['task_b'])}",
+                )["status"]
                 if fx["task_b"]
                 else 403
             )
@@ -989,13 +1161,21 @@ def run_browser_https_suite(
                 stf_a_pg,
                 "/api/method/frappe.desk.form.assign_to.add",
                 method="POST",
-                body={"doctype": "CRM Lead", "name": fx["lead_b"], "assign_to": [users["staff_a"]]},
+                body={
+                    "doctype": "CRM Lead",
+                    "name": fx["lead_b"],
+                    "assign_to": [users["staff_a"]],
+                },
             )
             s08_rm_todo = _browser_fetch_json(
                 stf_a_pg,
                 "/api/method/crm.api.doc.remove_assignments",
                 method="POST",
-                body={"doctype": "CRM Lead", "name": fx["lead_b"], "assignees": json.dumps([users["staff_b"]])},
+                body={
+                    "doctype": "CRM Lead",
+                    "name": fx["lead_b"],
+                    "assignees": json.dumps([users["staff_b"]]),
+                },
             )
             s10_dist = _browser_fetch_json(
                 stf_a_pg,
@@ -1015,7 +1195,8 @@ def run_browser_https_suite(
                 },
             )
             s18_page = _browser_fetch_json(
-                stf_a_pg, "/api/method/crm_cskh.api.customers.my_list?page=1&page_size=99999"
+                stf_a_pg,
+                "/api/method/crm_cskh.api.customers.my_list?page=1&page_size=99999",
             )
             s09_search_bypass = _browser_fetch_json(
                 stf_a_pg,
@@ -1044,7 +1225,8 @@ def run_browser_https_suite(
             )
             s19_snap = (
                 _browser_fetch_json(
-                    stf_a_pg, f"/api/resource/CSKH%20KPI%20Snapshot/{urllib.parse.quote(fx['snap_b'])}"
+                    stf_a_pg,
+                    f"/api/resource/CSKH%20KPI%20Snapshot/{urllib.parse.quote(fx['snap_b'])}",
                 )["status"]
                 if fx["snap_b"]
                 else 403
@@ -1052,13 +1234,18 @@ def run_browser_https_suite(
             # S06 & S20: Private file URL + traversal + normalized File resource 404
             priv_url = urllib.parse.quote(fx["private_file_b_url"], safe="/")
             s06_stf_a = _browser_fetch_json(stf_a_pg, priv_url)
-            s06_traversal = _browser_fetch_json(stf_a_pg, "/private/files/..%2f..%2fsite_config.json")
+            s06_traversal = _browser_fetch_json(
+                stf_a_pg, "/private/files/..%2f..%2fsite_config.json"
+            )
             s20_file_oracle = _browser_fetch_json(
-                stf_a_pg, f"/api/resource/File/{urllib.parse.quote(fx['private_file_b_docname'])}"
+                stf_a_pg,
+                f"/api/resource/File/{urllib.parse.quote(fx['private_file_b_docname'])}",
             )
             stf_b_pg = pages["staff_b"]
             s06_stf_b = _browser_fetch_json(stf_b_pg, priv_url)
-            s06_guest_resp = pages["guest"].goto(f"{base_url}{priv_url}", wait_until="domcontentloaded")
+            s06_guest_resp = pages["guest"].goto(
+                f"{base_url}{priv_url}", wait_until="domcontentloaded"
+            )
             s06_guest_code = s06_guest_resp.status if s06_guest_resp else 0
 
             staff_boundary_ok = (
@@ -1152,7 +1339,11 @@ def run_browser_https_suite(
                 stf_a_pg,
                 "/api/method/crm_cskh.api.workflow.close_work_item",
                 method="POST",
-                body={"work_item": fx["wi_a"], "completion_reason": "", "close_category": "invalid_cat"},
+                body={
+                    "work_item": fx["wi_a"],
+                    "completion_reason": "",
+                    "close_category": "invalid_cat",
+                },
             )
             dnc_err_status = 409
             if fx["dnc_wi_a"]:
@@ -1247,11 +1438,17 @@ def run_browser_https_suite(
 
             # 8. P4.md §8.4 #11 / S13, S14 / F20, F21 / G11: UI + API Before & After Transfer A -> B -> A Executed by CRM Admin!
             admin_pg = pages["admin"]
-            stf_a_pg.goto(f"{base_url}/cskh/work-item?id={urllib.parse.quote(aba_wi)}", wait_until="networkidle")
+            stf_a_pg.goto(
+                f"{base_url}/cskh/work-item?id={urllib.parse.quote(aba_wi)}",
+                wait_until="networkidle",
+            )
             stf_a_pg.wait_for_timeout(300)
             a_visible_before = not stf_a_pg.locator("#wi-summary-card").is_hidden()
 
-            stf_b_pg.goto(f"{base_url}/cskh/work-item?id={urllib.parse.quote(aba_wi)}", wait_until="networkidle")
+            stf_b_pg.goto(
+                f"{base_url}/cskh/work-item?id={urllib.parse.quote(aba_wi)}",
+                wait_until="networkidle",
+            )
             stf_b_pg.wait_for_timeout(300)
             b_hidden_before = stf_b_pg.locator("#wi-summary-card").is_hidden()
 
@@ -1273,9 +1470,12 @@ def run_browser_https_suite(
             stf_a_pg.reload(wait_until="networkidle")
             stf_a_pg.wait_for_timeout(300)
             a_hidden_after_ab = stf_a_pg.locator("#wi-summary-card").is_hidden()
-            a_phones_after_ab = len(PHONE_RE.findall(stf_a_pg.locator("body").inner_text()))
+            a_phones_after_ab = len(
+                PHONE_RE.findall(stf_a_pg.locator("body").inner_text())
+            )
             a_api_after_ab = _browser_fetch_json(
-                stf_a_pg, f"/api/method/crm_cskh.api.workflow.get_work_item?work_item={urllib.parse.quote(aba_wi)}"
+                stf_a_pg,
+                f"/api/method/crm_cskh.api.workflow.get_work_item?work_item={urllib.parse.quote(aba_wi)}",
             )
 
             stf_b_pg.reload(wait_until="networkidle")
@@ -1283,8 +1483,12 @@ def run_browser_https_suite(
             b_visible_after_ab = not stf_b_pg.locator("#wi-summary-card").is_hidden()
 
             # Check DB for 0 stale DocShare/ToDo for Staff A while Staff B owns it
-            aba_lead = ((adm_a_to_b.get("json") or {}).get("message") or {}).get("lead") or fx["lead_a"]
-            mid_grants = _count_kpi_runs_and_stale_grants(env_file, site_name, aba_lead, users["staff_a"])
+            aba_lead = ((adm_a_to_b.get("json") or {}).get("message") or {}).get(
+                "lead"
+            ) or fx["lead_a"]
+            mid_grants = _count_kpi_runs_and_stale_grants(
+                env_file, site_name, aba_lead, users["staff_a"]
+            )
 
             # CRM Admin transfers B -> A back
             adm_b_to_a = _browser_fetch_json(
@@ -1305,7 +1509,9 @@ def run_browser_https_suite(
             stf_a_pg.reload(wait_until="networkidle")
             stf_a_pg.wait_for_timeout(300)
             a_visible_after_ba = not stf_a_pg.locator("#wi-summary-card").is_hidden()
-            end_grants = _count_kpi_runs_and_stale_grants(env_file, site_name, aba_lead, users["staff_b"])
+            end_grants = _count_kpi_runs_and_stale_grants(
+                env_file, site_name, aba_lead, users["staff_b"]
+            )
 
             transfer_ui_api_ok = (
                 a_visible_before
@@ -1346,18 +1552,32 @@ def run_browser_https_suite(
 
             # 9. P4.md §8.4 #8 / S15 / F30 / G11: Disabled user active browser session immediately rejected, + Outside & Guest denied
             stf_c_pg = pages["staff_c"]
-            c_before = _browser_fetch_json(stf_c_pg, "/api/method/crm_cskh.api.customers.my_list")
-            _toggle_user_enabled_technical_control(env_file, site_name, users["staff_c"], 0)
+            c_before = _browser_fetch_json(
+                stf_c_pg, "/api/method/crm_cskh.api.customers.my_list"
+            )
+            _toggle_user_enabled_technical_control(
+                env_file, site_name, users["staff_c"], 0
+            )
             try:
-                c_after_api = _browser_fetch_json(stf_c_pg, "/api/method/crm_cskh.api.customers.my_list")
-                c_after_nav = stf_c_pg.goto(f"{base_url}/cskh/my-customers", wait_until="domcontentloaded")
+                c_after_api = _browser_fetch_json(
+                    stf_c_pg, "/api/method/crm_cskh.api.customers.my_list"
+                )
+                c_after_nav = stf_c_pg.goto(
+                    f"{base_url}/cskh/my-customers", wait_until="domcontentloaded"
+                )
                 c_nav_code = c_after_nav.status if c_after_nav else 0
                 c_nav_url = stf_c_pg.url
             finally:
-                _toggle_user_enabled_technical_control(env_file, site_name, users["staff_c"], 1)
+                _toggle_user_enabled_technical_control(
+                    env_file, site_name, users["staff_c"], 1
+                )
 
-            out_api = _browser_fetch_json(pages["outside"], "/api/method/crm_cskh.api.customers.my_list")
-            guest_my_resp = pages["guest"].goto(f"{base_url}/cskh/my-customers", wait_until="domcontentloaded")
+            out_api = _browser_fetch_json(
+                pages["outside"], "/api/method/crm_cskh.api.customers.my_list"
+            )
+            guest_my_resp = pages["guest"].goto(
+                f"{base_url}/cskh/my-customers", wait_until="domcontentloaded"
+            )
             guest_my_code = guest_my_resp.status if guest_my_resp else 0
             guest_my_url = pages["guest"].url
 
@@ -1385,17 +1605,27 @@ def run_browser_https_suite(
             )
 
             # 10. Live Role-Change & Team-Ownership Revocation in Active Browser Session (Sales Manager -> Sales User -> Sales Manager)
-            ldr_a_before_nav = ldr_a_pg.goto(f"{base_url}/cskh/team-quality", wait_until="networkidle", timeout=30000)
+            ldr_a_before_nav = ldr_a_pg.goto(
+                f"{base_url}/cskh/team-quality", wait_until="networkidle", timeout=30000
+            )
             ldr_a_before_ui = ldr_a_before_nav.status if ldr_a_before_nav else 0
             ldr_a_before_api = _browser_fetch_json(
                 ldr_a_pg,
                 f"/api/method/crm_cskh.api.reporting.get_team_comparison?period_type=monthly&period_key={urllib.parse.quote(period_key)}",
             )
-            _toggle_leader_role_team_technical_control(env_file, site_name, users["leader_a"], team_a, True)
+            _toggle_leader_role_team_technical_control(
+                env_file, site_name, users["leader_a"], team_a, True
+            )
             try:
-                ldr_a_demoted_nav = ldr_a_pg.goto(f"{base_url}/cskh/team-quality", wait_until="domcontentloaded")
+                ldr_a_demoted_nav = ldr_a_pg.goto(
+                    f"{base_url}/cskh/team-quality", wait_until="domcontentloaded"
+                )
                 ldr_a_demoted_ui = ldr_a_demoted_nav.status if ldr_a_demoted_nav else 0
-                ldr_a_staff_nav = ldr_a_pg.goto(f"{base_url}/cskh/my-customers", wait_until="networkidle", timeout=30000)
+                ldr_a_staff_nav = ldr_a_pg.goto(
+                    f"{base_url}/cskh/my-customers",
+                    wait_until="networkidle",
+                    timeout=30000,
+                )
                 ldr_a_staff_ui = ldr_a_staff_nav.status if ldr_a_staff_nav else 0
                 ldr_a_demoted_team_api = _browser_fetch_json(
                     ldr_a_pg,
@@ -1410,9 +1640,13 @@ def run_browser_https_suite(
                     "/api/method/crm_cskh.api.customers.my_list?page=1&page_size=20",
                 )
             finally:
-                _toggle_leader_role_team_technical_control(env_file, site_name, users["leader_a"], team_a, False)
+                _toggle_leader_role_team_technical_control(
+                    env_file, site_name, users["leader_a"], team_a, False
+                )
 
-            ldr_a_restored_nav = ldr_a_pg.goto(f"{base_url}/cskh/team-quality", wait_until="networkidle", timeout=30000)
+            ldr_a_restored_nav = ldr_a_pg.goto(
+                f"{base_url}/cskh/team-quality", wait_until="networkidle", timeout=30000
+            )
             ldr_a_restored_ui = ldr_a_restored_nav.status if ldr_a_restored_nav else 0
             ldr_a_restored_api = _browser_fetch_json(
                 ldr_a_pg,
@@ -1440,9 +1674,15 @@ def run_browser_https_suite(
                     "before_team_ui_http": ldr_a_before_ui,
                     "before_team_api_http": ldr_a_before_api["status"],
                     "demoted_team_ui_http": ldr_a_demoted_ui,
-                    "demoted_team_comparison_api_http": ldr_a_demoted_team_api["status"],
-                    "demoted_employee_quality_api_http": ldr_a_demoted_emp_api["status"],
-                    "demoted_sales_user_mylist_http": ldr_a_demoted_mylist_api["status"],
+                    "demoted_team_comparison_api_http": ldr_a_demoted_team_api[
+                        "status"
+                    ],
+                    "demoted_employee_quality_api_http": ldr_a_demoted_emp_api[
+                        "status"
+                    ],
+                    "demoted_sales_user_mylist_http": ldr_a_demoted_mylist_api[
+                        "status"
+                    ],
                     "restored_team_ui_http": ldr_a_restored_ui,
                     "restored_team_api_http": ldr_a_restored_api["status"],
                 },
@@ -1488,10 +1728,13 @@ def run_browser_https_suite(
     }
 
     raw_txt = json.dumps(report, indent=2, ensure_ascii=False)
-    scrubbed_txt = health_tool.redact_payload_text(
-        p403_tool.redact_sensitive(raw_txt, extra_secrets=[seed_pw]),
-        extra_secrets=[seed_pw],
-    ) + "\n"
+    scrubbed_txt = (
+        health_tool.redact_payload_text(
+            p403_tool.redact_sensitive(raw_txt, extra_secrets=[seed_pw]),
+            extra_secrets=[seed_pw],
+        )
+        + "\n"
+    )
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(scrubbed_txt, encoding="utf-8", newline="\n")
@@ -1517,7 +1760,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     seed_pw = os.environ.get(args.seed_password_env, "").strip()
     if not seed_pw:
-        raise SystemExit(f"Missing password in environment variable {args.seed_password_env}")
+        raise SystemExit(
+            f"Missing password in environment variable {args.seed_password_env}"
+        )
     seed_info = json.loads(args.seed_info_json.read_text(encoding="utf-8"))
     res = run_browser_https_suite(
         env_file=args.env_file,

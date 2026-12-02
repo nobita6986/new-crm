@@ -136,9 +136,13 @@ def validate_site_config_backup_member(
         }
 
     if not isinstance(raw_key, str) or not raw_key.strip():
-        raise ValueError("site_config_backup.json contains blank/non-string encryption_key")
+        raise ValueError(
+            "site_config_backup.json contains blank/non-string encryption_key"
+        )
     if not is_valid_fernet_key(raw_key):
-        raise ValueError("site_config_backup.json contains invalid Fernet encryption_key")
+        raise ValueError(
+            "site_config_backup.json contains invalid Fernet encryption_key"
+        )
 
     actual_sha = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
     if not expected_present:

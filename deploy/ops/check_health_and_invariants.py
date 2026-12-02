@@ -218,8 +218,12 @@ def evaluate_scheduler_and_queues(
         lag = info.get("last_complete_lag_seconds")
         latest_terminal = info.get("latest_terminal_status")
         cron_lags[job] = lag
-        grace_sec = startup_grace_seconds if startup_grace_seconds is not None else max_lag
-        past_grace = True if runtime_age_seconds is None else (runtime_age_seconds >= grace_sec)
+        grace_sec = (
+            startup_grace_seconds if startup_grace_seconds is not None else max_lag
+        )
+        past_grace = (
+            True if runtime_age_seconds is None else (runtime_age_seconds >= grace_sec)
+        )
 
         if not registered:
             unregistered_crons.append(job)
@@ -258,7 +262,9 @@ def evaluate_scheduler_and_queues(
     }
 
 
-def evaluate_disk_thresholds(path: Path, warn_pct: float = 80.0, crit_pct: float = 90.0) -> dict[str, Any]:
+def evaluate_disk_thresholds(
+    path: Path, warn_pct: float = 80.0, crit_pct: float = 90.0
+) -> dict[str, Any]:
     usage = shutil.disk_usage(path)
     used_pct = round((usage.used / usage.total) * 100.0, 2) if usage.total else 0.0
     level = "OK"
@@ -281,12 +287,20 @@ def evaluate_business_invariants(raw_metrics: dict[str, int]) -> dict[str, Any]:
     checks = {
         "INV-01_single_active_owner_and_sync": {
             "duplicate_active_leads": raw_metrics.get("duplicate_active_leads", 0),
-            "owner_mismatch_active_work_items": raw_metrics.get("owner_mismatch_active_work_items", 0),
-            "active_claim_count_mismatch": raw_metrics.get("active_claim_count_mismatch", 0),
+            "owner_mismatch_active_work_items": raw_metrics.get(
+                "owner_mismatch_active_work_items", 0
+            ),
+            "active_claim_count_mismatch": raw_metrics.get(
+                "active_claim_count_mismatch", 0
+            ),
         },
         "INV-02_attempt_idempotency_and_verification": {
-            "duplicate_attempt_idempotency_keys": raw_metrics.get("duplicate_attempt_idempotency_keys", 0),
-            "unverified_marked_verified": raw_metrics.get("unverified_marked_verified", 0),
+            "duplicate_attempt_idempotency_keys": raw_metrics.get(
+                "duplicate_attempt_idempotency_keys", 0
+            ),
+            "unverified_marked_verified": raw_metrics.get(
+                "unverified_marked_verified", 0
+            ),
         },
         "INV-03_followup_callback_task_integrity": {
             "orphan_or_misassigned_open_followup_tasks": raw_metrics.get(
@@ -294,11 +308,17 @@ def evaluate_business_invariants(raw_metrics: dict[str, int]) -> dict[str, Any]:
             ),
         },
         "INV-04_sla_engine_integrity": {
-            "duplicate_sla_idempotency_keys": raw_metrics.get("duplicate_sla_idempotency_keys", 0),
-            "stale_unevaluated_overdue_sla": raw_metrics.get("stale_unevaluated_overdue_sla", 0),
+            "duplicate_sla_idempotency_keys": raw_metrics.get(
+                "duplicate_sla_idempotency_keys", 0
+            ),
+            "stale_unevaluated_overdue_sla": raw_metrics.get(
+                "stale_unevaluated_overdue_sla", 0
+            ),
         },
         "INV-05_kpi_snapshot_and_dirty_scope_integrity": {
-            "stuck_dirty_scopes_over_30m": raw_metrics.get("stuck_dirty_scopes_over_30m", 0),
+            "stuck_dirty_scopes_over_30m": raw_metrics.get(
+                "stuck_dirty_scopes_over_30m", 0
+            ),
             "false_zero_qa_snapshots": raw_metrics.get("false_zero_qa_snapshots", 0),
         },
         "INV-06_export_ttl_enforcement": {
@@ -346,8 +366,14 @@ def evaluate_alert_preflight(operator_contact: str, webhook_url: str) -> dict[st
     return {
         "timestamp_utc": utc_now_iso(),
         "status": "READY" if not blockers else "BLOCKED",
-        "operator_contact_configured": len([b for b in blockers if b["id"] == "BLK-GOV-06"]) == 0,
-        "webhook_https_configured": len([b for b in blockers if b["id"] == "BLK-INFRA-07"]) == 0,
+        "operator_contact_configured": len(
+            [b for b in blockers if b["id"] == "BLK-GOV-06"]
+        )
+        == 0,
+        "webhook_https_configured": len(
+            [b for b in blockers if b["id"] == "BLK-INFRA-07"]
+        )
+        == 0,
         "blockers": blockers,
     }
 
@@ -400,7 +426,9 @@ def dispatch_alert_with_cooldown(
             "seconds_until_next_allowed": int(cooldown_seconds - (now_ts - last_sent)),
         }
 
-    payload_bytes = json.dumps(envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    payload_bytes = json.dumps(envelope, ensure_ascii=False, sort_keys=True).encode(
+        "utf-8"
+    )
     payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
     req = urllib.request.Request(
         webhook_url,
@@ -431,7 +459,9 @@ def dispatch_alert_with_cooldown(
     if delivered and dedup_state_file:
         dedup_state_file.parent.mkdir(parents=True, exist_ok=True)
         state[dedup_key] = now_ts
-        dedup_state_file.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8", newline="\n")
+        dedup_state_file.write_text(
+            json.dumps(state, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
 
     return {
         "status": "DELIVERED" if delivered else "FAILED",
@@ -451,7 +481,10 @@ def verify_alert_receipt_file(receipt_path: Path) -> dict[str, Any]:
             "gate": "G19",
             "status": "BLOCKED",
             "reason": f"Missing alert receipt file: {receipt_path}",
-            "required_owner_inputs": ["BLK-GOV-06 (CSKH_OPERATOR_CONTACT)", "BLK-INFRA-07 (CSKH_ALERT_WEBHOOK_URL)"],
+            "required_owner_inputs": [
+                "BLK-GOV-06 (CSKH_OPERATOR_CONTACT)",
+                "BLK-INFRA-07 (CSKH_ALERT_WEBHOOK_URL)",
+            ],
         }
     raw_text = receipt_path.read_text(encoding="utf-8")
     doc = json.loads(raw_text)
@@ -461,7 +494,10 @@ def verify_alert_receipt_file(receipt_path: Path) -> dict[str, Any]:
             "gate": "G19",
             "status": "BLOCKED",
             "alert_preflight": doc.get("alert_preflight"),
-            "required_owner_inputs": ["BLK-GOV-06 (CSKH_OPERATOR_CONTACT)", "BLK-INFRA-07 (CSKH_ALERT_WEBHOOK_URL)"],
+            "required_owner_inputs": [
+                "BLK-GOV-06 (CSKH_OPERATOR_CONTACT)",
+                "BLK-INFRA-07 (CSKH_ALERT_WEBHOOK_URL)",
+            ],
         }
 
     env_msg = doc.get("alert_envelope") or {}
@@ -471,7 +507,9 @@ def verify_alert_receipt_file(receipt_path: Path) -> dict[str, Any]:
     if not owner or any(tok in owner.lower() for tok in PLACEHOLDER_TOKENS):
         errors.append("alert_envelope.owner is missing or contains placeholder")
     if receipt.get("status") != "DELIVERED":
-        errors.append(f"Expected receipt.status == 'DELIVERED', got {receipt.get('status')!r}")
+        errors.append(
+            f"Expected receipt.status == 'DELIVERED', got {receipt.get('status')!r}"
+        )
     http_st = int(receipt.get("http_status") or 0)
     if not (200 <= http_st < 300):
         errors.append(f"Expected HTTP 2xx receipt status, got {http_st}")
@@ -496,7 +534,9 @@ def verify_alert_receipt_file(receipt_path: Path) -> dict[str, Any]:
     }
 
 
-def _compose_cmd(env_file: Path, mode: str, extra_compose_files: tuple[Path, ...] = ()) -> list[str]:
+def _compose_cmd(
+    env_file: Path, mode: str, extra_compose_files: tuple[Path, ...] = ()
+) -> list[str]:
     cmd = ["docker", "compose", "--env-file", str(env_file)]
     for cf in (*COMPOSE_MODES[mode], *extra_compose_files):
         if not cf.is_file():
@@ -505,7 +545,9 @@ def _compose_cmd(env_file: Path, mode: str, extra_compose_files: tuple[Path, ...
     return cmd
 
 
-def _collect_container_health(env_file: Path, mode: str, extra_compose_files: tuple[Path, ...] = ()) -> dict[str, Any]:
+def _collect_container_health(
+    env_file: Path, mode: str, extra_compose_files: tuple[Path, ...] = ()
+) -> dict[str, Any]:
     ps_proc = subprocess.run(
         _compose_cmd(env_file, mode, extra_compose_files) + ["ps", "--format", "json"],
         capture_output=True,
@@ -566,12 +608,21 @@ def _collect_container_health(env_file: Path, mode: str, extra_compose_files: tu
             oom = len(parts) > 1 and parts[1].lower() == "true"
             started_at = parts[2] if len(parts) > 2 else ""
             if svc == "scheduler" and state == "running":
-                scheduler_uptime_seconds = parse_docker_started_at_uptime_seconds(started_at)
+                scheduler_uptime_seconds = parse_docker_started_at_uptime_seconds(
+                    started_at
+                )
             if restarts > 0 or oom:
-                oom_or_restarts.append({"service": svc, "restart_count": restarts, "oom_killed": oom})
+                oom_or_restarts.append(
+                    {"service": svc, "restart_count": restarts, "oom_killed": oom}
+                )
 
     missing = sorted(expected_daemons - seen_services)
-    ok = not missing and not unhealthy and not oom_or_restarts and scheduler_running_count == 1
+    ok = (
+        not missing
+        and not unhealthy
+        and not oom_or_restarts
+        and scheduler_running_count == 1
+    )
     return {
         "status": "PASS" if ok else "FAIL",
         "missing_daemon_services": missing,
@@ -804,9 +855,13 @@ finally:
         "-c",
         probe_script,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", check=False
+    )
     if proc.returncode != 0:
-        raise RuntimeError(f"Backend health/invariant probe failed (rc={proc.returncode}): {proc.stderr.strip()}")
+        raise RuntimeError(
+            f"Backend health/invariant probe failed (rc={proc.returncode}): {proc.stderr.strip()}"
+        )
     for line in proc.stdout.splitlines():
         if line.startswith("PROBE_JSON="):
             return json.loads(line.split("=", 1)[1])
@@ -852,20 +907,39 @@ def evaluate_backup_freshness_and_offsite(
     if local_status != "PASS":
         errors.append(f"Latest scheduled backup status is {local_status!r}")
 
-    bundle = doc.get("latest_bundle") if isinstance(doc.get("latest_bundle"), dict) else {}
-    ts_raw = str(bundle.get("completed_at_utc") or doc.get("timestamp_utc") or "").strip()
+    bundle = (
+        doc.get("latest_bundle") if isinstance(doc.get("latest_bundle"), dict) else {}
+    )
+    ts_raw = str(
+        bundle.get("completed_at_utc") or doc.get("timestamp_utc") or ""
+    ).strip()
     age_hours: float | None = None
     if not ts_raw:
-        errors.append("Missing completed_at_utc / timestamp_utc in backup lifecycle status")
+        errors.append(
+            "Missing completed_at_utc / timestamp_utc in backup lifecycle status"
+        )
     else:
-        norm = re.sub(r"\.(\d{6})\d+", r".\1", ts_raw[:-1] + "+00:00" if ts_raw.endswith("Z") else ts_raw)
+        norm = re.sub(
+            r"\.(\d{6})\d+",
+            r".\1",
+            ts_raw[:-1] + "+00:00" if ts_raw.endswith("Z") else ts_raw,
+        )
         try:
             completed_dt = datetime.fromisoformat(norm)
             if completed_dt.tzinfo is None:
                 completed_dt = completed_dt.replace(tzinfo=timezone.utc)
-            age_hours = round(max(0.0, (ref_now - completed_dt.astimezone(timezone.utc)).total_seconds() / 3600.0), 3)
+            age_hours = round(
+                max(
+                    0.0,
+                    (ref_now - completed_dt.astimezone(timezone.utc)).total_seconds()
+                    / 3600.0,
+                ),
+                3,
+            )
             if age_hours > max_age_hours:
-                errors.append(f"Scheduled backup is stale: age {age_hours}h exceeds max {max_age_hours}h")
+                errors.append(
+                    f"Scheduled backup is stale: age {age_hours}h exceeds max {max_age_hours}h"
+                )
         except ValueError:
             errors.append("Unparseable backup timestamp in lifecycle status")
 
@@ -905,8 +979,12 @@ def evaluate_backup_freshness_and_offsite(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, help="Compose .env file for target stack")
-    parser.add_argument("--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls")
+    parser.add_argument(
+        "--env-file", type=Path, help="Compose .env file for target stack"
+    )
+    parser.add_argument(
+        "--mode", choices=("tls", "isolated-smoke", "dr-https"), default="tls"
+    )
     parser.add_argument(
         "--extra-compose-file",
         type=Path,
@@ -914,7 +992,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Append an existing deployment overlay, in order (repeatable; read-only inspection)",
     )
-    parser.add_argument("--site", help="Override site name (defaults to SITE_NAME in --env-file)")
+    parser.add_argument(
+        "--site", help="Override site name (defaults to SITE_NAME in --env-file)"
+    )
     parser.add_argument("--environment-label", default="staging")
     parser.add_argument(
         "--startup-grace-seconds",
@@ -963,8 +1043,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Verify a saved G19 synthetic alert receipt JSON (HTTP 2xx DELIVERED, redacted webhook, 0 PII)",
     )
-    parser.add_argument("--operator-contact", default=os.environ.get("CSKH_OPERATOR_CONTACT", ""))
-    parser.add_argument("--webhook-url", default=os.environ.get("CSKH_ALERT_WEBHOOK_URL", ""))
+    parser.add_argument(
+        "--operator-contact", default=os.environ.get("CSKH_OPERATOR_CONTACT", "")
+    )
+    parser.add_argument(
+        "--webhook-url", default=os.environ.get("CSKH_ALERT_WEBHOOK_URL", "")
+    )
     parser.add_argument("--dedup-state-file", type=Path)
     parser.add_argument("--out", type=Path)
     return parser
@@ -1031,7 +1115,9 @@ def main(argv: list[str] | None = None) -> int:
             "Synthetic P4-07 G19 test alert verification (no PII, no secrets).",
             {"test_alert": True},
         )
-        receipt = dispatch_alert_with_cooldown(env_msg, args.webhook_url, args.dedup_state_file)
+        receipt = dispatch_alert_with_cooldown(
+            env_msg, args.webhook_url, args.dedup_state_file
+        )
         ok_status = receipt["status"] in ("DELIVERED", "SUPPRESSED_COOLDOWN")
         report = {
             "timestamp_utc": utc_now_iso(),
@@ -1048,7 +1134,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok_status else 2
 
     if not args.env_file or not args.env_file.is_file():
-        raise SystemExit("--env-file is required for live stack health and invariant inspection")
+        raise SystemExit(
+            "--env-file is required for live stack health and invariant inspection"
+        )
 
     # Parse SITE_NAME if not explicitly given
     site_name = args.site
@@ -1062,13 +1150,17 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("SITE_NAME could not be resolved from --site or --env-file")
 
     extra_compose_files = tuple(p.resolve(strict=True) for p in args.extra_compose_file)
-    containers = _collect_container_health(args.env_file, args.mode, extra_compose_files)
+    containers = _collect_container_health(
+        args.env_file, args.mode, extra_compose_files
+    )
     disk = evaluate_disk_thresholds(REPO_ROOT)
     backend_probe = _collect_backend_runtime_and_invariants(
         args.env_file, args.mode, site_name, args.since_utc, extra_compose_files
     )
     invariants = evaluate_business_invariants(backend_probe["invariants_raw"])
-    invariants["effective_p3_flags"] = resolve_effective_invariant_flags(backend_probe["p3_flags"])
+    invariants["effective_p3_flags"] = resolve_effective_invariant_flags(
+        backend_probe["p3_flags"]
+    )
     invariants["qa_snapshot_audit"] = backend_probe["qa_snapshot_audit"]
 
     queues_and_scheduler = evaluate_scheduler_and_queues(
@@ -1105,12 +1197,19 @@ def main(argv: list[str] | None = None) -> int:
                 (
                     "ALT-TECH-CONTAINER",
                     "Container health or restart/OOM check failed",
-                    {"unhealthy": containers["unhealthy_services"], "missing": containers["missing_daemon_services"]},
+                    {
+                        "unhealthy": containers["unhealthy_services"],
+                        "missing": containers["missing_daemon_services"],
+                    },
                 )
             )
         if disk["level"] == "CRITICAL":
             failure_codes.append(
-                ("ALT-TECH-DISK", f"Critical disk usage {disk['used_percent']}%", {"used_percent": disk["used_percent"]})
+                (
+                    "ALT-TECH-DISK",
+                    f"Critical disk usage {disk['used_percent']}%",
+                    {"used_percent": disk["used_percent"]},
+                )
             )
         if queues_and_scheduler["status"] != "PASS":
             failure_codes.append(
@@ -1118,7 +1217,9 @@ def main(argv: list[str] | None = None) -> int:
                     "ALT-TECH-QUEUE-SCHEDULER",
                     "RQ queue or scheduler heartbeat check failed",
                     {
-                        "scheduler_disabled": queues_and_scheduler["scheduler_disabled"],
+                        "scheduler_disabled": queues_and_scheduler[
+                            "scheduler_disabled"
+                        ],
                         "stale_cron_jobs": queues_and_scheduler["stale_cron_jobs"],
                     },
                 )
@@ -1144,9 +1245,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         for code, msg, metrics in failure_codes:
-            envelope = build_alert_envelope(code, args.environment_label, owner_label, msg, metrics)
+            envelope = build_alert_envelope(
+                code, args.environment_label, owner_label, msg, metrics
+            )
             if alert_preflight["status"] == "READY":
-                dispatch = dispatch_alert_with_cooldown(envelope, args.webhook_url, args.dedup_state_file)
+                dispatch = dispatch_alert_with_cooldown(
+                    envelope, args.webhook_url, args.dedup_state_file
+                )
             else:
                 dispatch = {
                     "status": "GATED_PENDING_OWNER_CONTACT_AND_CHANNEL",
@@ -1156,8 +1261,13 @@ def main(argv: list[str] | None = None) -> int:
             triggered_alerts.append(record)
             if args.alert_log_file is not None:
                 args.alert_log_file.parent.mkdir(parents=True, exist_ok=True)
-                with args.alert_log_file.open("a", encoding="utf-8", newline="\n") as af:
-                    af.write(redact_payload_text(json.dumps(record, ensure_ascii=False)) + "\n")
+                with args.alert_log_file.open(
+                    "a", encoding="utf-8", newline="\n"
+                ) as af:
+                    af.write(
+                        redact_payload_text(json.dumps(record, ensure_ascii=False))
+                        + "\n"
+                    )
                 if os.name == "posix":
                     args.alert_log_file.chmod(0o600)
 
@@ -1176,7 +1286,9 @@ def main(argv: list[str] | None = None) -> int:
         "alert_preflight": alert_preflight,
         "triggered_alerts": triggered_alerts,
     }
-    out_txt = redact_payload_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    out_txt = redact_payload_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(out_txt, encoding="utf-8", newline="\n")

@@ -695,15 +695,18 @@ def assign(work_item, target_user, actor=None, reason=None, request_id=None, dis
 
 	now = now_datetime()
 	next_revision = max(cint(item.get("revision") or 1), 1)
+	assign_updates = {
+		"status": "assigned",
+		"assigned_to": target_user,
+		"assigned_at": now,
+		"revision": next_revision,
+	}
+	if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+		assign_updates["active_lead_lock"] = item.lead
 	frappe.db.set_value(
 		"CSKH Work Item",
 		work_item,
-		{
-			"status": "assigned",
-			"assigned_to": target_user,
-			"assigned_at": now,
-			"revision": next_revision,
-		},
+		assign_updates,
 		update_modified=False,
 	)
 
@@ -1218,7 +1221,7 @@ def revoke(
 		"last_transfer_at": now,
 		"revision": next_revision,
 	}
-	if frappe.db.has_column("CSKH Work Item", "active_lead_lock") and not return_to_pool:
+	if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
 		revoke_updates["active_lead_lock"] = None
 	if frappe.db.has_column("CSKH Work Item", "worker_stage"):
 		wi_stage_info = (

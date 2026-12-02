@@ -1343,6 +1343,8 @@ def _batch_assign_chunk(
 	claim_names = _unique_hashes(n_items, 10)
 	hist_names = _unique_hashes(n_items, 10)
 	pub_reason = ownership.public_history_reason(ownership.ASSIGN, distribution_run=run.name)
+	has_wi_lock_col = bool(frappe.db.has_column("CSKH Work Item", "active_lead_lock"))
+	wi_fields = [*WORK_ITEM_BULK_FIELDS, "active_lead_lock"] if has_wi_lock_col else WORK_ITEM_BULK_FIELDS
 	has_hist_attr_col = bool(frappe.db.has_column("CSKH Assignment History", "attribution_status"))
 	hist_fields = (
 		[*ASSIGNMENT_HISTORY_BASE_BULK_FIELDS, "team_at_assignment", "attribution_status"]
@@ -1366,27 +1368,26 @@ def _batch_assign_chunk(
 		team_node = octx["team_node"]
 		attr_status = octx["attr_status"]
 
-		wi_rows.append(
-			(
-				wi_name,
-				now_ts,
-				now_ts,
-				session_user,
-				session_user,
-				0,
-				0,
-				campaign,
-				lead,
-				"assigned",
-				1,
-				owner,
-				now_ts,
-				run.name,
-				0,
-				0,
-				1,
-			)
+		base_wi = (
+			wi_name,
+			now_ts,
+			now_ts,
+			session_user,
+			session_user,
+			0,
+			0,
+			campaign,
+			lead,
+			"assigned",
+			1,
+			owner,
+			now_ts,
+			run.name,
+			0,
+			0,
+			1,
 		)
+		wi_rows.append((*base_wi, lead) if has_wi_lock_col else base_wi)
 		claim_rows.append(
 			(
 				claim_name,
@@ -1506,7 +1507,7 @@ def _batch_assign_chunk(
 				reason="interval_opened",
 			)
 
-	frappe.db.bulk_insert("CSKH Work Item", fields=WORK_ITEM_BULK_FIELDS, values=wi_rows)
+	frappe.db.bulk_insert("CSKH Work Item", fields=wi_fields, values=wi_rows)
 	frappe.db.bulk_insert("CSKH Active Claim", fields=ACTIVE_CLAIM_BULK_FIELDS, values=claim_rows)
 	frappe.db.bulk_insert("CSKH Assignment History", fields=hist_fields, values=hist_rows)
 	from crm_cskh.services import runtime_cache

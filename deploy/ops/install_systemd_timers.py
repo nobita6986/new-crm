@@ -41,14 +41,18 @@ def render_healthcheck_units(
     environment_label: str = "staging",
     mode: str = "tls",
     extra_compose_files: tuple[Path, ...] = (),
-    backup_status_file: Path | None = Path("/var/backups/crm-cskh/latest-backup-lifecycle.json"),
+    backup_status_file: Path | None = Path(
+        "/var/backups/crm-cskh/latest-backup-lifecycle.json"
+    ),
     max_backup_age_hours: float = 26.0,
     alert_log_file: Path = Path("/var/lib/crm-cskh/health/health-alerts.jsonl"),
     out_report: Path = Path("/var/lib/crm-cskh/health/latest-health-report.json"),
     alert_env_file: Path = DEFAULT_ALERT_ENV_FILE,
     calendar_spec: str = "*:0/5",
 ) -> dict[str, str]:
-    script = (repo_root / "deploy" / "ops" / "check_health_and_invariants.py").as_posix()
+    script = (
+        repo_root / "deploy" / "ops" / "check_health_and_invariants.py"
+    ).as_posix()
     cmd_parts = [
         "/usr/bin/python3",
         script,
@@ -213,7 +217,9 @@ def render_backup_units(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo-root", type=Path, default=DEFAULT_REPO_ROOT)
-    p.add_argument("--env-file", type=Path, default=Path("/opt/crm-cskh-staging/.env.staging"))
+    p.add_argument(
+        "--env-file", type=Path, default=Path("/opt/crm-cskh-staging/.env.staging")
+    )
     p.add_argument(
         "--compose-wrapper",
         type=Path,
@@ -247,7 +253,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional 0600 drop-in env file for external alert contact/webhook (loaded with systemd '-')",
     )
     p.add_argument("--systemd-dir", type=Path, default=Path("/etc/systemd/system"))
-    p.add_argument("--install", action="store_true", help="Write units and enable timers as root")
+    p.add_argument(
+        "--install", action="store_true", help="Write units and enable timers as root"
+    )
     return p
 
 

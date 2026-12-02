@@ -151,15 +151,30 @@ def backfill_v6_worker_and_cycle_metadata() -> None:
 				"""
 			)
 		if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
-			frappe.db.sql(
-				"""
-				update `tabCSKH Work Item`
-				set `active_lead_lock` = case
-					when `status` in ('queued', 'assigned', 'in_progress', 'on_hold') then `lead`
-					else null
-				end
-				"""
-			)
+			if frappe.db.table_exists("CSKH Active Claim"):
+				frappe.db.sql(
+					"""
+					update `tabCSKH Work Item`
+					set `active_lead_lock` = case
+						when `status` in ('assigned', 'in_progress', 'on_hold') then `lead`
+						when `status` = 'queued' and exists (
+							select 1 from `tabCSKH Active Claim` ac
+							where ac.`work_item` = `tabCSKH Work Item`.`name`
+						) then `lead`
+						else null
+					end
+					"""
+				)
+			else:
+				frappe.db.sql(
+					"""
+					update `tabCSKH Work Item`
+					set `active_lead_lock` = case
+						when `status` in ('assigned', 'in_progress', 'on_hold') then `lead`
+						else null
+					end
+					"""
+				)
 		if frappe.db.has_column("CSKH Work Item", "legacy_7d_rule"):
 			frappe.db.sql(
 				"""
