@@ -124,7 +124,9 @@ def list_intake_campaigns(actor: str | None = None) -> dict:
 		)
 	items.sort(key=lambda item: (0 if item["is_default_self_sourced"] else 1, item["code"] or ""))
 	selectable_ids = {item["campaign"] for item in items}
-	eff_default = default_camp if default_camp in selectable_ids else (items[0]["campaign"] if items else None)
+	eff_default = (
+		default_camp if default_camp in selectable_ids else (items[0]["campaign"] if items else None)
+	)
 	return {
 		"default_campaign": eff_default,
 		"items": items,

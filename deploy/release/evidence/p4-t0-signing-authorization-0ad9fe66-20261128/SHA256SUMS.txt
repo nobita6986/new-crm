@@ -1,0 +1,2 @@
+d6614fee758120549f6bf1ac4d01e9f9e784135a418bbf9e8b2c1c8fa2add474  decision.json
+62160abb3328ea80ce4af361d6b62353bece6805bd19d1c86247799573f2672b  configure-protected-environments.ps1

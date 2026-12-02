@@ -798,7 +798,9 @@ def _build_metric_sql_plan(
 				has_plc_join=sub_has_plc,
 			)
 			plc_sub_join = (
-				"left join `tabCSKH Placement` `p_d` on `p_d`.`work_item` = `wi_d`.`name`" if sub_has_plc else ""
+				"left join `tabCSKH Placement` `p_d` on `p_d`.`work_item` = `wi_d`.`name`"
+				if sub_has_plc
+				else ""
 			)
 			clauses.append(
 				f"`wi`.`name` = (select `wi_d`.`name` from `tabCSKH Work Item` `wi_d` {plc_sub_join} "
@@ -962,7 +964,13 @@ def _build_metric_sql_plan(
 			_append_owner_scope_sql(sub_c, sub_p, "coalesce(`att2`.`performed_by`, '')", eff_spec)
 			sub_has_plc = has_plc and _spec_needs_plc_join(eff_spec)
 			_append_dimension_filters_sql(
-				sub_c, sub_p, eff_spec, wi_alias="wi2", lead_alias="l", plc_alias="p2", has_plc_join=sub_has_plc
+				sub_c,
+				sub_p,
+				eff_spec,
+				wi_alias="wi2",
+				lead_alias="l",
+				plc_alias="p2",
+				has_plc_join=sub_has_plc,
 			)
 			plc2_join = (
 				"left join `tabCSKH Placement` `p2` on `p2`.`work_item` = `wi2`.`name`" if sub_has_plc else ""
@@ -1211,7 +1219,10 @@ def _build_metric_sql_plan(
 			)
 			if part
 		)
-		needs_ms_bucket = resolved_key not in ("new_placements_in_period", "resigned_before_milestone_in_period")
+		needs_ms_bucket = resolved_key not in (
+			"new_placements_in_period",
+			"resigned_before_milestone_in_period",
+		)
 		agg_from_sql = "\n".join(
 			part
 			for part in (
@@ -1993,7 +2004,7 @@ def _collect_overview_care_cycle_metrics(
 			       sum(case when (not ({has_gt7d_sql}) and ({in_prog_sql})) then 1 else 0 end) as `in_prog_cnt`,
 			       sum(case when (not ({has_gt7d_sql}) and not ({in_prog_sql})) then 1 else 0 end) as `closed_no_gt7d_cnt`
 			from {open_from}
-			where {' and '.join(open_clauses)}
+			where {" and ".join(open_clauses)}
 			group by {hist_owner_expr}, {sg_expr}
 			""",
 			tuple(open_params),
@@ -2036,7 +2047,7 @@ def _collect_overview_care_cycle_metrics(
 			       count(*) as `active_cnt`,
 			       sum(case when coalesce(`wi`.`attempt_count`, 0) = 0 then 1 else 0 end) as `uncontacted_cnt`
 			from {act_from}
-			where {' and '.join(act_clauses)}
+			where {" and ".join(act_clauses)}
 			group by coalesce(`wi`.`assigned_to`, '')
 			""",
 			tuple(act_params),
@@ -2086,7 +2097,7 @@ def _collect_overview_care_cycle_metrics(
 					         order by {opened_dt_expr} asc, `wi`.`name` asc
 					       ) as `rn`
 					from {nw_from}
-					where {' and '.join(nw_clauses)}
+					where {" and ".join(nw_clauses)}
 				)
 				select `staff_user`, count(*) as `cnt`
 				from `ranked_nw`
@@ -2138,7 +2149,7 @@ def _collect_overview_care_cycle_metrics(
 				f"""
 				select {eg_attr} as `staff_user`, count(*) as `cnt`
 				from {eg_from}
-				where {' and '.join(eg_clauses)}
+				where {" and ".join(eg_clauses)}
 				group by {eg_attr}
 				""",
 				tuple(eg_params),
@@ -2174,7 +2185,9 @@ def _collect_overview_contact_metrics(
 	need_lead_dim = _spec_needs_lead_join(spec)
 	need_plc_dim = _spec_needs_plc_join(spec)
 	has_plc_join = need_plc_dim and frappe.db.table_exists("CSKH Placement")
-	att_joins = _base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False)
+	att_joins = _base_cycle_joins_sql(
+		include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False
+	)
 	from_sql = "\n".join(
 		p_s
 		for p_s in (
@@ -2223,7 +2236,9 @@ def _collect_overview_contact_metrics(
 		c_cnt = cint(r["contact_cnt"])
 		conn_cnt = cint(r["connected_cnt"])
 		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "contact_logs_in_period", u, c_cnt)
-		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "connected_logs_in_period", u, conn_cnt)
+		_add_grouped_metric(
+			counts, grouped_by_staff, extra_staff, spec, "connected_logs_in_period", u, conn_cnt
+		)
 		dk = str(r.get("dk") or "")[:10]
 		if dk in trend_map:
 			trend_map[dk]["contact_logs"] += c_cnt
@@ -2323,7 +2338,7 @@ def _collect_overview_task_metrics(
 			       count(*) as `due_cnt`,
 			       sum(case when `t`.`status` = 'Done' and {mod_or_due} <= `t`.`due_date` then 1 else 0 end) as `on_time_cnt`
 			from {due_from}
-			where {' and '.join(due_clauses)}
+			where {" and ".join(due_clauses)}
 			group by {attr_expr}
 			""",
 			tuple(due_params),
@@ -2333,7 +2348,9 @@ def _collect_overview_task_metrics(
 	)
 	for r in due_rows:
 		u = str(r.get("staff_user") or "")
-		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "tasks_due_in_period", u, cint(r["due_cnt"]))
+		_add_grouped_metric(
+			counts, grouped_by_staff, extra_staff, spec, "tasks_due_in_period", u, cint(r["due_cnt"])
+		)
 		counts["tasks_completed_on_time_in_period"] += cint(r["on_time_cnt"])
 
 	# Query 3B: `tasks_overdue_now`
@@ -2364,7 +2381,7 @@ def _collect_overview_task_metrics(
 			f"""
 			select {attr_expr} as `staff_user`, count(*) as `cnt`
 			from {ov_from}
-			where {' and '.join(ov_clauses)}
+			where {" and ".join(ov_clauses)}
 			group by {attr_expr}
 			""",
 			tuple(ov_params),
@@ -2399,7 +2416,9 @@ def _collect_overview_appointment_metrics(
 	need_lead_dim = _spec_needs_lead_join(spec)
 	need_plc_dim = _spec_needs_plc_join(spec)
 	has_plc_join = need_plc_dim and frappe.db.table_exists("CSKH Placement")
-	joins_sql = _base_cycle_joins_sql(include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False)
+	joins_sql = _base_cycle_joins_sql(
+		include_lead=need_lead_dim, include_plc=has_plc_join, include_eff_ms=False
+	)
 
 	if frappe.db.table_exists("CSKH Interview Appointment"):
 		iv_from = "\n".join(
@@ -2429,7 +2448,7 @@ def _collect_overview_appointment_metrics(
 				f"""
 				select {iv_owner_expr} as `staff_user`, {sg_expr} as `sg`, count(*) as `cnt`
 				from {iv_from}
-				where {' and '.join(sc_clauses)}
+				where {" and ".join(sc_clauses)}
 				group by {iv_owner_expr}, {sg_expr}
 				""",
 				tuple(sc_params),
@@ -2466,7 +2485,7 @@ def _collect_overview_appointment_metrics(
 				       sum(case when `iv`.`status` = 'passed' then 1 else 0 end) as `pass_cnt`,
 				       sum(case when `iv`.`status` = 'failed' then 1 else 0 end) as `fail_cnt`
 				from {iv_from}
-				where {' and '.join(att_clauses)}
+				where {" and ".join(att_clauses)}
 				group by {res_owner_expr}
 				""",
 				tuple(att_params),
@@ -2504,7 +2523,7 @@ def _collect_overview_appointment_metrics(
 				f"""
 				select {iv_owner_expr} as `staff_user`, count(*) as `cnt`
 				from {iv_from}
-				where {' and '.join(cr_clauses)}
+				where {" and ".join(cr_clauses)}
 				group by {iv_owner_expr}
 				""",
 				tuple(cr_params),
@@ -2547,7 +2566,7 @@ def _collect_overview_appointment_metrics(
 				f"""
 				select {ja_attr} as `staff_user`, count(*) as `cnt`
 				from {ja_from}
-				where {' and '.join(ja_clauses)}
+				where {" and ".join(ja_clauses)}
 				group by {ja_attr}
 				""",
 				tuple(ja_params),
@@ -2646,7 +2665,7 @@ def _collect_overview_placement_and_milestone_metrics(
 			       sum(case when {inline_bucket} = 'C' then 1 else 0 end) as `c_cnt`,
 			       sum(case when {inline_bucket} = 'D' then 1 else 0 end) as `d_cnt`
 			from {plc_bucket_from}
-			where {' and '.join(coh_clauses)}
+			where {" and ".join(coh_clauses)}
 			group by {plc_owner_expr}, {sg_expr}, substr(`p`.`actual_start_date`, 1, 10)
 			""",
 			tuple(coh_params),
@@ -2657,9 +2676,7 @@ def _collect_overview_placement_and_milestone_metrics(
 		u = str(r.get("staff_user") or "")
 		t_cnt = cint(r["total_cnt"])
 		a_cnt = cint(r["a_cnt"])
-		_add_grouped_metric(
-			counts, grouped_by_staff, extra_staff, spec, "new_placements_in_period", u, t_cnt
-		)
+		_add_grouped_metric(counts, grouped_by_staff, extra_staff, spec, "new_placements_in_period", u, t_cnt)
 		if u:
 			grouped_by_staff["cohort:A"][u] += a_cnt
 			grouped_by_staff["cohort:B"][u] += cint(r["b_cnt"])
@@ -2689,7 +2706,7 @@ def _collect_overview_placement_and_milestone_metrics(
 			       sum(case when {inline_bucket} = 'D' then 1 else 0 end) as `vdue_cnt`,
 			       sum(case when coalesce(`p`.`employment_status`, '') = 'working' and {inline_bucket} = 'A' then 1 else 0 end) as `act_gt7d_cnt`
 			from {plc_bucket_from}
-			where {' and '.join(mon_clauses)}
+			where {" and ".join(mon_clauses)}
 			group by {mon_owner_expr}
 			""",
 			tuple(mon_params),
@@ -2729,7 +2746,7 @@ def _collect_overview_placement_and_milestone_metrics(
 			f"""
 			select {plc_owner_expr} as `staff_user`, count(*) as `cnt`
 			from {res_from}
-			where {' and '.join(res_clauses)}
+			where {" and ".join(res_clauses)}
 			group by {plc_owner_expr}
 			""",
 			tuple(res_params),
@@ -2775,7 +2792,7 @@ def _collect_overview_placement_and_milestone_metrics(
 				       substr(`ms`.`confirmed_at`, 1, 10) as `dk`,
 				       count(*) as `cnt`
 				from {ms_from}
-				where {' and '.join(ms_clauses)}
+				where {" and ".join(ms_clauses)}
 				group by {ms_attr}, substr(`ms`.`confirmed_at`, 1, 10)
 				""",
 				tuple(ms_params),
@@ -3934,9 +3951,7 @@ def _read_private_file_url(file_url: object) -> bytes | None:
 	return _read_regular_file_under_private_root(candidate_path)
 
 
-def _load_persisted_export_xlsx_bytes(
-	job: dict[str, object], *, default_file_name: str
-) -> tuple[str, bytes]:
+def _load_persisted_export_xlsx_bytes(job: dict[str, object], *, default_file_name: str) -> tuple[str, bytes]:
 	"""Load non-empty `.xlsx` bytes via Frappe `File.get_content()` or site-private storage."""
 	file_name = default_file_name
 	content: bytes | None = None

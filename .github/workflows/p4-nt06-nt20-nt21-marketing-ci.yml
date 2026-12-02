@@ -1,0 +1,905 @@
+# .github/workflows/p4-nt06-nt20-nt21-marketing-ci.yml
+#
+# Isolated GitHub Actions workflow for CRM Marketing acceptance gates NT06, NT20, NT21.
+#
+# Security & isolation properties:
+#   - Trigger `push` strictly scoped to `t1b/nt06-nt20-nt21-ci-workflow` + `workflow_dispatch`.
+#   - Repository token limited strictly to `permissions: contents: read` (no write scopes).
+#   - All `actions/checkout@v4` steps enforce `persist-credentials: false`.
+#   - Split checkouts:
+#       1) Workflow & CI probe scripts -> `$GITHUB_WORKSPACE` (mounted read-only at `/ci-probes`)
+#       2) Pinned application commit `c23c196ee2f5b411683bff55a272d1689451d97e` -> `app/`
+#          (mounted read-only at `/src`, verified 100% clean & matching tree SHAs).
+#   - Ephemeral random per-job credentials (`openssl rand -hex 24`) redacted before upload.
+
+name: "P4 Marketing CI — NT06, NT20, NT21"
+
+on:
+  push:
+    branches:
+      - "t1b/nt06-nt20-nt21-ci-workflow"
+  workflow_dispatch:
+    inputs:
+      app_commit_sha:
+        description: "Optional application commit SHA under test (empty = current workflow HEAD)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p4-mkt-nt06-nt20-nt21-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PINNED_APP_SHA: "${{ inputs.app_commit_sha || github.sha }}"
+  PINNED_APPS_TREE_SHA: "2b6d920c33b72fa8dd08dff58eeb030c964adba6"
+  PINNED_CSKH_TREE_SHA: "64f199cd0f38680b2b3c4215feaf461b58f364b3"
+  MARIADB_IMAGE: "mariadb:11.8@sha256:f16d7a344413e519dff518f27bdb221388f84b0d274c97c4fb5f2cb0dc1b34fa"
+  REDIS_IMAGE: "redis:8.6-alpine@sha256:ac2da09bc822f325a9f68f533120b86fa39c1b8db46b3aa7c1bbea7fdfd4fcba"
+  BENCH_IMAGE: "frappe/bench:v5.31.0@sha256:3b75943bf00a1db92723d99ec34fbfa92f4b67b9b643ae1e96750899b7fbd980"
+  FRAPPE_SHA: "d2efa79657ba5c1abf96098b3bfacc199517d57e"
+  CRM_SHA: "0d3910b456ef4fb913e77b29db011b3debc4f778"
+  FRAPPE_TAG: "v15.123.1"
+  CRM_TAG: "v1.87.0"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # JOB 0: Gate — Verify pinned app SHA, tree hashes, clean app tree & CI scripts
+  # ---------------------------------------------------------------------------
+  verify-tree-sha:
+    name: "Gate — Verify pinned app SHA, tree hashes & CI script paths"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: "Checkout CI workflow & probe scripts"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: "Checkout pinned application SHA -> app/"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PINNED_APP_SHA }}
+          path: app
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: "Verify pinned app commit, tree SHAs, release-lock & untouched app checkout"
+        shell: bash
+        env:
+          INPUT_APP_SHA: ${{ inputs.app_commit_sha }}
+        run: |
+          set -euo pipefail
+          effective_sha="${INPUT_APP_SHA:-$PINNED_APP_SHA}"
+          if [ "$effective_sha" != "$PINNED_APP_SHA" ]; then
+            echo "ERROR: Input app_commit_sha '$effective_sha' != pinned '$PINNED_APP_SHA'" >&2
+            exit 1
+          fi
+
+          app_head="$(git -C app rev-parse HEAD)"
+          apps_tree="$(git -C app rev-parse HEAD:apps)"
+          cskh_tree="$(git -C app rev-parse HEAD:apps/crm_cskh)"
+          app_dirty="$(git -C app status --porcelain)"
+
+          test "$app_head" = "$PINNED_APP_SHA"
+          test "$apps_tree" = "$PINNED_APPS_TREE_SHA"
+          test "$cskh_tree" = "$PINNED_CSKH_TREE_SHA"
+          test -z "$app_dirty"
+
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          lock = json.loads(Path("app/deploy/images/release-lock.json").read_text(encoding="utf-8"))
+          assert lock["apps_tree_sha"] == os.environ["PINNED_APPS_TREE_SHA"], lock["apps_tree_sha"]
+          assert (
+              lock["apps"]["crm_cskh"]["crm_cskh_tree_sha"] == os.environ["PINNED_CSKH_TREE_SHA"]
+          ), lock["apps"]["crm_cskh"]
+          print("Pinned app SHA & release-lock verified:", os.environ["PINNED_APP_SHA"])
+          PY
+
+      - name: "Verify host-side CI scripts & run offline NT21 SKIP=FAIL self-test"
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in \
+            "app/deploy/dev/docker-compose.yml" \
+            "app/deploy/dev/bootstrap.sh" \
+            "app/deploy/dev/seed/run-seed.sh" \
+            "app/deploy/dev/seed/seed_demo.py" \
+            "deploy/dev/docker-compose.ci-probes.yml" \
+            "deploy/dev/nt06_concurrent_import.py" \
+            "deploy/dev/nt20_performance_probe.py" \
+            "deploy/dev/nt21_backup_restore_verify.py" \
+            "deploy/dev/ci_sanitize_evidence.py"
+          do
+            test -f "$f" && echo "HOST_PATH_OK $f" || { echo "MISSING $f" >&2; exit 1; }
+          done
+          python3 deploy/dev/nt06_concurrent_import.py --self-test
+          python3 deploy/dev/ci_sanitize_evidence.py --self-test
+          python3 deploy/dev/nt21_backup_restore_verify.py --self-test
+
+  # ---------------------------------------------------------------------------
+  # JOB 1: NT06 — Concurrent confirm replay + two-batch overlapping-phone race
+  # ---------------------------------------------------------------------------
+  nt06-concurrent-import:
+    name: "NT06 — Same-batch replay + overlapping-phone concurrent import (MariaDB)"
+    needs: verify-tree-sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NT06_PROJECT: "nt06-ci-${{ github.run_id }}"
+      NT06_ENV: "nt06.env"
+    steps:
+      - name: "Checkout CI workflow & probe scripts"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: "Checkout pinned application SHA -> app/"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PINNED_APP_SHA }}
+          path: app
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: "Initialize NT06 evidence directory & ephemeral env"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nt06-evidence"
+          cp app/deploy/dev/.env.example "$NT06_ENV"
+          sed -i \
+            -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$NT06_PROJECT/" \
+            -e "s/^SITE_NAME=.*/SITE_NAME=nt06-ci.localhost/" \
+            -e "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^WEB_PORT=.*/WEB_PORT=18306/" \
+            -e "s/^SOCKETIO_PORT=.*/SOCKETIO_PORT=19306/" \
+            "$NT06_ENV"
+
+      - name: "Start pinned stack & verify scripts inside bench container"
+        id: container_paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT")
+          "${compose[@]}" up -d
+          test -z "$(git -C app status --porcelain)"
+          "${compose[@]}" exec -T bench bash -lc '
+            set -euo pipefail
+            for p in \
+              /src/deploy/dev/bootstrap.sh \
+              /src/deploy/dev/seed/run-seed.sh \
+              /src/deploy/dev/seed/seed_demo.py \
+              /ci-probes/nt06_concurrent_import.py
+            do
+              test -f "$p" && echo "CONTAINER_OK $p" || { echo "CONTAINER_MISSING $p" >&2; exit 1; }
+            done
+          ' | tee "$RUNNER_TEMP/nt06-evidence/container-paths.txt"
+
+      - name: "Bootstrap & seed isolated MariaDB site"
+        id: seed
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT")
+          "${compose[@]}" exec -T -u root bench chown -R frappe:frappe /workspace
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/bootstrap.sh
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/seed/run-seed.sh
+          "${compose[@]}" exec -T bench bash -lc 'cd /workspace/frappe-bench && bench --site nt06-ci.localhost migrate && bench --site nt06-ci.localhost migrate'
+
+      - name: "Run NT01/NT06 parser & race unit regression"
+        id: nt06_unit
+        if: steps.seed.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT")
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/apps/crm_cskh bench \
+            /workspace/frappe-bench/env/bin/python -m unittest -v \
+            crm_cskh.tests.test_marketing_crm_plan.TestMarketingCrmPlanEndToEnd.test_xls_biff_reader_cp1258_csv_and_concurrent_confirm_race_recovery \
+            > "$RUNNER_TEMP/nt06-evidence/nt06-unit.log" 2>&1; then
+            rc=0
+          else
+            rc=$?
+          fi
+          printf 'nt06_unit rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt06-evidence/nt06-status.txt"
+          exit "$rc"
+
+      - name: "Run NT06 two-process MariaDB race probe (Scenario A + Scenario B)"
+        id: nt06_probe
+        if: always() && steps.seed.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT")
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+            mkdir -p /tmp/nt06-evidence
+            /workspace/frappe-bench/env/bin/python /ci-probes/nt06_concurrent_import.py \
+              --site nt06-ci.localhost \
+              --bench-dir /workspace/frappe-bench \
+              --actor team1.leader@dev.local \
+              --actor-b1 team1.leader@dev.local \
+              --actor-b2 team2.leader@dev.local \
+              --out /tmp/nt06-evidence/nt06-probe-result.json
+          '; then
+            rc=0
+          else
+            rc=$?
+          fi
+          cid=$("${compose[@]}" ps -q bench)
+          [ -n "$cid" ] && docker cp "$cid:/tmp/nt06-evidence/." "$RUNNER_TEMP/nt06-evidence/" || true
+          printf 'nt06_probe rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt06-evidence/nt06-status.txt"
+          exit "$rc"
+
+      - name: "Sanitize NT06 evidence"
+        id: sanitize_nt06
+        if: always()
+        shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_NT06_UNIT: ${{ steps.nt06_unit.outcome }}
+          STEP_NT06_PROBE: ${{ steps.nt06_probe.outcome }}
+        run: |
+          python3 deploy/dev/ci_sanitize_evidence.py \
+            --evidence-dir "$RUNNER_TEMP/nt06-evidence" \
+            --env-file "$NT06_ENV" \
+            --seed-file "app/deploy/dev/seed/seed_demo.py" \
+            --job "nt06" \
+            --commit-sha "$PINNED_APP_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,seed=$STEP_SEED,nt06_unit=$STEP_NT06_UNIT,nt06_probe=$STEP_NT06_PROBE"
+
+      - name: "Upload NT06 evidence"
+        if: always() && steps.sanitize_nt06.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: "nt06-evidence-${{ github.run_id }}"
+          path: "${{ runner.temp }}/nt06-evidence/"
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: "Enforce NT06 CI gate"
+        if: always()
+        shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_NT06_UNIT: ${{ steps.nt06_unit.outcome }}
+          STEP_NT06_PROBE: ${{ steps.nt06_probe.outcome }}
+          STEP_SANITIZE_NT06: ${{ steps.sanitize_nt06.outcome }}
+        run: |
+          test "$STEP_CONTAINER_PATHS" = success
+          test "$STEP_SEED" = success
+          test "$STEP_NT06_UNIT" = success
+          test "$STEP_NT06_PROBE" = success
+          test "$STEP_SANITIZE_NT06" = success
+
+      - name: "Show NT06 stack logs on failure"
+        if: failure()
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT" logs --no-color
+
+      - name: "Teardown NT06 stack"
+        if: always()
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT06_ENV" -p "$NT06_PROJECT" down --volumes --remove-orphans
+
+  # ---------------------------------------------------------------------------
+  # JOB 2: NT20 — Small smoke -> 100k/1M/20-session load -> Scheduler & RQ worker
+  # ---------------------------------------------------------------------------
+  nt20-performance:
+    name: "NT20 — Smoke + 100k/1M/20-session p95 load + Scheduler/RQ worker"
+    needs: verify-tree-sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      NT20_PROJECT: "nt20-ci-${{ github.run_id }}"
+      NT20_ENV: "nt20.env"
+    steps:
+      - name: "Checkout CI workflow & probe scripts"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: "Checkout pinned application SHA -> app/"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PINNED_APP_SHA }}
+          path: app
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: "Initialize NT20 evidence directory & ephemeral env"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nt20-evidence"
+          cp app/deploy/dev/.env.example "$NT20_ENV"
+          sed -i \
+            -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$NT20_PROJECT/" \
+            -e "s/^SITE_NAME=.*/SITE_NAME=nt20-ci.localhost/" \
+            -e "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^WEB_PORT=.*/WEB_PORT=18320/" \
+            -e "s/^SOCKETIO_PORT=.*/SOCKETIO_PORT=19320/" \
+            "$NT20_ENV"
+
+      - name: "Start pinned stack & verify scripts inside bench container"
+        id: container_paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          "${compose[@]}" up -d
+          test -z "$(git -C app status --porcelain)"
+          "${compose[@]}" exec -T bench bash -lc '
+            set -euo pipefail
+            for p in \
+              /src/deploy/dev/bootstrap.sh \
+              /src/deploy/dev/seed/run-seed.sh \
+              /src/deploy/dev/seed/seed_demo.py \
+              /ci-probes/nt20_performance_probe.py
+            do
+              test -f "$p" && echo "CONTAINER_OK $p" || { echo "CONTAINER_MISSING $p" >&2; exit 1; }
+            done
+          ' | tee "$RUNNER_TEMP/nt20-evidence/container-paths.txt"
+
+      - name: "Bootstrap & seed small baseline site"
+        id: seed
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          "${compose[@]}" exec -T -u root bench chown -R frappe:frappe /workspace
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/bootstrap.sh
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/seed/run-seed.sh
+          "${compose[@]}" exec -T bench bash -lc '
+            cd /workspace/frappe-bench
+            bench set-config -g scheduler_tick_interval 5
+            bench --site nt20-ci.localhost enable-scheduler
+            bench --site nt20-ci.localhost migrate
+          '
+
+      - name: "Start Gunicorn (4x4), RQ worker & bench scheduler daemons"
+        id: runtime_daemons
+        if: steps.seed.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+
+          # 1. Start multi-worker Gunicorn (4 workers x 4 gthreads) on 127.0.0.1:8000
+          "${compose[@]}" exec -d -w /workspace/frappe-bench bench bash -lc '
+            nohup /workspace/frappe-bench/env/bin/gunicorn \
+              --chdir=/workspace/frappe-bench/sites \
+              --bind=127.0.0.1:8000 \
+              --workers=4 \
+              --threads=4 \
+              --worker-class=gthread \
+              --worker-tmp-dir=/dev/shm \
+              --timeout=120 \
+              --pid=/tmp/nt20-gunicorn.pid \
+              --preload \
+              frappe.app:application > /tmp/nt20-gunicorn.log 2>&1 </dev/null &
+          '
+
+          # 2. Start real RQ worker (`bench worker`) and scheduler (`bench schedule`) — NO `--site` flag!
+          "${compose[@]}" exec -d -w /workspace/frappe-bench bench bash -lc '
+            nohup bench worker --queue short,default,long > /tmp/nt20-worker.log 2>&1 </dev/null &
+          '
+          "${compose[@]}" exec -d -w /workspace/frappe-bench bench bash -lc '
+            nohup bench schedule > /tmp/nt20-scheduler.log 2>&1 </dev/null &
+          '
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if "${compose[@]}" exec -T bench /workspace/frappe-bench/env/bin/python -c \
+              'import socket; s=socket.create_connection(("127.0.0.1", 8000), timeout=1); s.close()' \
+              >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            "${compose[@]}" exec -T bench cat /tmp/nt20-gunicorn.log > "$RUNNER_TEMP/nt20-evidence/gunicorn.log" 2>/dev/null || true
+            echo "Gunicorn HTTP server failed to bind 127.0.0.1:8000" >&2
+            exit 1
+          fi
+
+          sleep 4
+          if ! "${compose[@]}" exec -T bench bash -lc '
+            pgrep -f "gunicorn" >/dev/null &&
+            pgrep -f "bench.*worker|frappe.utils.bench_helper.*worker" >/dev/null &&
+            pgrep -f "bench.*schedule|frappe.utils.bench_helper.*schedule" >/dev/null
+          '; then
+            "${compose[@]}" exec -T bench cat /tmp/nt20-worker.log > "$RUNNER_TEMP/nt20-evidence/worker.log" 2>/dev/null || true
+            "${compose[@]}" exec -T bench cat /tmp/nt20-scheduler.log > "$RUNNER_TEMP/nt20-evidence/scheduler.log" 2>/dev/null || true
+            echo "One or more background daemons (gunicorn / worker / schedule) failed to stay alive" >&2
+            exit 1
+          fi
+
+      - name: "NT20 Step 1 — Small-dataset HTTP smoke (`marketing_crm` GET/POST + BOD 0-PII)"
+        id: nt20_smoke
+        if: steps.runtime_daemons.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+            mkdir -p /tmp/nt20-evidence
+            /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
+              --site nt20-ci.localhost \
+              --bench-dir /workspace/frappe-bench \
+              --mode smoke \
+              --iterations 5 \
+              --p95-threshold-ms 10000 \
+              --out /tmp/nt20-evidence/nt20-smoke-result.json
+          '; then rc=0; else rc=$?; fi
+          cid=$("${compose[@]}" ps -q bench)
+          [ -n "$cid" ] && docker cp "$cid:/tmp/nt20-evidence/." "$RUNNER_TEMP/nt20-evidence/" || true
+          printf 'nt20_smoke rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt20-evidence/nt20-status.txt"
+          exit "$rc"
+
+      - name: "NT20 Step 2 — Bulk-seed 100,000 worker dossiers & 1,000,000 contact logs + 20 accounts"
+        id: nt20_seed_load
+        if: steps.nt20_smoke.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          {
+            echo "=== Runner host df -h ==="
+            df -h
+            echo "=== Runner host free -m ==="
+            free -m || true
+          } > "$RUNNER_TEMP/nt20-evidence/runner-resources-before-seed.txt"
+
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+            set -uo pipefail
+            mkdir -p /tmp/nt20-evidence
+            /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
+              --site nt20-ci.localhost \
+              --bench-dir /workspace/frappe-bench \
+              --mode seed-load \
+              --out /tmp/nt20-evidence/nt20-seed-load-result.json
+            seed_rc=$?
+            if [ "$seed_rc" -ne 0 ]; then
+              echo "[NT20][seed-load] Failed with exit code $seed_rc — skipping clear-cache/reload so failure is never masked." >&2
+              exit "$seed_rc"
+            fi
+            cd /workspace/frappe-bench || exit 1
+            bench --site nt20-ci.localhost clear-cache || exit $?
+            if [ -f /tmp/nt20-gunicorn.pid ]; then
+              kill -HUP "$(cat /tmp/nt20-gunicorn.pid)" || exit $?
+              sleep 2
+            fi
+            exit 0
+          '; then rc=0; else rc=$?; fi
+          {
+            echo "=== Runner host df -h (after seed-load, rc=$rc) ==="
+            df -h
+            echo "=== Runner host free -m ==="
+            free -m || true
+          } > "$RUNNER_TEMP/nt20-evidence/runner-resources-after-seed.txt"
+          cid=$("${compose[@]}" ps -q bench)
+          [ -n "$cid" ] && docker cp "$cid:/tmp/nt20-evidence/." "$RUNNER_TEMP/nt20-evidence/" || true
+          printf 'nt20_seed_load rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt20-evidence/nt20-status.txt"
+          exit "$rc"
+
+      - name: "NT20 Step 3 — Measure p95 latency at 100k/1M scale across 20 concurrent sessions"
+        id: nt20_load
+        if: steps.nt20_seed_load.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" -e GUNICORN_WORKERS=4 -e GUNICORN_THREADS=4 bench bash -lc '
+            mkdir -p /tmp/nt20-evidence
+            /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
+              --site nt20-ci.localhost \
+              --bench-dir /workspace/frappe-bench \
+              --mode load \
+              --iterations 3 \
+              --concurrent-sessions 20 \
+              --out /tmp/nt20-evidence/nt20-load-result.json
+          '; then rc=0; else rc=$?; fi
+          cid=$("${compose[@]}" ps -q bench)
+          [ -n "$cid" ] && docker cp "$cid:/tmp/nt20-evidence/." "$RUNNER_TEMP/nt20-evidence/" || true
+          printf 'nt20_load rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt20-evidence/nt20-status.txt"
+          exit "$rc"
+
+      - name: "NT20 Step 4 — Verify background scheduler & RQ worker materialize due care reminders"
+        id: nt20_scheduler
+        if: always() && steps.runtime_daemons.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT")
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+            mkdir -p /tmp/nt20-evidence
+            /workspace/frappe-bench/env/bin/python /ci-probes/nt20_performance_probe.py \
+              --site nt20-ci.localhost \
+              --bench-dir /workspace/frappe-bench \
+              --mode scheduler \
+              --out /tmp/nt20-evidence/nt20-scheduler-result.json
+          '; then rc=0; else rc=$?; fi
+          "${compose[@]}" exec -T bench bash -lc '
+            cp /tmp/nt20-worker.log /tmp/nt20-evidence/worker.log 2>/dev/null || true
+            cp /tmp/nt20-scheduler.log /tmp/nt20-evidence/scheduler.log 2>/dev/null || true
+          ' || true
+          cid=$("${compose[@]}" ps -q bench)
+          [ -n "$cid" ] && docker cp "$cid:/tmp/nt20-evidence/." "$RUNNER_TEMP/nt20-evidence/" || true
+          printf 'nt20_scheduler rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt20-evidence/nt20-status.txt"
+          exit "$rc"
+
+      - name: "Sanitize NT20 evidence"
+        id: sanitize_nt20
+        if: always()
+        shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_DAEMONS: ${{ steps.runtime_daemons.outcome }}
+          STEP_SMOKE: ${{ steps.nt20_smoke.outcome }}
+          STEP_SEED_LOAD: ${{ steps.nt20_seed_load.outcome }}
+          STEP_LOAD: ${{ steps.nt20_load.outcome }}
+          STEP_SCHEDULER: ${{ steps.nt20_scheduler.outcome }}
+        run: |
+          python3 deploy/dev/ci_sanitize_evidence.py \
+            --evidence-dir "$RUNNER_TEMP/nt20-evidence" \
+            --env-file "$NT20_ENV" \
+            --seed-file "app/deploy/dev/seed/seed_demo.py" \
+            --job "nt20" \
+            --commit-sha "$PINNED_APP_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,seed=$STEP_SEED,runtime_daemons=$STEP_DAEMONS,nt20_smoke=$STEP_SMOKE,nt20_seed_load=$STEP_SEED_LOAD,nt20_load=$STEP_LOAD,nt20_scheduler=$STEP_SCHEDULER"
+
+      - name: "Upload NT20 evidence"
+        if: always() && steps.sanitize_nt20.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: "nt20-evidence-${{ github.run_id }}"
+          path: "${{ runner.temp }}/nt20-evidence/"
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: "Enforce NT20 CI gate"
+        if: always()
+        shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_SEED: ${{ steps.seed.outcome }}
+          STEP_DAEMONS: ${{ steps.runtime_daemons.outcome }}
+          STEP_SMOKE: ${{ steps.nt20_smoke.outcome }}
+          STEP_SEED_LOAD: ${{ steps.nt20_seed_load.outcome }}
+          STEP_LOAD: ${{ steps.nt20_load.outcome }}
+          STEP_SCHEDULER: ${{ steps.nt20_scheduler.outcome }}
+          STEP_SANITIZE_NT20: ${{ steps.sanitize_nt20.outcome }}
+        run: |
+          test "$STEP_CONTAINER_PATHS" = success
+          test "$STEP_SEED" = success
+          test "$STEP_DAEMONS" = success
+          test "$STEP_SMOKE" = success
+          test "$STEP_SEED_LOAD" = success
+          test "$STEP_LOAD" = success
+          test "$STEP_SCHEDULER" = success
+          test "$STEP_SANITIZE_NT20" = success
+
+      - name: "Show NT20 stack logs on failure"
+        if: failure()
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT" logs --no-color
+
+      - name: "Teardown NT20 stack"
+        if: always()
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT20_ENV" -p "$NT20_PROJECT" down --volumes --remove-orphans
+
+  # ---------------------------------------------------------------------------
+  # JOB 3: NT21 — Backup with files -> clean restore -> migrate -> data/files/RBAC
+  # ---------------------------------------------------------------------------
+  nt21-backup-restore:
+    name: "NT21 — Backup with files -> clean restore -> migrate -> data, files & seed RBAC"
+    needs: verify-tree-sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      NT21_PROJECT: "nt21-ci-${{ github.run_id }}"
+      NT21_ENV: "nt21.env"
+    steps:
+      - name: "Checkout CI workflow & probe scripts"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: "Checkout pinned application SHA -> app/"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PINNED_APP_SHA }}
+          path: app
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: "Initialize NT21 evidence directory & ephemeral env"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nt21-evidence"
+          cp app/deploy/dev/.env.example "$NT21_ENV"
+          sed -i \
+            -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$NT21_PROJECT/" \
+            -e "s/^SITE_NAME=.*/SITE_NAME=nt21-src.localhost/" \
+            -e "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^WEB_PORT=.*/WEB_PORT=18321/" \
+            -e "s/^SOCKETIO_PORT=.*/SOCKETIO_PORT=19321/" \
+            "$NT21_ENV"
+
+      - name: "Start pinned stack & verify scripts inside bench container"
+        id: container_paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT")
+          "${compose[@]}" up -d
+          test -z "$(git -C app status --porcelain)"
+          "${compose[@]}" exec -T bench bash -lc '
+            set -euo pipefail
+            for p in \
+              /src/deploy/dev/bootstrap.sh \
+              /src/deploy/dev/seed/run-seed.sh \
+              /src/deploy/dev/seed/seed_demo.py \
+              /ci-probes/nt21_backup_restore_verify.py
+            do
+              test -f "$p" && echo "CONTAINER_OK $p" || { echo "CONTAINER_MISSING $p" >&2; exit 1; }
+            done
+          ' | tee "$RUNNER_TEMP/nt21-evidence/container-paths.txt"
+
+      - name: "Bootstrap, seed & populate Marketing CRM fixtures + files on source site"
+        id: prepare_src
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT")
+          "${compose[@]}" exec -T -u root bench chown -R frappe:frappe /workspace
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/bootstrap.sh
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/seed/run-seed.sh
+          "${compose[@]}" exec -T -w /workspace/frappe-bench/sites bench bash -s <<'EOF'
+          set -euo pipefail
+          mkdir -p /tmp/nt21-evidence
+
+          snap_src_counts() {
+            cd /workspace/frappe-bench/sites
+            /workspace/frappe-bench/env/bin/python - "$1" <<'PY'
+          import json
+          import sys
+          import frappe
+
+          phase = sys.argv[1]
+          frappe.init(site="nt21-src.localhost", sites_path="/workspace/frappe-bench/sites")
+          frappe.connect()
+          try:
+              doctypes = (
+                  "CRM Lead",
+                  "CSKH Worker Phone",
+                  "CSKH Identity Index",
+                  "CSKH Active Claim",
+                  "CSKH Work Item",
+              )
+              print(json.dumps({"phase": phase, "counts": {dt: int(frappe.db.count(dt)) for dt in doctypes}}, sort_keys=True))
+          finally:
+              frappe.destroy()
+          PY
+          }
+
+          pre_migrate_json="$(snap_src_counts post_seed_pre_migrate)"
+          cd /workspace/frappe-bench
+          bench --site nt21-src.localhost migrate
+          post_m1_json="$(snap_src_counts post_migrate_1)"
+          bench --site nt21-src.localhost migrate
+          post_m2_json="$(snap_src_counts post_migrate_2)"
+
+          cd /workspace/frappe-bench/sites
+          /workspace/frappe-bench/env/bin/python /ci-probes/nt21_backup_restore_verify.py \
+            --mode prepare-source \
+            --src-site nt21-src.localhost \
+            --bench-dir /workspace/frappe-bench \
+            --manifest /tmp/nt21-evidence/nt21-src-manifest.json
+
+          /workspace/frappe-bench/env/bin/python - "$pre_migrate_json" "$post_m1_json" "$post_m2_json" /tmp/nt21-evidence/nt21-src-manifest.json /tmp/nt21-evidence/nt21-src-migrate-idempotency.json <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          pre = json.loads(sys.argv[1])
+          m1 = json.loads(sys.argv[2])
+          m2 = json.loads(sys.argv[3])
+          manifest = json.loads(Path(sys.argv[4]).read_text(encoding="utf-8"))
+          src_counts = manifest["src_counts"]
+
+          assert pre["counts"]["CRM Lead"] > 0, f"Expected seeded CRM Leads before migrate: {pre}"
+          assert m1["counts"]["CSKH Worker Phone"] >= m1["counts"]["CRM Lead"], (
+              f"after_migrate backfill incomplete after 1st migrate: {m1}"
+          )
+          assert m1["counts"]["CSKH Worker Phone"] > pre["counts"]["CSKH Worker Phone"], (
+              f"after_migrate did not backfill CSKH Worker Phone after run-seed: pre={pre}, m1={m1}"
+          )
+          assert m2["counts"] == m1["counts"], (
+              f"Repeated migrate on source site was NOT idempotent: m1={m1}, m2={m2}"
+          )
+          assert src_counts["CSKH Worker Phone"] >= src_counts["CRM Lead"] > 0, (
+              f"Source manifest CSKH Worker Phone shortfall before backup: {src_counts}"
+          )
+
+          out = {
+              "pre_migrate": pre["counts"],
+              "post_migrate_1": m1["counts"],
+              "post_migrate_2": m2["counts"],
+              "backfilled_worker_phones": m1["counts"]["CSKH Worker Phone"] - pre["counts"]["CSKH Worker Phone"],
+              "repeated_migrate_idempotent": True,
+              "manifest_crm_lead": src_counts["CRM Lead"],
+              "manifest_worker_phone": src_counts["CSKH Worker Phone"],
+          }
+          Path(sys.argv[5]).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+          print("[NT21][prepare-source] Source backfill & repeated migrate idempotency OK:", json.dumps(out))
+          PY
+          EOF
+
+      - name: "Backup source site with public & private files"
+        id: backup
+        if: steps.prepare_src.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT")
+          "${compose[@]}" exec -T bench bash -lc '
+            set -euo pipefail
+            cd /workspace/frappe-bench
+            bench --site nt21-src.localhost backup --with-files
+            ls -lh sites/nt21-src.localhost/private/backups/
+          '
+
+      - name: "Create clean restore site, restore DB + files & run double migrate"
+        id: restore_migrate
+        if: steps.backup.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT")
+          "${compose[@]}" exec -T bench bash -lc '
+            set -euo pipefail
+            cd /workspace/frappe-bench
+            bench new-site \
+              --db-root-password "$DB_ROOT_PASSWORD" \
+              --admin-password "$ADMIN_PASSWORD" \
+              --mariadb-user-host-login-scope=% \
+              --install-app crm \
+              --install-app crm_cskh \
+              nt21-restore.localhost
+
+            db=$(find sites/nt21-src.localhost/private/backups -name "*-database.sql.gz" -print | sort | tail -n 1)
+            pub=$(find sites/nt21-src.localhost/private/backups -name "*-files.tar" ! -name "*-private-files.tar" -print | sort | tail -n 1)
+            priv=$(find sites/nt21-src.localhost/private/backups -name "*-private-files.tar" -print | sort | tail -n 1)
+            test -n "$db" && test -n "$pub" && test -n "$priv"
+
+            bench --site nt21-restore.localhost --force restore "$db" \
+              --db-root-password "$DB_ROOT_PASSWORD" \
+              --with-public-files "$pub" \
+              --with-private-files "$priv"
+
+            bench --site nt21-restore.localhost migrate
+            bench --site nt21-restore.localhost migrate
+          '
+
+      - name: "Verify restored data, file SHA-256 parity & mandatory seed RBAC (SKIP=FAIL)"
+        id: nt21_verify
+        if: steps.restore_migrate.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          compose=(docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT")
+          if "${compose[@]}" exec -T -w /workspace/frappe-bench/sites -e CI=true -e PINNED_APP_SHA="$PINNED_APP_SHA" bench bash -lc '
+            /workspace/frappe-bench/env/bin/python /ci-probes/nt21_backup_restore_verify.py \
+              --mode verify \
+              --src-site nt21-src.localhost \
+              --dst-site nt21-restore.localhost \
+              --bench-dir /workspace/frappe-bench \
+              --manifest /tmp/nt21-evidence/nt21-src-manifest.json \
+              --out /tmp/nt21-evidence/nt21-verify-result.json
+          '; then rc=0; else rc=$?; fi
+          cid=$("${compose[@]}" ps -q bench)
+          [ -n "$cid" ] && docker cp "$cid:/tmp/nt21-evidence/." "$RUNNER_TEMP/nt21-evidence/" || true
+          printf 'nt21_verify rc=%s\n' "$rc" >> "$RUNNER_TEMP/nt21-evidence/nt21-status.txt"
+          exit "$rc"
+
+      - name: "Sanitize NT21 evidence"
+        id: sanitize_nt21
+        if: always()
+        shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_PREPARE_SRC: ${{ steps.prepare_src.outcome }}
+          STEP_BACKUP: ${{ steps.backup.outcome }}
+          STEP_RESTORE_MIGRATE: ${{ steps.restore_migrate.outcome }}
+          STEP_NT21_VERIFY: ${{ steps.nt21_verify.outcome }}
+        run: |
+          python3 deploy/dev/ci_sanitize_evidence.py \
+            --evidence-dir "$RUNNER_TEMP/nt21-evidence" \
+            --env-file "$NT21_ENV" \
+            --seed-file "app/deploy/dev/seed/seed_demo.py" \
+            --job "nt21" \
+            --commit-sha "$PINNED_APP_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --step-outcomes "container_paths=$STEP_CONTAINER_PATHS,prepare_src=$STEP_PREPARE_SRC,backup=$STEP_BACKUP,restore_migrate=$STEP_RESTORE_MIGRATE,nt21_verify=$STEP_NT21_VERIFY"
+
+      - name: "Upload NT21 evidence"
+        if: always() && steps.sanitize_nt21.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: "nt21-evidence-${{ github.run_id }}"
+          path: "${{ runner.temp }}/nt21-evidence/"
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: "Enforce NT21 CI gate"
+        if: always()
+        shell: bash
+        env:
+          STEP_CONTAINER_PATHS: ${{ steps.container_paths.outcome }}
+          STEP_PREPARE_SRC: ${{ steps.prepare_src.outcome }}
+          STEP_BACKUP: ${{ steps.backup.outcome }}
+          STEP_RESTORE_MIGRATE: ${{ steps.restore_migrate.outcome }}
+          STEP_NT21_VERIFY: ${{ steps.nt21_verify.outcome }}
+          STEP_SANITIZE_NT21: ${{ steps.sanitize_nt21.outcome }}
+        run: |
+          test "$STEP_CONTAINER_PATHS" = success
+          test "$STEP_PREPARE_SRC" = success
+          test "$STEP_BACKUP" = success
+          test "$STEP_RESTORE_MIGRATE" = success
+          test "$STEP_NT21_VERIFY" = success
+          test "$STEP_SANITIZE_NT21" = success
+
+      - name: "Show NT21 stack logs on failure"
+        if: failure()
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT" logs --no-color
+
+      - name: "Teardown NT21 stack"
+        if: always()
+        shell: bash
+        run: |
+          export CI_PROBES_DIR="$GITHUB_WORKSPACE/deploy/dev"
+          docker compose -f app/deploy/dev/docker-compose.yml -f deploy/dev/docker-compose.ci-probes.yml --env-file "$NT21_ENV" -p "$NT21_PROJECT" down --volumes --remove-orphans

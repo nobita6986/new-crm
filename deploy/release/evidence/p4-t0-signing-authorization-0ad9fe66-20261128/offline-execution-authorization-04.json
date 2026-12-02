@@ -1,0 +1,111 @@
+{
+  "schema_version": "cskh-t0-candidate-scoped-offline-execution-authorization-v1",
+  "decision_id": "T0-0AD9FE66-OFFLINE-EXECUTION-04",
+  "decided_at_utc": "2026-11-28T13:50:40Z",
+  "status": "AUTHORIZED_ONE_CANDIDATE_OFFLINE_CEREMONY_NOT_EXECUTED",
+  "authority": {
+    "decision_maker_identity": "T0:delegated-project-owner-session",
+    "decision_maker_role": "T0_Delegated_Project_Owner",
+    "basis": "Existing delegated project decision authority; human signer/custodian acceptance and independent T1C v1.95 pre-ceremony verification",
+    "human_owner_signature_asserted": false,
+    "chat_history_exported": false,
+    "raw_conversation_copied": false
+  },
+  "supplements_without_modifying": [
+    {
+      "file": "offline-scoped-decision-02.json",
+      "sha256": "870c8be4b19b15d51456d61b81cb3bbd7101807264463128782c9e6fee6bacf4"
+    },
+    {
+      "file": "operator-acceptance-03.json",
+      "sha256": "aa92493c705db7c525cc48dd327fe6f4693c0e86af1ad46a8e52511945eb581d"
+    }
+  ],
+  "independent_pre_ceremony_verification": {
+    "verifier_identity": "antigravity-t1c:7221202e-7ced-4391-b1f1-015142938603",
+    "path": "C:/Users/Admin/.gemini/antigravity/brain/7221202e-7ced-4391-b1f1-015142938603/0ad9fe66/t1c-pre-ceremony-verification-and-anchors.json",
+    "sha256": "bf4da67f6e78f9f24d707f97c3da490396ece56b207fcc0f19a4b0becff3e87a",
+    "t1c_pre_signing_verified_at_utc": "2026-11-28T13:34:30Z",
+    "verdict": "PRE_CEREMONY_VERIFIED_ANCHORS_ISSUED_NOT_SIGNED",
+    "independent_verification_preserved": true,
+    "pre_anchor_must_not_be_used_as_post_ceremony_anchor": true
+  },
+  "candidate": {
+    "repository": "nobita6986/new-crm",
+    "built_source_sha": "9e214407d334b1c40efe0971068f5eaf2e0a894f",
+    "main_merge_sha_separate": "01360fe8edd76c5df61040c561e971af9bcdde70",
+    "root_tree_sha": "21837fe467ccb82725b6dcd022d24af7566dc716",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:0ad9fe6679100c2a45f880e73f1bdee1276f8210bc3544ec64d03ecd0aec4f37",
+    "oci_config_image_id": "sha256:3afaa9c8ec96a4876947733be332e8c49df74467bef14ffc4acef646916241c0",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "key_id": "cskh-prod-ed25519-20261119",
+    "release_id": "crm-cskh-worker-care-20261128-0ad9fe66",
+    "previous_release_id": null,
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "deploy_to_staging": false
+  },
+  "exact_inputs": {
+    "reviewed_tooling_commit": "b7ef7c5812dae25175e2e0a73d6505cf55ebb1b4",
+    "unsigned_manifest_sha256": "767f3b6d28981da552f35918f3029d15743e6f6cf754fdeccefdd0b17435e439",
+    "normalized_owner_approval_sha256": "a3f984ce064a87620b0fd71a0fca33da532b81e16afc63c727910c875a1adad7",
+    "normalized_custody_acceptance_sha256": "ba64d77b2fd807070d8439a5748447f754d1307f7c32e3664258b781a9c70408",
+    "public_inputs_sums_sha256": "8667b01cfb43b3da50bb223522453119ea41bc7e516679a95770ae9161edeb42",
+    "pre_ceremony_policy_metadata_sha256": "72505e41e543508ad5060093c39b532547916ee020d2213b1d3ce8caa5e81b8d",
+    "adr_amendment_id": "P4-ADR-03-AMENDMENT-0AD9FE66",
+    "adr_amendment_lf_sha256": "2baf2d71f3fd3b7a52c2d07236dbf33349eba11c90f52ebbb95f317a6e962cfa",
+    "amendment_approval_scope": "Approved only for the exact candidate and custody choice in this execution authorization; no general release-policy waiver"
+  },
+  "released_execution_gate": {
+    "key_access_authorized_for_this_ceremony_only": true,
+    "signing_authorized_for_this_ceremony_only": true,
+    "authorized_operator_identity": "duongltvp95-lang",
+    "appointed_custodian_identity": "duongltvp95-lang",
+    "execution_host_principal": "DUONGPC\\Admin",
+    "technical_coordination": "T1B may orchestrate reviewed tooling under the accepted operator responsibility; records must identify actual execution accurately and must not invent a manual human approval action.",
+    "not_before_utc": "2026-11-28T13:50:40Z",
+    "successful_ceremony_limit": 1,
+    "selected_custody_mode": "owner_accepted_same_machine_dpapi_custody",
+    "retain_existing_key_material": true,
+    "authorize_delete_plaintext_release_signing_key": false,
+    "independent_off_host_backup_verified": false,
+    "conditions_before_key_use": [
+      "Recheck the independent T1C pre-ceremony record and pinned inputs at execution time; stop on any drift.",
+      "Use the byte-identical staged unsigned manifest and normalized approval/acceptance; do not regenerate or rewrite their timestamps or approved_by list.",
+      "Establish and evidence sanitized execution environment and network isolation for the key-use process before signing; do not assert hygiene booleans without evidence.",
+      "Use reviewed signing tooling and the existing official key for the exact public fingerprint; no key regeneration, substitution or unreviewed key-handling changes.",
+      "Keep private key bytes out of chat, logs, repository and published artifacts; preserve the existing PEM and DPAPI material.",
+      "Record actual ceremony timestamps after this decision and the T1C pre-signing verification; never backdate events.",
+      "If execution cannot meet these conditions, stop before key use and report the concrete blocker; a failure after key use must be reported before another attempt."
+    ]
+  },
+  "authorized_outputs_and_handoff": [
+    "Create the real signature and envelope for the pinned manifest; verify cryptography locally against the pinned public key.",
+    "Seal the exact 12-file core inventory with SHA256SUMS.txt, maintaining the existing public-input inventory separately.",
+    "Promote byte-identical normalized owner approval and custody acceptance; create an evidence-based ceremony-execution-receipt.json with plaintext_pem_deleted=false.",
+    "Keep this execution authorization and supporting operational evidence outside the fixed 12-file core and 4-JSON governance inventories; do not silently extend their closed schemas.",
+    "Hand actual artifacts and execution evidence to the original independent T1C for post-ceremony cryptographic, provenance and policy review.",
+    "T1B may make a local evidence commit on codex/p4-offline-signing-prep-0ad9fe66 after checking that it contains public artifacts only.",
+    "Only T1C may issue its post-ceremony verification and independent post-anchors; until then leave all unavailable final trust pins unset and official verification fail-closed."
+  ],
+  "excluded_actions": [
+    "No GitHub Environment changes, branch push, PR creation/merge or workflow dispatch under this decision.",
+    "No key disposal, DPAPI decryption tests, key migration, key rotation or new backup claim.",
+    "No image rebuild/relabel, source-candidate changes or signing-guard bypass.",
+    "No VPS access/readiness queries, Live/UAT stop or restart, clone rehearsal, G18, Staging or Production deployment.",
+    "No copying or exporting conversation history.",
+    "No claim of official signature verification, G04 PASS or G23 GO from this authorization or the pre-ceremony anchors."
+  ],
+  "state_at_issue": {
+    "ceremony_executed_by_t0": false,
+    "private_key_read_by_t0": false,
+    "official_signature_verified": false,
+    "G04": "FAIL",
+    "G18": "BLOCKED",
+    "G07": "BLOCKED",
+    "G22": "BLOCKED",
+    "G24": "BLOCKED",
+    "G23": "NO-GO",
+    "F-WC-6CF028E-LIVE-NMINUS1-AND-TIER3-DB-STATE-01": "OPEN"
+  }
+}

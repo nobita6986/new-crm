@@ -1,0 +1,77 @@
+{
+  "schema_version": "cskh-t0-candidate-scoped-offline-decision-v1",
+  "decision_id": "T0-0AD9FE66-CONTROLLED-OFFLINE-02",
+  "decided_at_utc": "2026-11-28T13:07:24Z",
+  "authority": {
+    "decision_maker": "T0",
+    "basis": "Delegated project-owner decision authority in the current project session",
+    "human_owner_signature_asserted": false,
+    "chat_history_exported": false
+  },
+  "status": "METHOD_AND_CUSTODY_RISK_SELECTED_EXECUTION_BLOCKED",
+  "scope": {
+    "repository": "nobita6986/new-crm",
+    "built_source_sha": "9e214407d334b1c40efe0971068f5eaf2e0a894f",
+    "main_merge_sha": "01360fe8edd76c5df61040c561e971af9bcdde70",
+    "root_tree_sha": "21837fe467ccb82725b6dcd022d24af7566dc716",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:0ad9fe6679100c2a45f880e73f1bdee1276f8210bc3544ec64d03ecd0aec4f37",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "tooling_commit_reviewed": "a86b33bcf3885b9b077c734c6bd1190addbce6d5",
+    "amendment_proposal_sha256": "2baf2d71f3fd3b7a52c2d07236dbf33349eba11c90f52ebbb95f317a6e962cfa"
+  },
+  "selected_method": "CONTROLLED_LOCAL_OFFLINE_SIGNING_THEN_ZERO_SECRET_CI_VERIFICATION",
+  "custody_decision": {
+    "selected_mode": "owner_accepted_same_machine_dpapi_custody",
+    "risk_decision_actor": "T0 under delegated project-owner authority",
+    "accepted_scope": "One candidate signing ceremony only; does not satisfy G07 or authorize Production",
+    "risk_disclosure": "Loss of the DUONGPC user profile or machine may make same-user DPAPI recovery unavailable. Existing ACL and same-host DPAPI are not an independently verified off-host backup or HSM.",
+    "independent_off_host_backup_verified": false,
+    "retain_existing_key_material": true,
+    "authorize_delete_plaintext_release_signing_key": false
+  },
+  "proposed_human_roles": {
+    "signer_account": "duongltvp95-lang",
+    "custodian_account": "duongltvp95-lang",
+    "observed_execution_principal": "DUONGPC\\Admin",
+    "link_of_github_account_to_current_human_user": "UNCONFIRMED",
+    "signer_acceptance_received": false,
+    "custodian_acceptance_received": false,
+    "appointment_is_not_acceptance": true
+  },
+  "execution_gates": {
+    "key_access_authorized_now": false,
+    "signing_authorized_now": false,
+    "required_before_key_use": [
+      "The human confirms the nominated account belongs to them and accepts signer/custodian responsibilities and the disclosed local custody limits.",
+      "T1C independently verifies the actual authorization source, authority, identities and acceptance, and supplies its trust anchors; no self-anchoring from file hashes.",
+      "Pre-signing authorization, custody acceptance, policy and ceremony plan match the exact candidate and public-key fingerprint.",
+      "The signed manifest will retain locked release metadata; signing process uses a sanitized environment and no network calls; no key bytes appear in outputs."
+    ],
+    "after_ceremony": [
+      "Record actual timestamps, observed operator, public-key fingerprint and manifest/signature/envelope hashes.",
+      "Seal core and governance annex inventories; use independently reviewed trust pins.",
+      "Run official verify-only CI and fresh strict scan, then T1C reviews cryptographic and policy evidence before changing G04."
+    ]
+  },
+  "release_metadata": {
+    "release_id": "crm-cskh-worker-care-20261128-0ad9fe66",
+    "previous_release_id_input": "",
+    "previous_release_id_manifest": null,
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "deploy_to_staging": false
+  },
+  "exclusions": [
+    "No PEM disposal, DPAPI deletion, key migration or key rotation.",
+    "No use of unavailable nobita6986 credentials or fabrication of that account's acceptance.",
+    "No GitHub Environment changes, workflow dispatch, branch push or PR merge authorized by this document alone.",
+    "No PR18 blanket waiver, image rebuild/relabel, SSH, VPS changes, Live/UAT stop, clone exercise, Staging or Production deployment.",
+    "No claim that tooling PASS is an official signature, G04 PASS or G23 GO."
+  ],
+  "gate_state": {
+    "G04": "FAIL",
+    "G23": "NO-GO",
+    "G07": "BLOCKED",
+    "live_nminus1_tier3": "OPEN"
+  }
+}

@@ -2995,7 +2995,9 @@ async function runQueuedCase(caps, includeProfile, simulateTransferClick) {
 
 		# Ensure `legacy_7d_rule` column exists on SQLite `tabCSKH Work Item`
 		try:
-			self.h.conn.execute("alter table `tabCSKH Work Item` add column `legacy_7d_rule` integer default 0")
+			self.h.conn.execute(
+				"alter table `tabCSKH Work Item` add column `legacy_7d_rule` integer default 0"
+			)
 		except Exception:
 			pass
 		self.h.conn.commit()

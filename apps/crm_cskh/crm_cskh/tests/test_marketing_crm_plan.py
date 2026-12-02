@@ -52,8 +52,8 @@ from crm_cskh.services.errors import (
 	DoNotContact,
 	Forbidden,
 	InvalidRequest,
-	NotFound,
 	NoteRequired,
+	NotFound,
 	OutcomeNotCompatible,
 )
 from crm_cskh.services.phone_identity import parse_marketing_phone_cell
@@ -3505,7 +3505,10 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				with open(outside_secret, "wb") as fh:
 					fh.write(b"PK\x03\x04secret")
 				self.h.set_value(
-					"File", file_id, {"file_url": "/private/files/../../site_config.json"}, update_modified=False
+					"File",
+					file_id,
+					{"file_url": "/private/files/../../site_config.json"},
+					update_modified=False,
 				)
 				self.h.set_value(
 					"CSKH Export Job",
@@ -3576,7 +3579,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 
 					def _flush_insert(*args, **kwargs):
 						res_doc = orig_insert(*args, **kwargs)
-						fname = os.path.basename(str(res_doc.get("file_url") or res_doc.get("file_name") or ""))
+						fname = os.path.basename(
+							str(res_doc.get("file_url") or res_doc.get("file_name") or "")
+						)
 						raw_b = self.h.file_blobs.pop(res_doc["name"], b"")
 						if fname and raw_b:
 							with open(os.path.join(priv_dir, fname), "wb") as fh:
@@ -3674,11 +3679,18 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 					self.assertEqual(int(fdoc.get("is_private") or 0), 1)
 					self.assertEqual(fdoc.get("owner"), "Administrator")
 					self.assertTrue(str(fdoc.get("file_url") or "").startswith("/private/files/"))
-					for non_sys_user in ("bod@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn", "staff.other@crm.vn"):
+					for non_sys_user in (
+						"bod@crm.vn",
+						"mgr.north@crm.vn",
+						"staff.a@crm.vn",
+						"staff.other@crm.vn",
+					):
 						self.assertFalse(
 							permissions.linked_lead_has_permission(fdoc, "read", user=non_sys_user)
 						)
-					self.assertIsNone(permissions.linked_lead_has_permission(fdoc, "read", user="Administrator"))
+					self.assertIsNone(
+						permissions.linked_lead_has_permission(fdoc, "read", user="Administrator")
+					)
 
 	def test_f_ci_23_overview_single_pass_sql_budget_and_exact_parity(self) -> None:
 		"""F-CI-23: Verify single-pass Overview query consolidation, ZERO `att2` subqueries, and 1:1 parity across edge cases."""
@@ -3961,10 +3973,16 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 
 		# Verify Admin Overview cards match individual drilldown totals 1:1 (including empty-owner & void exclusion & NULL assigned_at!)
 		cards = ov_admin["summary_cards"]
-		self.assertEqual(cards["new_workers_in_period"]["value"], 2)  # L1 (NULL assigned_at->creation) + L2; L3 lead created Oct 1
+		self.assertEqual(
+			cards["new_workers_in_period"]["value"], 2
+		)  # L1 (NULL assigned_at->creation) + L2; L3 lead created Oct 1
 		self.assertEqual(cards["cycles_opened_in_period"]["value"], 3)
-		self.assertEqual(cards["distinct_workers_contacted_in_period"]["value"], 1)  # L1 via Staff B (voided ATT ignored)
-		self.assertEqual(cards["distinct_connected_workers_in_period"]["value"], 1)  # L1 had Staff A connected!
+		self.assertEqual(
+			cards["distinct_workers_contacted_in_period"]["value"], 1
+		)  # L1 via Staff B (voided ATT ignored)
+		self.assertEqual(
+			cards["distinct_connected_workers_in_period"]["value"], 1
+		)  # L1 had Staff A connected!
 		self.assertEqual(cards["contact_logs_in_period"]["value"], 2)  # ATT-1 + ATT-2 (void excluded)
 		self.assertEqual(cards["connected_logs_in_period"]["value"], 1)  # ATT-1 only
 		self.assertEqual(cards["tasks_due_in_period"]["value"], 2)
@@ -4003,7 +4021,12 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		for actor_u, filt in (
 			(
 				"admin@crm.vn",
-				{"source_group": "facebook_ads", "campaign": camp.name, "referrer": "REF-A", "receiving_company": "Alpha"},
+				{
+					"source_group": "facebook_ads",
+					"campaign": camp.name,
+					"referrer": "REF-A",
+					"receiving_company": "Alpha",
+				},
 			),
 			("mgr.north@crm.vn", {}),
 			("staff.a@crm.vn", {}),
@@ -4055,9 +4078,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.h.now = datetime(2026, 12, 1, 9, 0, 0)
 
 		for dt_path in (
-			os.path.join(
-				_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "cskh_campaign", "cskh_campaign.json"
-			),
+			os.path.join(_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "cskh_campaign", "cskh_campaign.json"),
 			os.path.join(
 				_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "cskh_work_item", "cskh_work_item.json"
 			),
@@ -4555,9 +4576,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			"staff.a@dev.local",
 		)
 		self.assertEqual(
-			self.h.get_value(
-				"CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"
-			),
+			self.h.get_value("CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"),
 			"staff.b@dev.local",
 		)
 
@@ -4606,9 +4625,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			"staff.a@dev.local",
 		)
 		self.assertEqual(
-			self.h.get_value(
-				"CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"
-			),
+			self.h.get_value("CSKH Joining Appointment", ja_pending["joining_appointment_id"], "owner_user"),
 			"staff.a@dev.local",
 		)
 		self.assertIsNotNone(reasg["audit_event"])
@@ -4646,7 +4663,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			reason="Admin chuyển chéo đội sang Nhóm 2",
 		)
 		self.assertEqual(cross_xfer["to_user"], "staff.c@dev.local")
-		self.assertEqual(self.h.get_value("CSKH Placement", plc["placement_id"], "owner_at_placement"), "staff.a@dev.local")
+		self.assertEqual(
+			self.h.get_value("CSKH Placement", plc["placement_id"], "owner_at_placement"), "staff.a@dev.local"
+		)
 		self.assertEqual(
 			self.h.get_value("CSKH Milestone Event", ms_conf["milestone_event"], "credited_owner"),
 			"staff.a@dev.local",
@@ -4918,8 +4937,13 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.assertEqual(json.loads(aud["before_json"])["assigned_to"], "staff.a@dev.local")
 		aud_after = json.loads(aud["after_json"])
 		self.assertIsNone(aud_after["assigned_to"])
-		self.assertEqual(set(aud_after["canceled_pending_interviews"]), {iv_pending["appointment_id"], iv_scheduled.name})
-		self.assertEqual(set(aud_after["canceled_pending_joinings"]), {ja_pending["joining_appointment_id"], ja_scheduled.name})
+		self.assertEqual(
+			set(aud_after["canceled_pending_interviews"]), {iv_pending["appointment_id"], iv_scheduled.name}
+		)
+		self.assertEqual(
+			set(aud_after["canceled_pending_joinings"]),
+			{ja_pending["joining_appointment_id"], ja_scheduled.name},
+		)
 
 		# 4. Re-assign from pool (`ownership_api.assign`) to another employee (`staff.c@dev.local`) -> verify ZERO tasks/appointments hang on `staff.a@dev.local`!
 		self.h.now = datetime(2026, 12, 1, 15, 0, 0)
@@ -5254,7 +5278,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			}
 			open_items = {
 				r["work_item"]
-				for r in workflow_api.list_work_items(followup_filter="has_open", page=1, page_size=50)["items"]
+				for r in workflow_api.list_work_items(followup_filter="has_open", page=1, page_size=50)[
+					"items"
+				]
 			}
 			self.assertIn(wi_normal, none_items, stage_label)
 			self.assertNotIn(wi_normal, open_items, stage_label)

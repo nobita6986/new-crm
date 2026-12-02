@@ -4,11 +4,11 @@
 
 > **Cập nhật định hướng sản phẩm 26/11/2026:** hệ thống phục vụ **bộ phận marketing quản lý và chăm sóc người lao động**. Tổng quan vận hành lấy người lao động, đầu việc và lịch hẹn làm trung tâm; xem [ADR sản phẩm chăm sóc người lao động](../architecture/adr-worker-care-product.md). Các tên kỹ thuật CRM được tái sử dụng, còn dashboard bán hàng và giá trị giao dịch không là luồng làm việc chính.
 
-> **Mã dự án:** CRM-CSKH  
-> **Phiên bản tài liệu:** 1.0 — 14/10/2026  
-> **Trạng thái:** Master plan định hướng triển khai; chưa phải đặc tả chi tiết từng phase  
-> **Nền tảng:** [Frappe CRM](https://github.com/frappe/crm) + custom Frappe app `crm_cskh`  
-> **Baseline để khảo sát/POC:** Frappe CRM `v1.87.0` (phát hành 09/10/2026); phải khóa bộ phiên bản Frappe Framework tương thích sau P0  
+> **Mã dự án:** CRM-CSKH
+> **Phiên bản tài liệu:** 1.0 — 14/10/2026
+> **Trạng thái:** Master plan định hướng triển khai; chưa phải đặc tả chi tiết từng phase
+> **Nền tảng:** [Frappe CRM](https://github.com/frappe/crm) + custom Frappe app `crm_cskh`
+> **Baseline để khảo sát/POC:** Frappe CRM `v1.87.0` (phát hành 09/10/2026); phải khóa bộ phiên bản Frappe Framework tương thích sau P0
 > **Nguyên tắc:** Tái sử dụng tối đa chức năng và mã nguồn có sẵn; hạn chế sửa core.
 
 ---

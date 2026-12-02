@@ -4100,8 +4100,9 @@ class TestEnsureIndexesSafeForMissingWorkItemTable(P1TestCase):
 		"""Simulate the has_column raising ProgrammingError for CSKH Work Item
 		(as it would on a fresh install before that table is created) and
 		verify that ensure_indexes for Distribution Run is completely unaffected."""
-		import pymysql
 		from unittest.mock import patch
+
+		import pymysql
 
 		from crm_cskh.p1_models import ensure_indexes
 
@@ -4109,9 +4110,7 @@ class TestEnsureIndexesSafeForMissingWorkItemTable(P1TestCase):
 
 		def raising_has_column(doctype, column):
 			if doctype == "CSKH Work Item":
-				raise pymysql.err.ProgrammingError(
-					1146, f"Table 'site_db.tabCSKH Work Item' doesn't exist"
-				)
+				raise pymysql.err.ProgrammingError(1146, "Table 'site_db.tabCSKH Work Item' doesn't exist")
 			return original_has_column(doctype, column)
 
 		with patch.object(frappe.db, "has_column", side_effect=raising_has_column):
@@ -4124,7 +4123,6 @@ class TestEnsureIndexesSafeForMissingWorkItemTable(P1TestCase):
 					f"ensure_indexes('CSKH Distribution Run') propagated a "
 					f"ProgrammingError from the CSKH Work Item probe: {exc}"
 				)
-
 
 
 if __name__ == "__main__":

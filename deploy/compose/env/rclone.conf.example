@@ -1,0 +1,25 @@
+# ==============================================================================
+# CRM-CSKH — Rclone S3-Compatible Offsite Backup Template (Gate G07)
+# Target path on VPS (root:root, mode 0600, LF line endings):
+#   /etc/crm-cskh/secrets/rclone.conf
+#
+# SECURITY & LEAST-PRIVILEGE RULES:
+# 1. Endpoint MUST reside outside VPS 103.77.208.186 in an independent failure domain.
+# 2. Scope IAM / S3 Access Key strictly to the dedicated backup bucket/prefix:
+#    - Allowed: s3:PutObject, s3:GetObject, s3:ListBucket (for SHA-256 readback verification)
+#    - Denied / omitted: bucket deletion or broad account-admin privileges.
+# 3. NEVER store or upload `backup-key` or `site_config.json` `encryption_key` to this S3
+#    remote; encryption keys belong exclusively in the independent Key Escrow Vault.
+# ==============================================================================
+
+[cskh_offsite_s3]
+type = s3
+provider = Other
+env_auth = false
+access_key_id = <REPLACE_WITH_SCOPED_S3_ACCESS_KEY_ID>
+secret_access_key = <REPLACE_WITH_SCOPED_S3_SECRET_ACCESS_KEY>
+region = <REPLACE_WITH_S3_REGION>
+endpoint = https://<REPLACE_WITH_EXTERNAL_S3_ENDPOINT>
+acl = private
+no_check_bucket = true
+server_side_encryption = AES256

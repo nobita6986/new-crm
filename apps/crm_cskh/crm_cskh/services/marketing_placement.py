@@ -844,9 +844,7 @@ def transfer_care_cycle(
 
 	is_assign_from_pool = st == "queued" or not wi.get("assigned_to")
 	if is_assign_from_pool and not is_admin:
-		raise Forbidden(
-			"Chỉ Quản trị viên (Admin) mới được phép phân công mới (assign) hồ sơ từ kho chờ."
-		)
+		raise Forbidden("Chỉ Quản trị viên (Admin) mới được phép phân công mới (assign) hồ sơ từ kho chờ.")
 
 	if not is_admin:
 		scope_owner = wi.get("assigned_to")
@@ -870,7 +868,9 @@ def transfer_care_cycle(
 	if frappe.db.has_column("CRM Lead", "cskh_do_not_contact") and cint(
 		frappe.db.get_value("CRM Lead", wi["lead"], "cskh_do_not_contact")
 	):
-		raise DoNotContact("Khách hàng đang ở trạng thái ngừng liên hệ (DNC); không được chuyển giao chăm sóc.")
+		raise DoNotContact(
+			"Khách hàng đang ở trạng thái ngừng liên hệ (DNC); không được chuyển giao chăm sóc."
+		)
 
 	if wi.get("campaign"):
 		camp_status = frappe.db.get_value("CSKH Campaign", wi["campaign"], "status")
@@ -975,8 +975,10 @@ def transfer_care_cycle(
 		wi_set_fields,
 		update_modified=True,
 	)
-	if is_assign_from_pool and wi.get("campaign") and not frappe.db.exists(
-		"CSKH Active Claim", {"lead": wi["lead"]}
+	if (
+		is_assign_from_pool
+		and wi.get("campaign")
+		and not frappe.db.exists("CSKH Active Claim", {"lead": wi["lead"]})
 	):
 		frappe.get_doc(
 			{

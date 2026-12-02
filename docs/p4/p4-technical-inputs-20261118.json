@@ -1,0 +1,49 @@
+{
+  "purpose": "Technical inputs for isolated P4 staging and handoff to T1A/T1B/T1C",
+  "candidate_for_staging": {
+    "commit_sha": "4bb78320e5d0575e02975abc9803c9e7b618841c",
+    "image_digest": "ghcr.io/nobita6986/crm-cskh@sha256:caf6a8effb9ca59e788a3afc2512ba40865bbee536542fd6e5a28d4ad01c7761",
+    "profile": "staging_vps_capped",
+    "config_spec_sha256": "31cf8567ff3b58168670a4f265b2194baf13203d6af27065ffc4ff1cd9eace2e",
+    "slo_spec_sha256": "ccd8f83c97f4ef9fa92cffa08c6811c2119b6bc582a02f78c8bd0ef802cab34d",
+    "runner_sha256": "0d2421950afb3d7349bc4b8289306a70ba757dc8f7e9fe5e5ada11ca4ecdd0db",
+    "workload": "S1",
+    "required_before_measurement": ["T1C candidate confirmation", "Owner four-field SLO approval"]
+  },
+  "previously_accepted_g18": {
+    "image_digest": "ghcr.io/nobita6986/crm-cskh@sha256:d3e35f813b7de9b8bcd0ef5b03d2827efe8d8c78d2cdeef9c4aa8ee393096b2e",
+    "ops_commit": "35f512ca5a572b44164d3d7dd67b3c6511ea5a33",
+    "p4_criteria_passed": 11,
+    "slo_rules_passed": 35
+  },
+  "g04": {
+    "technical_route": "supported_patch_then_strict_scan",
+    "registry_image": "ghcr.io/nobita6986/crm-cskh",
+    "signing_environment": "registry-build",
+    "official_signing_key_provisioning": "pending"
+  },
+  "g07": {
+    "preferred_transport": "S3-compatible storage via the existing rclone integration",
+    "failure_domain": "outside the CRM VPS and independent of the key vault",
+    "archive_contents": ["backup.tar.gz.enc", "backup-report.json"],
+    "retention_gfs": { "daily": 14, "weekly": 8, "monthly": 3 },
+    "required_inputs": ["approved offsite bucket and scoped service credentials", "independent key vault and designated custodian"]
+  },
+  "g19": {
+    "preferred_channel": "private CRM operations channel in the company's existing messaging platform",
+    "transport": "approved HTTPS webhook",
+    "confirmation": ["HTTP 2xx", "arrival of synthetic test alert in the recipient channel"],
+    "required_inputs": ["approved webhook provisioned securely", "named recipient on call"]
+  },
+  "g22": {
+    "environment": "isolated staging",
+    "roles": ["BOD", "CRM_ADMIN", "TEAM_LEAD", "STAFF"],
+    "scope": "F01-F30 on the selected release digest",
+    "required_inputs": ["final release digest", "designated testers with separate accounts and signed UAT results"]
+  },
+  "g24": {
+    "run_after": ["G07", "G19"],
+    "required_inputs": ["named primary operator", "signed handover for all 10 SOP items"]
+  },
+  "production_release_status": "NO-GO"
+}

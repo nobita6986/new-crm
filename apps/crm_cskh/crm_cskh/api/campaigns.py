@@ -151,11 +151,16 @@ def save(
 			if str(target_workdays).strip() == "":
 				if campaign:
 					raise InvalidRequest("The target_workdays field must not be empty.")
-				if getattr(doc, "target_workdays", None) is None or int(getattr(doc, "target_workdays", 0) or 0) <= 0:
+				if (
+					getattr(doc, "target_workdays", None) is None
+					or int(getattr(doc, "target_workdays", 0) or 0) <= 0
+				):
 					doc.target_workdays = 8
 			else:
 				doc.flags._explicit_target_workdays_set = True
-				doc.target_workdays = parse_int(target_workdays, default=8, minimum=8, field="target_workdays")
+				doc.target_workdays = parse_int(
+					target_workdays, default=8, minimum=8, field="target_workdays"
+				)
 		elif not campaign and (
 			getattr(doc, "target_workdays", None) is None or int(getattr(doc, "target_workdays", 0) or 0) <= 0
 		):

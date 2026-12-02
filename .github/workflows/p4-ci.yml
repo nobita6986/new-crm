@@ -116,7 +116,7 @@ jobs:
           p3 = json.loads(Path("deploy/dev/seed/p3_test_inventory.json").read_text(encoding="utf-8"))
           p3_ui = json.loads(Path("deploy/p3/ui_test_inventory.json").read_text(encoding="utf-8"))
           assert g007["expected_total"] == 99
-          assert p1["expected_total"] == 209
+          assert p1["expected_total"] == 212
           assert p2["expected_total"] == 38
           assert p3["expected_total"] >= 53
           assert p3_ui["expected_total"] == 7

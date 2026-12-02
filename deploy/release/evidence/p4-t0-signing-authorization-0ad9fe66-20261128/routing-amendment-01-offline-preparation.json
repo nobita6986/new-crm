@@ -1,0 +1,58 @@
+{
+  "schema_version": "cskh-t0-signing-routing-amendment-v1",
+  "directive_id": "T0-0AD9FE66-OFFLINE-PREPARATION-01",
+  "decision_date_local": "2026-11-28",
+  "status": "ACTIVE_PREPARATION_ONLY",
+  "original_decision_preserved": true,
+  "original_decision_sha256": "d6614fee758120549f6bf1ac4d01e9f9e784135a418bbf9e8b2c1c8fa2add474",
+  "original_script_sha256": "62160abb3328ea80ce4af361d6b62353bece6805bd19d1c86247799573f2672b",
+  "original_checksums_sha256": "11baec7ceb471f8b2bd401fe567a03e521175f5da1ef823351e783cb943f040e",
+  "scope_of_supersession": {
+    "superseded_next_work_item": "WAIT_FOR_NOBITA6986_ADMIN_SESSION",
+    "protected_workflow_plan": "BLOCKED_ACCESS_NO_RETRY_UNLESS_ACCESS_CHANGES",
+    "repository_owner_account_available_to_project_user": false,
+    "no_new_github_admin_or_key_custody_acceptance_asserted": true
+  },
+  "candidate": {
+    "built_source_sha": "9e214407d334b1c40efe0971068f5eaf2e0a894f",
+    "main_merge_sha": "01360fe8edd76c5df61040c561e971af9bcdde70",
+    "root_tree_sha": "21837fe467ccb82725b6dcd022d24af7566dc716",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:0ad9fe6679100c2a45f880e73f1bdee1276f8210bc3544ec64d03ecd0aec4f37",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931"
+  },
+  "active_task": {
+    "assignee": "T1B",
+    "mode": "PREPARE_UNSIGNED_CONTROLLED_OFFLINE_AMENDMENT",
+    "reuse": "Existing offline-amendment-proposal.md and release_manifest.py; preserve all old bundles.",
+    "deliverables": [
+      "Candidate-specific amendment with trust boundary and unmet controls.",
+      "Unsigned manifest/bundle specification and verify-only CI design bound to the exact source, image and current artifacts.",
+      "Strict scan freshness and public-key verification requirements.",
+      "Signer/custodian appointment and acceptance requirements, separate from any historical assignment to an unavailable account.",
+      "Independent backup/custody evidence requirements without claiming local ACL or DPAPI is an independent backup."
+    ],
+    "independent_review": "T1C reviews the new amendment after T1B handoff; no repeat of completed candidate or post-merge CI audits."
+  },
+  "execution_limits": {
+    "offline_signing_authorized": false,
+    "private_key_access_authorized": false,
+    "official_key_loaded_or_used": false,
+    "github_environment_changes_authorized": false,
+    "workflow_dispatch_authorized": false,
+    "pr18_merge_authorized": false,
+    "image_rebuild_or_relabel_authorized": false,
+    "vps_or_deployment_authorized": false,
+    "admin_readiness_rechecks_requested": false
+  },
+  "release_metadata": {
+    "proposed_release_id": "crm-cskh-worker-care-20261128-0ad9fe66",
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "deploy_to_staging": false
+  },
+  "gate_state": {
+    "G04": "FAIL",
+    "G23": "NO-GO",
+    "live_nminus1_tier3": "OPEN"
+  }
+}

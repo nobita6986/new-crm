@@ -428,9 +428,7 @@ def _validate_rule_version_and_campaign(run, expected_rule_version=None):
 	cols = ["name", "status", "team_scope"]
 	if frappe.db.has_column("CSKH Campaign", "target_workdays"):
 		cols.append("target_workdays")
-	campaign_doc = frappe.db.get_value(
-		"CSKH Campaign", run.campaign, cols, as_dict=True
-	)
+	campaign_doc = frappe.db.get_value("CSKH Campaign", run.campaign, cols, as_dict=True)
 	if not campaign_doc:
 		raise NotFound("The campaign does not exist.")
 	if campaign_doc.status not in ("Active", "Draft"):

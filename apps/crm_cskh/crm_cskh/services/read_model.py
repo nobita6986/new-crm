@@ -1216,7 +1216,9 @@ def list_work_items(
 	)
 	has_wi_stage = frappe.db.has_column("CSKH Work Item", "worker_stage")
 	has_wi_legacy_7d = frappe.db.has_column("CSKH Work Item", "legacy_7d_rule")
-	legacy_7d_sel = ", coalesce(wi.legacy_7d_rule, 0) as legacy_7d_rule" if has_wi_legacy_7d else ", 0 as legacy_7d_rule"
+	legacy_7d_sel = (
+		", coalesce(wi.legacy_7d_rule, 0) as legacy_7d_rule" if has_wi_legacy_7d else ", 0 as legacy_7d_rule"
+	)
 	wi_extra_sel = (
 		"wi.worker_stage as worker_stage, wi.source_type as source_type, "
 		"wi.target_factory as target_factory, wi.target_industrial_zone as target_industrial_zone, "
@@ -1243,9 +1245,7 @@ def list_work_items(
 	has_camp_fac = frappe.db.has_column("CSKH Campaign", "factory_name")
 	has_camp_tw = frappe.db.has_column("CSKH Campaign", "target_workdays")
 	camp_tw_sel = (
-		", c.target_workdays as camp_target_workdays"
-		if has_camp_tw
-		else ", null as camp_target_workdays"
+		", c.target_workdays as camp_target_workdays" if has_camp_tw else ", null as camp_target_workdays"
 	)
 	camp_extra_sel = (
 		f"c.factory_name as camp_factory_name, c.industrial_zone as camp_industrial_zone{camp_tw_sel}"
@@ -1388,12 +1388,8 @@ def list_work_items(
 							)
 						)
 					),
-					"can_revoke": bool(
-						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
-					),
-					"can_revoke_owner": bool(
-						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
-					),
+					"can_revoke": bool(actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES),
+					"can_revoke_owner": bool(actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES),
 					"can_reassign_or_revoke": bool(
 						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 					),

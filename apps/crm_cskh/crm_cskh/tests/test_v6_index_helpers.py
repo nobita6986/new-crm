@@ -55,9 +55,9 @@ class _FallbackImplicitCommitError(Exception):
 def _load_v6_models():
 	"""Import ``crm_cskh.v6_models`` cleanly without clobbering real modules."""
 	try:
-		import frappe as _real_frappe  # noqa: F401
-		import frappe.model.document as _real_doc  # noqa: F401
-		import frappe.utils as _real_utils  # noqa: F401
+		import frappe as _real_frappe
+		import frappe.model.document as _real_doc
+		import frappe.utils as _real_utils
 
 		return importlib.import_module("crm_cskh.v6_models")
 	except ImportError:
@@ -193,9 +193,7 @@ class TestSafeAddUniqueBacktickQuoting(unittest.TestCase):
 		mock_db = MagicMock(name="frappe.db")
 		mock_db.sql_ddl.side_effect = lambda s, *a, **kw: calls.append(s)
 		mock_db.sql.side_effect = AssertionError("_safe_add_unique must execute DDL via sql_ddl")
-		mock_db.add_unique.side_effect = AssertionError(
-			"_safe_add_unique must NOT call frappe.db.add_unique"
-		)
+		mock_db.add_unique.side_effect = AssertionError("_safe_add_unique must NOT call frappe.db.add_unique")
 		with _patch_frappe_db(mock_db):
 			_safe_add_unique(dt, fields, idx_name)
 		self.assertEqual(len(calls), 1, "frappe.db.sql_ddl was not called exactly once")
@@ -409,16 +407,36 @@ class TestEnsureV6IndexesDdlAndEvolution(unittest.TestCase):
 			"cskh_wi_factory_idx": ("tabCSKH Work Item", ["target_factory"]),
 			"cskh_att_occ_cov_idx": (
 				"tabCSKH Contact Attempt",
-				["occurred_at", "performed_by", "work_item", "lead", "connected_snapshot", "contact_attempt_snapshot"],
+				[
+					"occurred_at",
+					"performed_by",
+					"work_item",
+					"lead",
+					"connected_snapshot",
+					"contact_attempt_snapshot",
+				],
 			),
 			"cskh_att_perf_occ_cov_idx": (
 				"tabCSKH Contact Attempt",
-				["performed_by", "occurred_at", "work_item", "lead", "connected_snapshot", "contact_attempt_snapshot"],
+				[
+					"performed_by",
+					"occurred_at",
+					"work_item",
+					"lead",
+					"connected_snapshot",
+					"contact_attempt_snapshot",
+				],
 			),
 			"cskh_ac_att_act_idx": ("tabCSKH Attempt Correction", ["attempt", "action", "status"]),
 			"cskh_iv_cre_owner_idx": ("tabCSKH Interview Appointment", ["creation", "owner_user"]),
-			"cskh_plc_wi_cov_idx": ("tabCSKH Placement", ["work_item", "has_effective_milestone", "employment_status"]),
-			"cskh_plc_res_idx": ("tabCSKH Placement", ["closure_type", "resigned_date", "owner_at_placement"]),
+			"cskh_plc_wi_cov_idx": (
+				"tabCSKH Placement",
+				["work_item", "has_effective_milestone", "employment_status"],
+			),
+			"cskh_plc_res_idx": (
+				"tabCSKH Placement",
+				["closure_type", "resigned_date", "owner_at_placement"],
+			),
 			"cskh_plc_comp_idx": ("tabCSKH Placement", ["receiving_company"]),
 			"cskh_plc_own_comp_idx": ("tabCSKH Placement", ["owner_at_placement", "receiving_company"]),
 			"cskh_mse_plc_st_idx": ("tabCSKH Milestone Event", ["placement", "status", "credited_owner"]),

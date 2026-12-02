@@ -405,18 +405,14 @@ def build_context(
 					if not h_name:
 						continue
 					if has_enabled_col:
-						raw_en = (
-							hr.get("enabled") if isinstance(hr, dict) else getattr(hr, "enabled", None)
-						)
+						raw_en = hr.get("enabled") if isinstance(hr, dict) else getattr(hr, "enabled", None)
 						if raw_en is not None and int(raw_en) != 1:
 							continue
 					lft_val = hr.get("lft") if isinstance(hr, dict) else getattr(hr, "lft", None)
 					rgt_val = hr.get("rgt") if isinstance(hr, dict) else getattr(hr, "rgt", None)
 					if has_lft_col and (lft_val is None or rgt_val is None):
 						continue
-					enabled_candidates.append(
-						(int(lft_val or 0), -int(rgt_val or 0), str(h_name))
-					)
+					enabled_candidates.append((int(lft_val or 0), -int(rgt_val or 0), str(h_name)))
 				if enabled_candidates:
 					enabled_candidates.sort()
 					leader_root_team = enabled_candidates[0][2]

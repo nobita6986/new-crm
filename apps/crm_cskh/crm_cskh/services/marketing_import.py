@@ -1717,7 +1717,8 @@ def _resolve_or_default_campaign(campaign: str | None, eff_mode: str) -> str:
 	active_rows = frappe.db.get_all(
 		"CSKH Campaign",
 		filters={"status": "Active"},
-		fields=["name"] + (["target_workdays"] if frappe.db.has_column("CSKH Campaign", "target_workdays") else []),
+		fields=["name"]
+		+ (["target_workdays"] if frappe.db.has_column("CSKH Campaign", "target_workdays") else []),
 	)
 	for r in active_rows:
 		raw_tw = r.get("target_workdays")

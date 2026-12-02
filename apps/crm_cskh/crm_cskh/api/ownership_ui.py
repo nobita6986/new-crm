@@ -363,7 +363,9 @@ def transfer_assignees(work_item=None, campaign=None):
 			if not in_scope:
 				raise Forbidden("The work item is outside your managed team scope.")
 
-	eff_campaign = campaign_val or (str(wi_row.get("campaign")) if wi_row and wi_row.get("campaign") else None)
+	eff_campaign = campaign_val or (
+		str(wi_row.get("campaign")) if wi_row and wi_row.get("campaign") else None
+	)
 	allowed_camp_users = None
 	ineligible_users: set[str] = set()
 	if eff_campaign:

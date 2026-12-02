@@ -305,7 +305,11 @@ def _capacity_usage(campaign, user):
 	if callable(getattr(frappe.db, "count", None)):
 		return frappe.db.count(
 			"CSKH Work Item",
-			{"campaign": campaign, "assigned_to": user, "status": ["in", list(OWNED_ACTIVE_WORK_ITEM_STATES)]},
+			{
+				"campaign": campaign,
+				"assigned_to": user,
+				"status": ["in", list(OWNED_ACTIVE_WORK_ITEM_STATES)],
+			},
 		)
 	rows = frappe.db.sql(
 		"select count(*) from `tabCSKH Work Item` "
@@ -971,9 +975,7 @@ def reassign(
 			raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
 		if target_user not in mgr_subtree_enabled:
 			raise Forbidden("Người nhận bàn giao nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
-		t_scope = (
-			frappe.db.get_value("CSKH Campaign", item.campaign, "team_scope") if item.campaign else None
-		)
+		t_scope = frappe.db.get_value("CSKH Campaign", item.campaign, "team_scope") if item.campaign else None
 		if t_scope:
 			allowed_camp_users, _ = eligibility.campaign_team_scope_members(t_scope)
 			if allowed_camp_users is not None and (
@@ -990,7 +992,9 @@ def reassign(
 	if frappe.db.has_column("CRM Lead", "cskh_do_not_contact") and cint(
 		frappe.db.get_value("CRM Lead", item.lead, "cskh_do_not_contact")
 	):
-		raise DoNotContact("Khách hàng đang ở trạng thái ngừng liên hệ (DNC); không được chuyển giao chăm sóc.")
+		raise DoNotContact(
+			"Khách hàng đang ở trạng thái ngừng liên hệ (DNC); không được chuyển giao chăm sóc."
+		)
 	if expected_owner is not None and item.assigned_to != expected_owner:
 		raise Conflict(
 			"The current owner is not the expected owner.",
@@ -1221,7 +1225,8 @@ def revoke(
 			frappe.db.get_value(
 				"CSKH Work Item",
 				work_item,
-				["worker_stage"] + (["attempt_count"] if frappe.db.has_column("CSKH Work Item", "attempt_count") else []),
+				["worker_stage"]
+				+ (["attempt_count"] if frappe.db.has_column("CSKH Work Item", "attempt_count") else []),
 				as_dict=True,
 			)
 			or {}

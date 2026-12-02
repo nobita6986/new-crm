@@ -78,7 +78,7 @@ jobs:
               )
           )
           assert g007.get("expected_total") == 99, f"P0 inventory mutated: {g007.get('expected_total')}"
-          assert p1.get("expected_total") == 209, f"P1 inventory mutated: {p1.get('expected_total')}"
+          assert p1.get("expected_total") == 212, f"P1 inventory mutated: {p1.get('expected_total')}"
           assert p2.get("expected_total") == 38, f"P2 inventory mutated: {p2.get('expected_total')}"
           assert p3.get("expected_total") >= 31, f"P3 inventory too small: {p3.get('expected_total')}"
           assert p3_ui.get("expected_total") == 7, f"P3 UI inventory mutated: {p3_ui.get('expected_total')}"
@@ -89,7 +89,7 @@ jobs:
           t1c_bytes = Path("apps/crm_cskh/crm_cskh/tests/fixtures/t1c_p3_golden_dataset_expected.json").read_bytes()
           assert hashlib.sha256(t1c_bytes).hexdigest() == "deb6be25a55a44deee4dcd21f9ee4fdada2ed38dfd2b14800c8cc1d375c49bdf"
           print(
-              f"Inventories verified: P0=99, P1=209, P2=38, P3={p3['expected_total']}, P3-UI={p3_ui['expected_total']}; golden fixtures OK."
+              f"Inventories verified: P0=99, P1=212, P2=38, P3={p3['expected_total']}, P3-UI={p3_ui['expected_total']}; golden fixtures OK."
           )
           PY
           docker compose -f deploy/dev/docker-compose.yml --env-file "$P3_ENV" -p "$P3_PROJECT" exec -T bench /workspace/frappe-bench/env/bin/python -c '
