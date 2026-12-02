@@ -389,6 +389,78 @@ def run_deterministic_toctou_barrier_assertions(
 	tc.assertTrue(hook_3._fired, "Case 3 barrier must fire deterministically")
 	tc.assertEqual(runtime_cache.get_domain_epoch(domain), sib_ep_3[0])
 
+	# ------------------------------------------------------------------
+	# Case 4: `_sync_site_epochs_snapshot` fallback (`redis_ok=False`) when a sibling thread rotated
+	# `_SITE_GENS[site]` (`G1 -> G2`) WITHOUT incrementing `_GLOBAL_CLEAR_REV`:
+	# Fallback MUST discard `cached[1]` from superseded `G1` and return ONLY `G2`'s epochs!
+	# ------------------------------------------------------------------
+	if flush_epoch_backend is not None:
+		runtime_cache.clear_all_local_caches()
+		for _ in range(5):
+			runtime_cache.bump_cache_domain(domain)
+		g1_ep = runtime_cache.get_domain_epoch(domain)
+		g1_gen = g1_ep >> 32
+		g1_low = g1_ep & 0xFFFFFFFF
+		tc.assertGreaterEqual(g1_low, 5)
+		clear_rev_before = runtime_cache._GLOBAL_CLEAR_REV
+
+		if getattr(frappe, "local", None) is not None:
+			frappe.local._cskh_req_epochs = None
+
+		orig_resolve = runtime_cache._resolve_redis_wrapper
+		tid_a = threading.get_ident()
+		entered_fail_io = threading.Event()
+		sib_gen_rotated = threading.Event()
+		sib_g2_box: list[int] = []
+		sib_err_4: list[BaseException] = []
+
+		def _selective_failing_resolve():
+			if threading.get_ident() == tid_a and not entered_fail_io.is_set():
+				entered_fail_io.set()
+				tc.assertTrue(
+					sib_gen_rotated.wait(timeout=5.0),
+					"Timed out waiting for sibling generation rotation in Case 4",
+				)
+				raise ConnectionError("Simulated Redis read failure on Thread A after G1->G2 rotation")
+			return orig_resolve()
+
+		def _sibling_4() -> None:
+			try:
+				if init_sibling_thread is not None:
+					init_sibling_thread()
+				tc.assertTrue(entered_fail_io.wait(timeout=5.0))
+				# Flush Redis epoch hash WITHOUT calling `clear_all_local_caches()` (`_GLOBAL_CLEAR_REV` unchanged!)
+				flush_epoch_backend()
+				runtime_cache.bump_cache_domain(domain)
+				sib_g2_box.append(runtime_cache.get_domain_epoch(domain))
+			except BaseException as exc:
+				sib_err_4.append(exc)
+			finally:
+				sib_gen_rotated.set()
+				if cleanup_sibling_thread is not None:
+					cleanup_sibling_thread()
+
+		t_sib_4 = threading.Thread(target=_sibling_4)
+		t_sib_4.start()
+		with mock.patch.object(
+			runtime_cache, "_resolve_redis_wrapper", side_effect=_selective_failing_resolve
+		):
+			fallback_ep = runtime_cache.get_domain_epoch(domain)
+		t_sib_4.join(timeout=5.0)
+		if sib_err_4:
+			raise sib_err_4[0]
+
+		tc.assertEqual(runtime_cache._GLOBAL_CLEAR_REV, clear_rev_before)
+		g2_ep = sib_g2_box[0]
+		tc.assertNotEqual(g2_ep >> 32, g1_gen)
+		tc.assertEqual(g2_ep & 0xFFFFFFFF, 1)
+		tc.assertEqual(
+			fallback_ep,
+			g2_ep,
+			f"Fallback leaked G1 cached epoch (low={fallback_ep & 0xFFFFFFFF}) into new generation G2 (expected low=1)",
+		)
+		tc.assertEqual(runtime_cache.get_domain_epoch(domain), g2_ep)
+
 
 class TestRuntimeCacheEpochToctouUnit(unittest.TestCase):
 	"""Standalone offline unit harness verifying `F-P3-SF-01` TOCTOU invariants without Docker."""

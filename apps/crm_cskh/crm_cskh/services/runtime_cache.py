@@ -814,17 +814,20 @@ def _sync_site_epochs_snapshot(site: str, *, force: bool = False) -> tuple[int, 
 
 	with _EPOCH_LOCK:
 		gen_val = _SITE_GENS.setdefault(site, 1) or 1
-		# Never resurrect pre-`clear_all_local_caches()` epochs across a failed Redis read
-		fallback_epochs = (
-			dict(cached[1]) if (cached is not None and _GLOBAL_CLEAR_REV == start_clear_rev) else {}
+		# Never resurrect pre-`clear_all_local_caches()` OR pre-generation-rotation (`start_gen != gen_val`)
+		# epochs across a failed Redis read: `cached[1]` is valid ONLY when it belongs to `gen_val`.
+		can_reuse_cached = (
+			cached is not None and _GLOBAL_CLEAR_REV == start_clear_rev and gen_val == start_gen
 		)
+		fallback_epochs = dict(cached[1]) if can_reuse_cached else {}
 		cur = _SITE_EPOCHS.get(site)
 		prev_map = cur[1] if cur is not None else None
 		if cur is not None:
 			for k_str, v_int in cur[1].items():
 				if v_int > fallback_epochs.get(k_str, 0):
 					fallback_epochs[k_str] = v_int
-		_SITE_EPOCHS[site] = (now_mono, fallback_epochs)
+		stamp_mono = max(time.monotonic(), cur[0] if cur is not None else now_mono)
+		_SITE_EPOCHS[site] = (stamp_mono, fallback_epochs)
 		if prev_map is None or fallback_epochs != prev_map:
 			cur_rev = _bump_site_epoch_rev_locked(site)
 		else:
