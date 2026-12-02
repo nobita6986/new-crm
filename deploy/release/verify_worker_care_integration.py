@@ -1260,8 +1260,18 @@ try:
         staff_a_leads.append((lid, ph))
         staff_a_wis.append(wi_name)
 
+    # Simulate 6 pre-v6 historical multi-campaign active rows (`active_lead_lock` NULL on historical
+    # secondary row, keeping canonical `camp_a1` Active Claim row locked under `UNIQUE(active_lead_lock)`).
     for idx in range(6):
         shared_lid = staff_a_leads[idx][0]
+        if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+            frappe.db.set_value(
+                "CSKH Work Item",
+                staff_a_wis[idx],
+                "active_lead_lock",
+                None,
+                update_modified=False,
+            )
         wi_dup = frappe.get_doc({
             "doctype": "CSKH Work Item",
             "campaign": camp_a2,
@@ -1270,6 +1280,21 @@ try:
             "assigned_to": "staff.a@mock.local",
             "assigned_at": now_datetime(),
         }).insert(ignore_permissions=True)
+        if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+            frappe.db.set_value(
+                "CSKH Work Item",
+                wi_dup.name,
+                "active_lead_lock",
+                None,
+                update_modified=False,
+            )
+            frappe.db.set_value(
+                "CSKH Work Item",
+                staff_a_wis[idx],
+                "active_lead_lock",
+                shared_lid,
+                update_modified=False,
+            )
         staff_a_wis.append(wi_dup.name)
 
     # 8 worker Leads for staff.b in camp_a1

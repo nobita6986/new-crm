@@ -291,6 +291,196 @@ class WorkerOverviewHostTests(unittest.TestCase):
         )
         self.assertNotIn("staff-a", json.dumps(team))
 
+    def test_verify_worker_care_integration_seed_preserves_unique_active_lead_lock_and_overview_counts(
+        self,
+    ):
+        """Reconstruct Run 46836354536 `active_lead_lock` collision and verify the minimal seed fix."""
+        import ast
+
+        verifier_path = (
+            Path(__file__).resolve().parent / "verify_worker_care_integration.py"
+        )
+        spec_v = importlib.util.spec_from_file_location(
+            "verify_worker_care_integration", verifier_path
+        )
+        mod_v = importlib.util.module_from_spec(spec_v)
+        assert spec_v.loader is not None
+        spec_v.loader.exec_module(mod_v)
+
+        seed_src = mod_v.SEED_SYNTHETIC_E2E_PY
+        seed_ast = ast.parse(seed_src, filename="SEED_SYNTHETIC_E2E_PY")
+        try_node = next(n for n in seed_ast.body if isinstance(n, ast.Try))
+        dup_loop_node = next(
+            n
+            for n in try_node.body
+            if isinstance(n, ast.For)
+            and isinstance(n.iter, ast.Call)
+            and getattr(n.iter.func, "id", "") == "range"
+            and len(n.iter.args) == 1
+            and isinstance(n.iter.args[0], ast.Constant)
+            and n.iter.args[0].value == 6
+        )
+        dup_loop_module = ast.Module(body=[dup_loop_node], type_ignores=[])
+        ast.fix_missing_locations(dup_loop_module)
+        dup_loop_code = compile(
+            dup_loop_module, "SEED_SYNTHETIC_E2E_PY:range(6)", "exec"
+        )
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE `tabCSKH Work Item` (
+                name TEXT PRIMARY KEY,
+                campaign TEXT NOT NULL,
+                lead TEXT NOT NULL,
+                status TEXT NOT NULL,
+                assigned_to TEXT,
+                active_lead_lock TEXT UNIQUE,
+                attempt_count INT DEFAULT 0,
+                connected_attempt_count INT DEFAULT 0,
+                open_callback_task TEXT
+            );
+        """)
+
+        def orm_insert_work_item(
+            name: str, campaign: str, lead: str, status: str, assigned_to: str
+        ) -> None:
+            # Mirror `p1_models.WorkItem.validate`: owned active states always set `active_lead_lock = lead`
+            active_lock = (
+                lead if status in ("assigned", "in_progress", "on_hold") else None
+            )
+            conn.execute(
+                """INSERT INTO `tabCSKH Work Item`
+                   (name, campaign, lead, status, assigned_to, active_lead_lock)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (name, campaign, lead, status, assigned_to, active_lock),
+            )
+
+        # 1. Reconstruct exact pre-fix failure on `CRM-LEAD-2026-00001`
+        orm_insert_work_item(
+            "WI-ORIG-01",
+            "CAMP-MOCK-A1",
+            "CRM-LEAD-2026-00001",
+            "assigned",
+            "staff.a@mock.local",
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            orm_insert_work_item(
+                "WI-DUP-UNPATCHED",
+                "CAMP-MOCK-A2",
+                "CRM-LEAD-2026-00001",
+                "assigned",
+                "staff.a@mock.local",
+            )
+        conn.execute("DELETE FROM `tabCSKH Work Item`")
+
+        # 2. Execute exact patched seed topology (55 + 6 shared for staff.a, 8 staff.b, 5 staff.c)
+        staff_a_leads = [f"CRM-LEAD-2026-{idx:05d}" for idx in range(1, 56)]
+        staff_a_wis = []
+        for idx, lid in enumerate(staff_a_leads, start=1):
+            wi_name = f"WI-A1-{idx:02d}"
+            orm_insert_work_item(
+                wi_name, "CAMP-MOCK-A1", lid, "assigned", "staff.a@mock.local"
+            )
+            staff_a_wis.append(wi_name)
+
+        # Execute the ACTUAL `for idx in range(6):` AST node extracted from `SEED_SYNTHETIC_E2E_PY`
+        dup_seq = [0]
+
+        class _SeedDoc(dict):
+            @property
+            def name(self) -> str:
+                return str(self["name"])
+
+            def insert(self, ignore_permissions: bool = False):
+                dup_seq[0] += 1
+                self["name"] = f"WI-A2-DUP-{dup_seq[0]:02d}"
+                orm_insert_work_item(
+                    self["name"],
+                    str(self["campaign"]),
+                    str(self["lead"]),
+                    str(self["status"]),
+                    str(self["assigned_to"]),
+                )
+                return self
+
+        seed_db = types.SimpleNamespace(
+            has_column=lambda dt, col: dt == "CSKH Work Item"
+            and col == "active_lead_lock",
+            set_value=lambda dt,
+            doc_name,
+            field,
+            val,
+            update_modified=True: conn.execute(
+                f"UPDATE `tab{dt}` SET `{field}` = ? WHERE name = ?",
+                (val, doc_name),
+            ),
+        )
+        seed_ns = {
+            "frappe": types.SimpleNamespace(
+                db=seed_db, get_doc=lambda payload: _SeedDoc(payload)
+            ),
+            "now_datetime": lambda: self.now,
+            "camp_a2": "CAMP-MOCK-A2",
+            "staff_a_leads": [
+                (lid, f"091700{i:04d}") for i, lid in enumerate(staff_a_leads, 1)
+            ],
+            "staff_a_wis": staff_a_wis,
+        }
+        exec(dup_loop_code, seed_ns)
+
+        for idx in range(1, 9):
+            orm_insert_work_item(
+                f"WI-B1-{idx:02d}",
+                "CAMP-MOCK-A1",
+                f"CRM-LEAD-B-{idx:02d}",
+                "assigned",
+                "staff.b@mock.local",
+            )
+        for idx in range(1, 6):
+            orm_insert_work_item(
+                f"WI-C1-{idx:02d}",
+                "CAMP-MOCK-B1",
+                f"CRM-LEAD-C-{idx:02d}",
+                "assigned",
+                "staff.c@mock.local",
+            )
+
+        # Unique constraint remains active: non-simulated duplicate active insert MUST still fail
+        with self.assertRaises(sqlite3.IntegrityError):
+            orm_insert_work_item(
+                "WI-UNAUTHORIZED-DUP",
+                "CAMP-MOCK-B1",
+                "CRM-LEAD-2026-00001",
+                "assigned",
+                "staff.c@mock.local",
+            )
+
+        # Canonical primary_wi (`staff_a_wis[1]`) and reassign_wi (`staff_a_wis[2]`) hold canonical locks
+        # and survive ORM save/update without UniqueValidationError
+        for canonical_idx in (1, 2):
+            row = conn.execute(
+                "SELECT lead, active_lead_lock FROM `tabCSKH Work Item` WHERE name = ?",
+                (staff_a_wis[canonical_idx],),
+            ).fetchone()
+            self.assertEqual(row["active_lead_lock"], row["lead"])
+            conn.execute(
+                "UPDATE `tabCSKH Work Item` SET status = 'in_progress', active_lead_lock = ? WHERE name = ?",
+                (row["lead"], staff_a_wis[canonical_idx]),
+            )
+
+        counts = conn.execute("""
+            SELECT COUNT(*) AS total_wi,
+                   COUNT(DISTINCT lead) AS distinct_leads,
+                   COUNT(active_lead_lock) AS non_null_locks,
+                   SUM(CASE WHEN active_lead_lock IS NULL THEN 1 ELSE 0 END) AS null_locks
+            FROM `tabCSKH Work Item`
+        """).fetchone()
+        self.assertEqual(counts["total_wi"], 74)
+        self.assertEqual(counts["distinct_leads"], 68)
+        self.assertEqual(counts["non_null_locks"], 68)
+        self.assertEqual(counts["null_locks"], 6)
+
 
 if __name__ == "__main__":
     unittest.main()
