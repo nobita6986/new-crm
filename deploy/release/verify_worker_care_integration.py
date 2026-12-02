@@ -1890,6 +1890,67 @@ def run_playwright_browser_e2e(
             ) from exc
         return page, urllib.parse.urlsplit(page.url).path
 
+    def wait_for_v6_dashboard_ready(page) -> dict[str, object]:
+        page.locator("#care-acceptance-card").wait_for(state="visible", timeout=20000)
+        page.locator(
+            "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card"
+        ).first.wait_for(state="visible", timeout=20000)
+        page.wait_for_function(
+            "() => document.getElementById('care-overview')?.getAttribute('aria-busy') === 'false'",
+            timeout=20000,
+        )
+        kpi_count = page.locator(
+            "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card"
+        ).count()
+        assert kpi_count == 6, (
+            f"Expected 6 v6 KPI cards in #care-accept-summary, got {kpi_count}"
+        )
+        # Legacy blocks must preserve their `hidden` attribute and remain hidden
+        for legacy_sel in (
+            "#care-metrics",
+            "#care-overview .care-columns",
+            "#care-bottlenecks-card",
+            "#care-overview .care-bottom",
+        ):
+            assert page.locator(legacy_sel).is_hidden(), (
+                f"Legacy block {legacy_sel} must remain hidden in v6 dashboard"
+            )
+        snap_state = page.evaluate(
+            """() => {
+              const cards = Array.from(
+                document.querySelectorAll('#care-accept-summary #mkt-top-6-cards .mkt-kpi-card')
+              ).map(c => ({
+                label: (c.querySelector('.mkt-kpi-label')?.textContent || '').trim(),
+                val: (c.querySelector('.mkt-kpi-val')?.textContent || '').trim(),
+                denom: (c.querySelector('.mkt-kpi-denom')?.textContent || '').trim(),
+                foot: (c.querySelector('.mkt-kpi-foot')?.innerText || '').replace(/\\s+/g, ' ').trim(),
+              }));
+              const staffBox = document.getElementById('care-accept-staff');
+              const staffRows = Array.from(
+                document.querySelectorAll('#care-accept-staff table.mkt-staff-table tbody tr[data-staff-user]')
+              ).map(tr => ({
+                user: tr.getAttribute('data-staff-user') || '',
+                text: (tr.innerText || '').replace(/\\s+/g, ' ').trim(),
+              }));
+              return {
+                cards,
+                staffTableVisible: Boolean(staffBox && !staffBox.hidden && staffBox.offsetParent !== null),
+                staffUsers: staffRows.map(r => r.user),
+                staffRows,
+                funnelStepsCount: document.querySelectorAll('#mkt-funnel-box .mkt-funnel-step').length,
+                hasSourceChartSvg: Boolean(document.querySelector('#mkt-source-chart-box svg')),
+                bottomFeedCardsCount: document.querySelectorAll('#mkt-bottom-operational-grid .mkt-feed-card').length,
+                roleText: (document.getElementById('care-role')?.textContent || '').trim(),
+                scopeText: (document.getElementById('care-scope')?.textContent || '').trim(),
+              };
+            }"""
+        )
+        assert snap_state["staffTableVisible"] is True, snap_state
+        assert snap_state["funnelStepsCount"] == 5, snap_state
+        assert snap_state["hasSourceChartSvg"] is True, snap_state
+        assert snap_state["bottomFeedCardsCount"] == 3, snap_state
+        return snap_state
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             headless=True,
@@ -1906,9 +1967,12 @@ def run_playwright_browser_e2e(
             staff_page, staff_login_landing = login_via_browser(
                 staff_ctx, "staff.a@mock.local"
             )
-            staff_page.locator("#care-metrics .care-metric").first.wait_for(
-                state="visible", timeout=20000
-            )
+            staff_v6 = wait_for_v6_dashboard_ready(staff_page)
+            assert staff_v6["staffUsers"] == ["staff.a@mock.local"], staff_v6
+            assert "Tồn mới: 49" in staff_v6["cards"][0]["foot"], staff_v6["cards"][0]
+            assert staff_v6["cards"][1]["val"] == "11", staff_v6["cards"][1]
+            assert "Đang chăm: 60" in staff_v6["cards"][1]["foot"], staff_v6["cards"][1]
+            assert "Trễ hẹn:" in staff_v6["cards"][1]["foot"], staff_v6["cards"][1]
 
             overview_text = staff_page.locator("#care-overview").inner_text()
             assert "₫" not in overview_text and "$" not in overview_text, overview_text
@@ -1923,7 +1987,13 @@ def run_playwright_browser_e2e(
                 "DỮ LIỆU GIẢ LẬP — TÍCH HỢP FRAPPE THỰC (Nhân viên Marketing · Desktop 1440x900)",
             )
 
-            # Stale snapshot check on refresh failure (retains previous numbers + data-stale=1)
+            # Stale snapshot check on refresh failure (retains previous v6 numbers + data-stale=1)
+            prev_summary_text = staff_page.locator("#care-accept-summary").inner_text()
+            prev_staff_table_text = staff_page.locator(
+                "#care-accept-staff"
+            ).inner_text()
+            assert "Đang chăm: 60" in prev_summary_text, prev_summary_text
+
             def _fail_overview(route):
                 route.fulfill(
                     status=500,
@@ -1940,6 +2010,10 @@ def run_playwright_browser_e2e(
                 "**/api/method/crm_cskh.api.worker_overview.get_overview*",
                 _fail_overview,
             )
+            staff_page.route(
+                "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*",
+                _fail_overview,
+            )
             staff_page.locator("#care-refresh").click()
             staff_page.wait_for_function(
                 "() => document.getElementById('care-data')?.getAttribute('data-stale') === '1'",
@@ -1947,6 +2021,15 @@ def run_playwright_browser_e2e(
             )
             stale_verified = (
                 staff_page.locator("#care-data").is_visible()
+                and staff_page.locator("#care-acceptance-card").is_visible()
+                and staff_page.locator(
+                    "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card"
+                ).count()
+                == 6
+                and staff_page.locator("#care-accept-summary").inner_text()
+                == prev_summary_text
+                and staff_page.locator("#care-accept-staff").inner_text()
+                == prev_staff_table_text
                 and staff_page.locator("#care-data").get_attribute("data-stale") == "1"
                 and "is-error"
                 in (staff_page.locator("#care-status").get_attribute("class") or "")
@@ -1959,6 +2042,10 @@ def run_playwright_browser_e2e(
                 "**/api/method/crm_cskh.api.worker_overview.get_overview*",
                 _fail_overview,
             )
+            err_page.route(
+                "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*",
+                _fail_overview,
+            )
             err_page.goto(
                 f"{base_url}/cskh", wait_until="domcontentloaded", timeout=20000
             )
@@ -1968,12 +2055,17 @@ def run_playwright_browser_e2e(
             )
             initial_error_honest = (
                 err_page.locator("#care-data").is_hidden()
+                and err_page.locator("#care-acceptance-card").is_hidden()
+                and err_page.locator("#care-accept-summary .mkt-kpi-card").count() == 0
                 and err_page.locator("#care-metrics .care-metric").count() == 0
             )
             assert initial_error_honest
             err_page.close()
             staff_page.unroute(
                 "**/api/method/crm_cskh.api.worker_overview.get_overview*"
+            )
+            staff_page.unroute(
+                "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*"
             )
 
             # Old sales URLs redirect to /cskh
@@ -2387,9 +2479,11 @@ def run_playwright_browser_e2e(
                 locale="vi-VN",
             )
             mob_page, mob_landing = login_via_browser(mob_ctx, "staff.a@mock.local")
-            mob_page.locator("#care-metrics .care-metric").first.wait_for(
-                state="visible", timeout=20000
-            )
+            mob_v6 = wait_for_v6_dashboard_ready(mob_page)
+            assert mob_v6["staffUsers"] == ["staff.a@mock.local"], mob_v6
+            assert "Tồn mới: 48" in mob_v6["cards"][0]["foot"], mob_v6["cards"][0]
+            assert mob_v6["cards"][1]["val"] == "12", mob_v6["cards"][1]
+            assert "Đang chăm: 60" in mob_v6["cards"][1]["foot"], mob_v6["cards"][1]
             mob_overflow = mob_page.evaluate(
                 "() => document.documentElement.scrollWidth <= window.innerWidth + 2"
             )
@@ -2429,10 +2523,19 @@ def run_playwright_browser_e2e(
             leader_page, leader_landing = login_via_browser(
                 leader_ctx, "leader.a@mock.local"
             )
-            leader_page.locator("#care-metrics .care-metric").first.wait_for(
-                state="visible", timeout=20000
-            )
-            assert leader_page.locator("#care-bottlenecks-card").is_visible()
+            leader_v6 = wait_for_v6_dashboard_ready(leader_page)
+            assert leader_page.locator("#care-bottlenecks-card").is_hidden()
+            assert leader_v6["staffUsers"] == [
+                "staff.a@mock.local",
+                "staff.b@mock.local",
+            ], leader_v6
+            assert "staff.c@mock.local" not in leader_v6["staffUsers"], leader_v6
+            assert "Tồn mới: 56" in leader_v6["cards"][0]["foot"], leader_v6["cards"][0]
+            assert leader_v6["cards"][1]["val"] == "13", leader_v6["cards"][1]
+            assert "Đang chăm: 69" in leader_v6["cards"][1]["foot"], leader_v6["cards"][
+                1
+            ]
+            assert "Trễ hẹn:" in leader_v6["cards"][1]["foot"], leader_v6["cards"][1]
             snap(
                 leader_page,
                 "07-frappe-real-desktop-leader-overview.png",
@@ -2449,9 +2552,13 @@ def run_playwright_browser_e2e(
             admin_page, admin_landing = login_via_browser(
                 admin_ctx, "crm.admin@mock.local"
             )
-            admin_page.locator("#care-metrics .care-metric").first.wait_for(
-                state="visible", timeout=20000
-            )
+            admin_v6 = wait_for_v6_dashboard_ready(admin_page)
+            assert admin_v6["staffUsers"] == [
+                "staff.a@mock.local",
+                "staff.b@mock.local",
+                "staff.c@mock.local",
+            ], admin_v6
+            assert "Đang chăm: 74" in admin_v6["cards"][1]["foot"], admin_v6["cards"][1]
             # Pure CSKH CRM Admin (without Sales User / System Manager) gets 403 from Frappe CRM
             # on /crm/* and cskh_sidebar preserves non-200 error pages without false redirect.
             adm_deal_resp = admin_page.goto(
@@ -2583,10 +2690,14 @@ def run_playwright_browser_e2e(
                 viewport={"width": 1440, "height": 900}, locale="vi-VN"
             )
             bod_page, bod_landing = login_via_browser(bod_ctx, "bod.viewer@mock.local")
-            bod_page.locator("#care-metrics .care-metric").first.wait_for(
-                state="visible", timeout=20000
-            )
+            bod_v6 = wait_for_v6_dashboard_ready(bod_page)
             assert bod_page.locator("#care-bod-banner").is_visible()
+            assert "Đang chăm: 74" in bod_v6["cards"][1]["foot"], bod_v6["cards"][1]
+            assert bod_v6["staffUsers"] == [
+                "staff.a@mock.local",
+                "staff.b@mock.local",
+                "staff.c@mock.local",
+            ], bod_v6
             bod_dom_text = bod_page.locator("body").inner_text()
             assert primary_phone not in bod_dom_text
             assert primary_lead_id not in bod_dom_text
@@ -2629,6 +2740,13 @@ def run_playwright_browser_e2e(
                 "leader": leader_landing,
                 "crm_admin": admin_landing,
                 "bod": bod_landing,
+            },
+            "v6_dashboard_snapshots": {
+                "staff_desktop": staff_v6,
+                "staff_mobile": mob_v6,
+                "leader_desktop": leader_v6,
+                "admin_desktop": admin_v6,
+                "bod_desktop": bod_v6,
             },
             "redirected_sales_urls": redirected_sales_urls,
             "sidebar_audit": sidebar_audit,

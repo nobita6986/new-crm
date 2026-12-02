@@ -543,6 +543,349 @@ class WorkerOverviewHostTests(unittest.TestCase):
         self.assertEqual((post_b["active"], post_b["contacts"]), (9, 9))
         self.assertEqual(post_a["active"] + post_b["active"], 69)
 
+    def test_verify_worker_care_integration_v6_dashboard_dom_and_stale_contracts(self):
+        """F-P4-WC-DOM-01: verify v6 dashboard selectors, hidden legacy blocks, stale/error & role scopes."""
+        import subprocess
+
+        repo_root = Path(__file__).resolve().parents[2]
+        verify_py = (
+            Path(__file__).resolve().parent / "verify_worker_care_integration.py"
+        ).read_text(encoding="utf-8")
+        index_html = (
+            repo_root / "apps/crm_cskh/crm_cskh/www/cskh/index.html"
+        ).read_text(encoding="utf-8")
+        overview_js_path = (
+            repo_root / "apps/crm_cskh/crm_cskh/public/cskh/worker-overview.js"
+        )
+
+        # 1. `www/cskh/index.html` preserves legacy `hidden` attributes untouched
+        self.assertIn('id="care-metrics" hidden', index_html)
+        self.assertIn('class="care-columns" hidden', index_html)
+        self.assertIn('id="care-bottlenecks-card"', index_html)
+        self.assertIn('class="care-bottom" hidden', index_html)
+        self.assertIn('id="care-acceptance-card"', index_html)
+        self.assertIn('id="care-accept-summary"', index_html)
+
+        # 2. `verify_worker_care_integration.py` never waits for hidden `#care-metrics .care-metric` to be visible
+        self.assertNotIn(
+            'locator("#care-metrics .care-metric").first.wait_for', verify_py
+        )
+        self.assertNotIn('locator("#care-bottlenecks-card").is_visible()', verify_py)
+        for required_tok in (
+            "#care-acceptance-card",
+            "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card",
+            "#care-accept-staff table.mkt-staff-table tbody tr[data-staff-user]",
+            "assert primary_phone not in bod_dom_text",
+            "assert primary_lead_id not in bod_dom_text",
+            'assert "Công nhân Đặc Biệt" not in bod_dom_text',
+        ):
+            self.assertIn(required_tok, verify_py)
+
+        # 3. Execute real `worker-overview.js` in Node across Staff/Leader/BOD + Refresh Stale + Initial Error
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const overviewJs = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeNode(tag, attrs = {}) {
+  const classes = new Set(String(attrs.class || '').split(/\s+/).filter(Boolean));
+  const attributes = {};
+  if (attrs.id) attributes.id = String(attrs.id);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k !== 'class' && k !== 'text' && k !== 'onclick' && k !== 'hidden' && v !== null && v !== undefined) {
+      attributes[k] = String(v);
+    }
+  }
+  const node = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: attrs.id || '',
+    hidden: Boolean(attrs.hidden),
+    disabled: Boolean(attrs.disabled),
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    style: {},
+    children: [],
+    listeners: {},
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+    get className() { return Array.from(classes).join(' '); },
+    set className(v) {
+      classes.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    },
+    get innerText() {
+      if (this.hidden) return '';
+      const childTxt = this.children.map(c => c.innerText || '').filter(Boolean).join(' ');
+      return [this.textContent, childTxt].filter(Boolean).join(' ').trim();
+    },
+    setAttribute(k, v) {
+      attributes[k] = String(v);
+      if (k === 'hidden') this.hidden = true;
+    },
+    getAttribute(k) {
+      if (k === 'class') return this.className;
+      return Object.prototype.hasOwnProperty.call(attributes, k) ? attributes[k] : null;
+    },
+    removeAttribute(k) {
+      delete attributes[k];
+      if (k === 'hidden') this.hidden = false;
+    },
+    appendChild(child) {
+      if (child) this.children.push(child);
+      return child;
+    },
+    remove() {},
+    addEventListener(ev, fn) {
+      (this.listeners[ev] = this.listeners[ev] || []).push(fn);
+    },
+    async click() {
+      if (typeof this.onclick === 'function') await this.onclick({ stopPropagation() {}, preventDefault() {} });
+      for (const fn of (this.listeners.click || [])) await fn({ stopPropagation() {}, preventDefault() {} });
+    },
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) if (c && c.findAll) c.findAll(pred, out);
+      return out;
+    },
+  };
+  if (typeof attrs.onclick === 'function') node.onclick = attrs.onclick;
+  return node;
+}
+
+async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodCheck }) {
+  const byId = {};
+  const addEl = (tag, id, hidden = false) => {
+    const n = makeNode(tag, { id, hidden });
+    byId[id] = n;
+    return n;
+  };
+  const root = addEl('section', 'care-overview', false);
+  root.setAttribute('aria-busy', 'true');
+  root.appendChild(addEl('div', 'care-status', false));
+  const dataWrap = root.appendChild(addEl('div', 'care-data', true));
+  dataWrap.appendChild(addEl('div', 'care-bod-banner', true));
+  const accCard = dataWrap.appendChild(addEl('section', 'care-acceptance-card', false));
+  accCard.appendChild(addEl('button', 'care-refresh', false));
+  accCard.appendChild(addEl('div', 'care-accept-alert', false));
+  accCard.appendChild(addEl('div', 'care-accept-summary', false));
+  accCard.appendChild(addEl('div', 'care-accept-staff', true));
+  accCard.appendChild(addEl('div', 'mkt-drilldown-card', true));
+  accCard.appendChild(addEl('div', 'mkt-record-drawer', true));
+  accCard.appendChild(addEl('div', 'mkt-funnel-box', false));
+  accCard.appendChild(addEl('div', 'mkt-cohort-summary', false));
+  accCard.appendChild(addEl('div', 'mkt-source-chart-box', false));
+  accCard.appendChild(addEl('div', 'mkt-bottom-operational-grid', false));
+  accCard.appendChild(addEl('div', 'care-accept-lists', true));
+  for (const id of ['care-role', 'care-scope', 'care-day', 'care-updated']) {
+    dataWrap.appendChild(addEl('span', id, false));
+  }
+  dataWrap.appendChild(addEl('p', 'care-tz-note', true));
+  dataWrap.appendChild(addEl('div', 'care-empty', true));
+  dataWrap.appendChild(addEl('div', 'care-metrics', true));
+  const cols = dataWrap.appendChild(makeNode('div', { class: 'care-columns', hidden: true }));
+  cols.appendChild(addEl('p', 'care-priority-eyebrow', false));
+  cols.appendChild(addEl('h2', 'care-priority-title', false));
+  cols.appendChild(addEl('p', 'care-open-summary', false));
+  cols.appendChild(addEl('div', 'care-priorities', false));
+  cols.appendChild(addEl('div', 'care-coverage', false));
+  const bnCard = dataWrap.appendChild(addEl('section', 'care-bottlenecks-card', true));
+  bnCard.appendChild(addEl('div', 'care-bottlenecks', false));
+  const bottom = dataWrap.appendChild(makeNode('div', { class: 'care-bottom', hidden: true }));
+  bottom.appendChild(addEl('p', 'care-dnc', false));
+  bottom.appendChild(addEl('p', 'care-sla', false));
+
+  let failMode = Boolean(failInitial);
+  const cskh = {
+    capabilities: () => caps,
+    t: (s) => s,
+    el: (tag, attrs, children) => {
+      const n = makeNode(tag, attrs || {});
+      if (n.id) byId[n.id] = n;
+      (children || []).forEach(c => {
+        if (c === null || c === undefined) return;
+        if (typeof c === 'string' || typeof c === 'number') n.appendChild(makeNode('span', { text: String(c) }));
+        else n.appendChild(c);
+      });
+      return n;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    formatNumber: (v) => String(v || 0),
+    formatDate: (d) => String(d || '2026-12-02 23:00'),
+    formatDateOnly: (d) => String(d || '2026-12-02'),
+    scopeLabel: (s) => s,
+    errorText: (c) => c,
+    serverNow: () => new Date('2026-12-02T16:00:00Z'),
+    dateKeyInTz: () => '2026-12-02',
+    loadPersistedFilters: (_k, def) => Object.assign({}, def),
+    savePersistedFilters: () => {},
+    get: async (ep) => {
+      if (failMode) {
+        const err = new Error('Simulated outage');
+        err.status = 500;
+        throw err;
+      }
+      if (ep === 'crm_cskh.api.worker_overview.get_overview') {
+        return {
+          scope: caps.bod || caps.admin ? 'all' : (caps.leader ? 'team' : 'self'),
+          as_of: '2026-12-02T23:00:00+07:00',
+          timezone: { site: 'Asia/Ho_Chi_Minh', effective: 'Asia/Ho_Chi_Minh' },
+          day: { date: '2026-12-02' },
+          workload: { active: summaryCards.active_cycles_now, contact_records: 54, unattempted: summaryCards.uncontacted_active_cycles_now, attempted: 11, connected: 4 },
+          callbacks: { open: 5, overdue: 2, today: 2 },
+          bottlenecks: { on_hold: 7, active_assignees: 2, assignees_with_unattempted: 2, assignees_with_overdue: 1 },
+          do_not_contact: 2,
+          sla: { pending: 52, overdue: 1 },
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_cskh_overview') {
+        return {
+          allow_pii: Boolean(caps.pii),
+          summary_cards: summaryCards,
+          cycle_conversion: { total_cycles_opened: summaryCards.cycles_opened_in_period, placed_count: 0, cycles_reached_gt7d: 0, still_in_progress_cycles: summaryCards.active_cycles_now },
+          per_cskh_rows: perStaffRows,
+          by_source_rows: [{ source_group: 'facebook_ads', cycles_opened: 10, interviews_scheduled: 0, placements: 0, milestones_gt7d: 0 }],
+          upcoming_interviews: [],
+          workday_monitoring_list: [],
+          recent_contact_logs: bodCheck ? [{ worker_code: 'WKR-ANON-01', worker_name: null, primary_phone: null, attempt_note: null, attributed_user: 'staff.a@mock.local', worker_stage: 'consulting' }] : [],
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_placement_cohort_report') {
+        return { cohort_totals: { N: 0, A: 0, B: 0, C: 0, D: 0, reconciled: true }, rates: {}, per_cskh_cohort_rows: [] };
+      }
+      return null;
+    },
+  };
+
+  const documentObj = {
+    hidden: false,
+    body: root,
+    getElementById: (id) => byId[id] || null,
+    createElement: (t) => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    addEventListener: () => {},
+  };
+  const windowObj = {
+    location: { href: 'http://worker-care-e2e.localhost/cskh', pathname: '/cskh', search: '' },
+    history: { replaceState: () => {} },
+    setInterval: () => 1,
+    addEventListener: () => {},
+  };
+  vm.runInNewContext(overviewJs, {
+    window: windowObj,
+    document: documentObj,
+    URL,
+    URLSearchParams,
+    cskh,
+    Promise,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Object,
+    Array,
+  });
+  await new Promise(r => setTimeout(r, 30));
+  return { byId, root, setFail: (v) => { failMode = v; } };
+}
+
+(async () => {
+  // 1. Staff desktop + refresh stale retention
+  const st = await runScenario({
+    caps: { pii: true, staff: true },
+    failInitial: false,
+    summaryCards: { active_cycles_now: 60, uncontacted_active_cycles_now: 49, cycles_opened_in_period: 60, distinct_workers_contacted_in_period: 11, contact_logs_in_period: 11, tasks_overdue_now: 2 },
+    perStaffRows: [{ staff_user: 'staff.a@mock.local', staff_name: 'Staff A', active_cycles_now: 60, uncontacted_active_cycles_now: 49, cycles_opened_in_period: 60, contact_logs_in_period: 11, tasks_overdue_now: 2 }],
+  });
+  const kpiCards = st.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
+  const staffTrs = st.byId['care-accept-staff'].findAll(n => n.getAttribute('data-staff-user') !== null);
+  const prevSummaryText = st.byId['care-accept-summary'].innerText;
+  st.setFail(true);
+  await st.byId['care-refresh'].click();
+  await new Promise(r => setTimeout(r, 20));
+
+  // 2. Initial load failure (zero fake 0 cards)
+  const initErr = await runScenario({
+    caps: { pii: true, staff: true },
+    failInitial: true,
+    summaryCards: { active_cycles_now: 60 },
+    perStaffRows: [],
+  });
+  const initErrCards = initErr.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
+
+  // 3. Leader scope (Team A: staff.a + staff.b, no staff.c, legacy bottlenecks hidden)
+  const ld = await runScenario({
+    caps: { pii: true, leader: true },
+    failInitial: false,
+    summaryCards: { active_cycles_now: 69, uncontacted_active_cycles_now: 56, cycles_opened_in_period: 69, distinct_workers_contacted_in_period: 13, contact_logs_in_period: 13, tasks_overdue_now: 2 },
+    perStaffRows: [
+      { staff_user: 'staff.a@mock.local', active_cycles_now: 60 },
+      { staff_user: 'staff.b@mock.local', active_cycles_now: 9 },
+    ],
+  });
+  const ldUsers = ld.byId['care-accept-staff'].findAll(n => n.getAttribute('data-staff-user') !== null).map(n => n.getAttribute('data-staff-user'));
+
+  // 4. BOD 0-PII banner & legacy hidden
+  const bod = await runScenario({
+    caps: { pii: false, bod: true },
+    failInitial: false,
+    bodCheck: true,
+    summaryCards: { active_cycles_now: 74, uncontacted_active_cycles_now: 61, cycles_opened_in_period: 74, distinct_workers_contacted_in_period: 13, contact_logs_in_period: 13, tasks_overdue_now: 2 },
+    perStaffRows: [
+      { staff_user: 'staff.a@mock.local', active_cycles_now: 60 },
+      { staff_user: 'staff.b@mock.local', active_cycles_now: 9 },
+      { staff_user: 'staff.c@mock.local', active_cycles_now: 5 },
+    ],
+  });
+
+  console.log(JSON.stringify({
+    staffKpiCount: kpiCards.length,
+    staffUsers: staffTrs.map(n => n.getAttribute('data-staff-user')),
+    staffLegacyMetricsHidden: st.byId['care-metrics'].hidden,
+    staffLegacyBottlenecksHidden: st.byId['care-bottlenecks-card'].hidden,
+    staleAttr: st.byId['care-data'].getAttribute('data-stale'),
+    staleStatusClass: st.byId['care-status'].className,
+    staleRetainedSummary: st.byId['care-accept-summary'].innerText === prevSummaryText && prevSummaryText.includes('Đang chăm: 60'),
+    initErrDataHidden: initErr.byId['care-data'].hidden,
+    initErrKpiCount: initErrCards.length,
+    initErrStatusClass: initErr.byId['care-status'].className,
+    leaderUsers: ldUsers,
+    leaderLegacyBottlenecksHidden: ld.byId['care-bottlenecks-card'].hidden,
+    leaderSummaryHas69: ld.byId['care-accept-summary'].innerText.includes('Đang chăm: 69'),
+    bodBannerVisible: !bod.byId['care-bod-banner'].hidden,
+    bodSummaryHas74: bod.byId['care-accept-summary'].innerText.includes('Đang chăm: 74'),
+  }));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(overview_js_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(res["staffKpiCount"], 6)
+        self.assertEqual(res["staffUsers"], ["staff.a@mock.local"])
+        self.assertTrue(res["staffLegacyMetricsHidden"])
+        self.assertTrue(res["staffLegacyBottlenecksHidden"])
+        self.assertEqual(res["staleAttr"], "1")
+        self.assertIn("is-error", res["staleStatusClass"])
+        self.assertTrue(res["staleRetainedSummary"])
+        self.assertTrue(res["initErrDataHidden"])
+        self.assertEqual(res["initErrKpiCount"], 0)
+        self.assertIn("is-error", res["initErrStatusClass"])
+        self.assertEqual(
+            res["leaderUsers"], ["staff.a@mock.local", "staff.b@mock.local"]
+        )
+        self.assertTrue(res["leaderLegacyBottlenecksHidden"])
+        self.assertTrue(res["leaderSummaryHas69"])
+        self.assertTrue(res["bodBannerVisible"])
+        self.assertTrue(res["bodSummaryHas74"])
+
 
 if __name__ == "__main__":
     unittest.main()
