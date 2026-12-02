@@ -21,7 +21,7 @@
 ## 2. Cổng điều kiện kích hoạt & Các đầu vào trước pilot còn chờ
 
 > **Quy tắc cứng:** Tuyệt đối **không mở phiên thí điểm NT22** khi chưa hội đủ các đầu vào vận hành trước pilot dưới đây:
-> 1. **Môi trường / URL được T0/Owner cấp phép & xác minh runtime đúng App SHA `c23c196ee2f5b411683bff55a272d1689451d97e`** (baseline đã kiểm định `NT06`, `NT20`, `NT21` và hai finding `F-NT22-PREP-01`, `F-NT22-PREP-02` tại **Run ID `46795411696`**, CI SHA `c590a62069dadb3998fd8f9c4fe0960b2b51d9ff`).
+> 1. **Môi trường / URL được T0/Owner cấp phép & xác minh runtime đúng nhánh `main` SHA `f717b98fa27d42bf043cee353207388b57f53c15`** (`ghcr.io/nobita6986/crm-cskh@sha256:3dbca861539efb53d25c2898c6129bcd055929863180ff251e13e8946b2971f3`, đã kiểm định `NT06`, `NT20`, `NT21` tại **Run ID `46817270280`** và hồi quy đầy đủ + `S1` tại **Run ID `46817265855`**; kế thừa baseline `c23c196ee2f5b411683bff55a272d1689451d97e` / Run ID `46795411696`, hiện đã triển khai sẵn trên cụm Pilot cô lập `crm-cskh-uat-staging-f76c101b` / `uat-staging-f76c101b.cskh.internal:18444` kèm danh mục mặc định §14 và bản sao lưu Pre-Pilot `20261202_131445`).
 > 2. **Cấu hình §14** đã được chốt và khai báo trên hệ thống (Mục 3 bên dưới).
 > 3. **Danh sách người tham gia và lịch thực hiện** (đủ 4 nhóm role nghiệp vụ + Kỹ thuật/QA, trong đó `Sales Manager` gắn nút `enabled = 1` trong `CRM Sales Hierarchy` — Mục 5 bên dưới).
 > 4. **Bộ file mẫu thực tế** (`.xlsx` / `.xls` / `.csv` gồm 3–5 biến thể thật của phòng Marketing/CSKH).

@@ -221,15 +221,25 @@ def apply_section14_defaults_in_frappe(*, dry_run: bool = False) -> dict[str, An
             as_dict=True,
         )
         has_hierarchy = frappe.db.table_exists("CRM Sales Hierarchy")
+        owner_col = None
+        if has_hierarchy:
+            for cand_col in ("user", "manager"):
+                if frappe.db.has_column("CRM Sales Hierarchy", cand_col):
+                    owner_col = cand_col
+                    break
+        has_enabled_col = bool(
+            has_hierarchy and frappe.db.has_column("CRM Sales Hierarchy", "enabled")
+        )
+        enabled_expr = "coalesce(`enabled`, 1) = 1" if has_enabled_col else "1 = 1"
         for mrow in mgr_rows or []:
             uid = str(mrow["user_id"])
             enabled_nodes: list[str] = []
-            if has_hierarchy and frappe.db.has_column("CRM Sales Hierarchy", "manager"):
+            if has_hierarchy and owner_col:
                 nodes = frappe.db.sql(
-                    """
+                    f"""
                     select `name`
                     from `tabCRM Sales Hierarchy`
-                    where `manager` = %s and coalesce(`enabled`, 1) = 1
+                    where `{owner_col}` = %s and {enabled_expr}
                     order by `name` asc
                     """,
                     (uid,),

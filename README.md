@@ -8,7 +8,10 @@ Sản phẩm phục vụ **bộ phận marketing quản lý và chăm sóc ngư�
 - Giữ nguyên tên kỹ thuật `CRM Lead`, `Sales User`, `Sales Manager` để bảo toàn dữ liệu và phân quyền. Trên giao diện dùng người lao động, nhân viên marketing và trưởng nhóm marketing.
 - Các số liệu hiện có phản ánh **liên hệ và chăm sóc**. Số người nhận việc, đi làm và duy trì D7/D30 chỉ được bổ sung khi có mô hình và dữ liệu xác nhận riêng.
 
-Các mốc nghiệm thu bên dưới là lịch sử của từng giai đoạn; chúng không thay thế quyết định phát hành cho bản ứng viên hiện tại.
+Các mốc nghiệm thu bên dưới phản ánh trạng thái bàn giao kỹ thuật hiện tại trên nhánh `main` (chưa cutover lên Production cho tới khi hoàn tất nghiệm thu người dùng thật `NT22`/`G22` và phê duyệt `G23` của Owner):
+
+- **Trạng thái tích hợp trên `main` (`02/12/2026` — commit `f717b98`):** Đã hợp nhất hoàn chỉnh `P0`–`P4` cùng phân hệ **CRM Marketing / Chăm sóc Người lao động `v6`** (`NT01`–`NT21`, `170` API `@frappe.whitelist()`, quy tắc cứng `Trên 7 ngày >= 8 ngày công thực tế`), bộ công cụ Ops/DR (`deploy/ops/*`), script khởi tạo danh mục chuẩn Mục 14 ([seed_nt22_section14_defaults.py](deploy/ops/seed_nt22_section14_defaults.py)) và bộ hồ sơ thí điểm NT22 ([docs/operations/nt22-pilot/](docs/operations/nt22-pilot/00-dieu-kien-kich-hoat-va-tong-quan-nt22.md)).
+- **Image ứng viên bất biến GHCR (`0` Critical CVE — `G04 = PASS`):** `ghcr.io/nobita6986/crm-cskh@sha256:3dbca861539efb53d25c2898c6129bcd055929863180ff251e13e8946b2971f3` ([Run #46817265855](https://github.com/nobita6986/new-crm/actions/runs/46817265855): `468/468` JUnit `PASS`, `11/11` `P4.md §9.2` `S1` benchmark `PASS`; [Run #46817270280](https://github.com/nobita6986/new-crm/actions/runs/46817270280): `NT06/NT20/NT21` `PASS`). Xem chi tiết tại [P4 Exit Report](docs/p4/P4-exit-report.md) và [Release Manifest](docs/p4/release-manifest.json).
 
 **P0 đã nghiệm thu GO P1 ngày 2026-11-01.** PR #2 được merge tại `584cbc2`; CI trên `main` [#41320842991](https://github.com/nobita6986/new-crm/actions/runs/41320842991) đạt 99/99 JUnit, 8 auxiliary, HTTP 18/18, File-oracle 9/9 và remaining-gaps 74/74. Đây là mốc nghiệm thu DEV đã kiểm chứng, không phải xác nhận triển khai production.
 
