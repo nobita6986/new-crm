@@ -63,6 +63,13 @@ fixtures = [
 					"CRM Lead-cskh_id_card_status",
 					"CRM Lead-cskh_worker_tags",
 					"CRM Lead-cskh_zalo_phone",
+					"CRM Lead-cskh_worker_code",
+					"CRM Lead-cskh_raw_phone_initial",
+					"CRM Lead-cskh_initial_source_group",
+					"CRM Lead-cskh_initial_source_detail",
+					"CRM Lead-cskh_initial_referrer",
+					"CRM Lead-cskh_lifecycle_state",
+					"CRM Lead-cskh_recare_eligible_from",
 					"CRM Task-cskh_work_item",
 					"CRM Task-cskh_is_followup",
 					"CRM Task-cskh_source_attempt",
@@ -70,6 +77,9 @@ fixtures = [
 					"CRM Task-cskh_completion_reason",
 					"CRM Task-cskh_reschedule_count",
 					"CRM Task-cskh_task_history_json",
+					"CRM Task-cskh_task_type",
+					"CRM Task-cskh_placement",
+					"CRM Task-cskh_dedup_key",
 				],
 			]
 		],
@@ -180,11 +190,13 @@ after_install = [
 	"crm_cskh.patches.v2_0.p2_schema_and_seeds.execute",
 	"crm_cskh.patches.v3_0.p3_schema_and_seeds.execute",
 	"crm_cskh.patches.v5_0.kcn_worker_care_7days.execute",
+	"crm_cskh.patches.v6_0.marketing_crm_lifecycle.execute",
 ]
 after_migrate = [
 	"crm_cskh.patches.v2_0.p2_schema_and_seeds.execute",
 	"crm_cskh.patches.v3_0.p3_schema_and_seeds.execute",
 	"crm_cskh.patches.v5_0.kcn_worker_care_7days.execute",
+	"crm_cskh.patches.v6_0.marketing_crm_lifecycle.execute",
 ]
 
 # Uninstallation
@@ -463,6 +475,7 @@ scheduler_events = {
 	},
 	"hourly": [
 		"crm_cskh.jobs.run_export.expire_stale_exports",
+		"crm_cskh.services.marketing_placement.materialize_due_care_reminders",
 	],
 	"daily": [
 		"crm_cskh.jobs.recompute_kpi.refresh_current_standard_periods",
@@ -494,6 +507,17 @@ permission_query_conditions.update(
 		"CSKH KPI Snapshot": "crm_cskh.p3_permissions.kpi_snapshot_query_conditions",
 		"CSKH QA Review": "crm_cskh.p3_permissions.qa_review_query_conditions",
 		"CSKH Export Job": "crm_cskh.p3_permissions.export_job_query_conditions",
+		"CSKH Referrer": "crm_cskh.v6_permissions.catalog_query_conditions",
+		"CSKH Receiving Unit": "crm_cskh.v6_permissions.catalog_query_conditions",
+		"CSKH Worker Phone": "crm_cskh.v6_permissions.worker_phone_query_conditions",
+		"CSKH Import Row": "crm_cskh.v6_permissions.import_row_query_conditions",
+		"CSKH Phone Conflict": "crm_cskh.v6_permissions.phone_conflict_query_conditions",
+		"CSKH Interview Appointment": "crm_cskh.v6_permissions.interview_appointment_query_conditions",
+		"CSKH Joining Appointment": "crm_cskh.v6_permissions.joining_appointment_query_conditions",
+		"CSKH Placement": "crm_cskh.v6_permissions.placement_query_conditions",
+		"CSKH Workday Confirmation": "crm_cskh.v6_permissions.workday_confirmation_query_conditions",
+		"CSKH Milestone Event": "crm_cskh.v6_permissions.milestone_event_query_conditions",
+		"CSKH Audit Event": "crm_cskh.v6_permissions.audit_event_query_conditions",
 	}
 )
 
@@ -520,5 +544,16 @@ has_permission.update(
 		"CSKH KPI Snapshot": "crm_cskh.p3_permissions.kpi_snapshot_has_permission",
 		"CSKH QA Review": "crm_cskh.p3_permissions.qa_review_has_permission",
 		"CSKH Export Job": "crm_cskh.p3_permissions.export_job_has_permission",
+		"CSKH Referrer": "crm_cskh.v6_permissions.catalog_has_permission",
+		"CSKH Receiving Unit": "crm_cskh.v6_permissions.catalog_has_permission",
+		"CSKH Worker Phone": "crm_cskh.v6_permissions.worker_phone_has_permission",
+		"CSKH Import Row": "crm_cskh.v6_permissions.import_row_has_permission",
+		"CSKH Phone Conflict": "crm_cskh.v6_permissions.phone_conflict_has_permission",
+		"CSKH Interview Appointment": "crm_cskh.v6_permissions.interview_appointment_has_permission",
+		"CSKH Joining Appointment": "crm_cskh.v6_permissions.joining_appointment_has_permission",
+		"CSKH Placement": "crm_cskh.v6_permissions.placement_has_permission",
+		"CSKH Workday Confirmation": "crm_cskh.v6_permissions.workday_confirmation_has_permission",
+		"CSKH Milestone Event": "crm_cskh.v6_permissions.milestone_event_has_permission",
+		"CSKH Audit Event": "crm_cskh.v6_permissions.audit_event_has_permission",
 	}
 )

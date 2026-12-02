@@ -834,7 +834,7 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
     def test_source_derived_constants(self) -> None:
         self.assertEqual(
             read_latest_migration_revision(),
-            "crm_cskh.patches.v5_0.kcn_worker_care_7days",
+            "crm_cskh.patches.v6_0.marketing_crm_lifecycle",
         )
         self.assertEqual(read_kpi_formula_version(), "cskh-metrics-v2")
 
@@ -1437,7 +1437,7 @@ class TestDiffImpactAndIsolatedBenchmark(unittest.TestCase):
     def test_canonical_inventories_exist_and_diff_impact_maps_correctly(self) -> None:
         invs = load_canonical_inventories(REPO_ROOT)
         self.assertEqual(invs["g007"]["expected_total"], 99)
-        self.assertEqual(invs["p1"]["expected_total"], 209)
+        self.assertEqual(invs["p1"]["expected_total"], 212)
         self.assertEqual(invs["p2"]["expected_total"], 38)
         self.assertGreaterEqual(int(invs["p3"]["expected_total"]), 53)  # type: ignore[arg-type]
         self.assertEqual(invs["p3_ui"]["expected_total"], 7)

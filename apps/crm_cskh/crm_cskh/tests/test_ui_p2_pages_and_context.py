@@ -211,7 +211,9 @@ class TestUiP2PagesAndContext(P2TestCase):
 			self.assertNotIn("[H:", js_src)
 		self.assertNotIn("caps.bod", wi_js)
 		history_table_slice = mine_js[
-			mine_js.index("const events = (history && history.items)") : mine_js.index("if (canManage)")
+			mine_js.index("const events = (history && history.items)") : mine_js.index(
+				"const allowItemTransfer = canItemBeTransferred(item)"
+			)
 		]
 		self.assertIn("formatHistoryReason(event.reason)", history_table_slice)
 		self.assertNotIn("caps.bod", history_table_slice)

@@ -1,0 +1,428 @@
+KẾ HOẠCH XÂY DỰNG WEB CRM MARKETING VÀ CHĂM SÓC NGƯỜI LAO ĐỘNG
+Áp dụng cho doanh nghiệp cung ứng nhân lực và cho thuê lại lao động tại khu công nghiệp
+Phiên bản 1.0 | Ngày 28 tháng 11 năm 2026
+
+MỤC ĐÍCH SỬ DỤNG
+
+Tài liệu xác định phạm vi sản phẩm, quy trình nghiệp vụ, mô hình dữ liệu, quy tắc báo cáo, phân quyền, lộ trình và tiêu chí nghiệm thu. Đây là cơ sở để đội phát triển thiết kế và triển khai một Web CRM thống nhất cho Marketing và CSKH.
+
+Những nội dung mang nhãn “đề xuất ban đầu” là phương án thiết kế để chạy thử, không phải thông tin đã được doanh nghiệp xác nhận. Thời gian, quy mô, lịch nhắc và hạ tầng được hiệu chỉnh sau khi kiểm tra file mẫu và chạy thí điểm.
+
+1. MỤC TIÊU VÀ KẾT QUẢ CẦN ĐẠT
+
+1.1. Tập trung dữ liệu người lao động từ Facebook Ads, TikTok Ads, CTV giới thiệu và danh sách người lao động đã nghỉ cần chăm sóc lại.
+1.2. Nhập Excel có hỗ trợ tự nhận diện họ tên và số điện thoại; chuẩn hóa, xem trước, phát hiện trùng và đối soát từng lần nhập.
+1.3. Mỗi đợt chăm sóc có một nhân viên chịu trách nhiệm, tiến trình rõ ràng và công việc tiếp theo.
+1.4. Theo dõi thực tế từ liên hệ đến phỏng vấn, nhận việc, xác nhận số ngày đi làm, đạt trên 7 ngày và nghỉ việc.
+1.5. Quản lý xem được hoạt động và kết quả của từng CSKH, từng nguồn, chiến dịch và đơn vị tiếp nhận; mở được danh sách cấu thành từng chỉ số.
+1.6. Giữ nguyên lịch sử khi đổi người phụ trách, tuyển lại hoặc chuyển đơn vị tiếp nhận.
+
+2. PHẠM VI SẢN PHẨM
+
+2.1. Phạm vi triển khai
+
+- Một ứng dụng web, một backend nghiệp vụ và một cơ sở dữ liệu CRM dùng chung. Dashboard và báo cáo nằm trong cùng hệ thống.
+- Sử dụng ưu tiên trên trình duyệt máy tính. Giao diện thích ứng để tra cứu và cập nhật cơ bản trên điện thoại.
+- Đăng nhập, phân quyền, danh mục, nhập Excel/CSV, quản lý hồ sơ, phân công, chăm sóc, công việc, lịch phỏng vấn và nhận việc.
+- Xác nhận số ngày đi làm phục vụ CSKH; theo dõi mốc trên 7 ngày, nghỉ việc và chăm sóc lại.
+- Dashboard, báo cáo chi tiết, xuất Excel theo quyền, nhật ký thay đổi, sao lưu và khôi phục.
+
+2.2. Ranh giới nghiệp vụ
+
+CRM ghi nhận hoạt động do CSKH tự báo cáo. Số lượt chăm sóc được trình bày đúng là lượt đã ghi nhận trên hệ thống, không được gọi là số cuộc gọi đã được tổng đài xác minh.
+
+Theo dõi số ngày đi làm trong CRM phục vụ chăm sóc và kết quả tuyển dụng. Dự án không xây bảng chấm công tính lương, tính lương công nhân, hoa hồng CTV, lương thưởng nhân viên hoặc ERP/HRP. Tổng đài, ghi âm, ứng dụng cài đặt riêng và tự động nhắn tin qua tài khoản cá nhân nằm ngoài phạm vi lần đầu.
+
+Đầu vào lần đầu là người dùng tải file có sẵn lên hệ thống. Đồng bộ trực tiếp Facebook/TikTok hoặc tự lấy file theo lịch là hạng mục riêng khi có yêu cầu.
+
+3. VAI TRÒ VÀ PHÂN QUYỀN
+
+3.1. Quản trị hệ thống
+
+Quản lý tài khoản, vai trò, trạng thái tài khoản, cấu hình hệ thống, chính sách xuất dữ liệu và quyền truy cập. Tài khoản ngừng hoạt động vẫn giữ danh tính trong lịch sử. Quyền quản trị không tự động cho phép xóa lịch sử nghiệp vụ.
+
+3.2. Quản lý Marketing hoặc trưởng nhóm CSKH
+
+Xem dữ liệu trong phạm vi được giao; nhập danh sách tổng; phân công và chuyển hồ sơ; theo dõi công việc quá hạn; kiểm tra nhật ký, tiến trình và dashboard; quản lý danh mục được cấp quyền. Được điều chỉnh kết quả quan trọng khi có lý do và nhật ký thay đổi.
+
+Trong doanh nghiệp nhỏ, một tài khoản có thể đồng thời có quyền quản trị và quản lý. Hệ thống vẫn kiểm tra quyền theo từng hành động.
+
+3.3. Nhân viên CSKH
+
+Nhập nguồn tự khai thác, xem và xử lý hồ sơ được giao; ghi nhận liên hệ, công việc, lịch hẹn, kết quả phỏng vấn, nhận việc và xác nhận đi làm. Xem thống kê cá nhân; xuất danh sách nếu được cấp quyền.
+
+Nhân viên không tự chiếm hồ sơ đang được người khác phụ trách, không tự chuyển người phụ trách, không sửa kết quả lịch sử đã chốt của người khác và không xuất toàn bộ dữ liệu ngoài phạm vi được giao.
+
+3.4. Quy tắc quyền dữ liệu
+
+- Kiểm tra quyền tại máy chủ đối với từng hồ sơ và thao tác, kể cả khi truy cập trực tiếp bằng đường dẫn hoặc API.
+- Khi phát hiện số trùng của người khác, chỉ hiển thị thông tin đủ để phối hợp theo quyền; không tự mở toàn bộ hồ sơ hoặc lịch sử.
+- Nhật ký liên hệ đã lưu được đính chính có lý do; không xóa âm thầm. Các thay đổi nguồn, chủ sở hữu, ngày nhận việc, ngày nghỉ và mốc trên 7 ngày phải lưu giá trị trước/sau.
+- Mọi lần xuất dữ liệu lưu người xuất, thời điểm, phạm vi lọc và số dòng.
+
+4. MÔ HÌNH VÒNG ĐỜI NGƯỜI LAO ĐỘNG
+
+4.1. Hồ sơ người lao động
+
+Mỗi người có mã hồ sơ nội bộ cố định. Số điện thoại được dùng để tìm kiếm và phát hiện trùng, không dùng làm mã hồ sơ bất biến. Lưu giá trị liên hệ gốc, giá trị chuẩn hóa và lịch sử thay đổi có liên quan.
+
+Trường hợp cùng số nhưng khác tên, dùng chung số hoặc thay số phải được đưa vào bước xử lý xung đột. Không tự gộp danh tính chỉ dựa vào số điện thoại. Đối với luồng nhập thông thường, số đã tồn tại phải được khớp hoặc giữ chờ xử lý trước khi tạo hồ sơ mới.
+
+4.2. Đợt chăm sóc
+
+Mỗi lần tuyển hoặc tuyển lại tạo một đợt chăm sóc. Đợt có nguồn, chiến dịch/CTV, người phụ trách, ngày mở, tiến trình, kết quả và ngày đóng riêng.
+
+Mặc định mỗi người chỉ có một đợt đang hoạt động. Một đợt có thể có nhiều lịch phỏng vấn, nhiều lịch hẹn nhận việc và tối đa một lần nhận việc thực tế. Đợt tiếp tục mở trong giai đoạn theo dõi giữ chân để CSKH vẫn chịu trách nhiệm sau khi nhận việc.
+
+Nhập lại file không tự mở đợt mới. Người có quyền chủ động chọn “mở đợt chăm sóc lại” sau khi kiểm tra đợt cũ. Nếu người lao động chuyển nhà máy, đóng lần nhận việc và đợt cũ theo lý do chuyển đơn vị, sau đó mở đợt mới liên kết đợt trước. Thời gian làm tại nhà máy cũ không được cộng sang lần nhận việc mới.
+
+4.3. Lần nhận việc
+
+Lưu đơn vị tiếp nhận, KCN, vị trí/ca làm nếu có, ngày thực tế bắt đầu, người phụ trách tại thời điểm bắt đầu, tình trạng đang làm/nghỉ, các xác nhận ngày đi làm, ngày nghỉ và lý do nghỉ. Lần nhận việc có thể liên kết lịch hẹn trước đó; lịch hẹn được lưu riêng và không tự được tính là đã nhận việc.
+
+4.4. Nguồn gốc và nguồn từng đợt
+
+Hồ sơ giữ nguồn tiếp nhận ban đầu. Mỗi đợt giữ nguồn/chiến dịch phục vụ lần tuyển đó. Bốn nhóm hiển thị mặc định: Facebook Ads, TikTok Ads, CTV giới thiệu và chăm sóc lại NLĐ đã nghỉ. CTV có mã/tên và được gắn theo đợt liên quan.
+
+Ví dụ: người đến từ Facebook, đã nghỉ rồi được chăm sóc lại, vẫn giữ nguồn gốc Facebook; đợt mới thuộc chiến dịch chăm sóc lại. Báo cáo kết quả tuyển dụng mặc định theo nguồn của đợt, báo cáo nguồn tiếp nhận ban đầu có bộ lọc riêng.
+
+5. QUY TRÌNH NGHIỆP VỤ
+
+5.1. Tiếp nhận và phân công
+
+Tải file -> chọn sheet và cột -> chuẩn hóa và xem trước -> kiểm tra lỗi/trùng -> xác nhận lưu -> phân công -> đưa vào hàng đợi CSKH.
+
+Quản lý phân công chỉ định hoặc chia đều cho danh sách nhân viên đang hoạt động được chọn. Bản đầu chia đều theo số hồ sơ trong lô; không tự suy đoán năng suất hay mức ưu tiên. Hồ sơ từ nguồn cá nhân được giao cho người nhập nếu không xung đột hồ sơ đang hoạt động. Nếu chưa có người nhận, lưu ở hàng đợi chưa phân công của quản lý.
+
+Chuyển người phụ trách phải có người giao, người nhận, thời điểm và lý do. Công việc chưa hoàn thành được chuyển theo hồ sơ; tác giả nhật ký và người được ghi nhận kết quả lịch sử giữ nguyên.
+
+5.2. Tiến trình của đợt chăm sóc
+
+Mới tiếp nhận -> Đang chăm sóc -> Hẹn phỏng vấn -> Đạt phỏng vấn -> Hẹn nhận việc -> Đã nhận việc và đang theo dõi -> Kết thúc đợt.
+
+Kết quả không đạt, không đến, từ chối hoặc hủy được lưu theo sự kiện và lý do. Hồ sơ có thể quay lại chăm sóc hoặc đóng đợt theo quyết định của người có quyền. Với đơn vị không yêu cầu phỏng vấn, có thể chuyển trực tiếp sang hẹn nhận việc và ghi rõ lý do bỏ qua bước.
+
+Tình trạng làm việc và mốc trên 7 ngày thuộc lần nhận việc. Mốc đã đạt không bị mất khi trạng thái hiện tại chuyển sang đã nghỉ.
+
+5.3. Kết quả liên hệ
+
+Danh mục ban đầu: không nghe máy; tắt máy/không liên lạc được; đã trao đổi và quan tâm; hẹn gọi lại; đang làm nơi khác; chưa có nhu cầu; không phù hợp; sai số; yêu cầu ngừng liên hệ.
+
+Số lần không nghe máy được tính từ nhật ký, không tạo các trạng thái phễu “lần 1, lần 2, lần 3”. Liên hệ thành công là đã trao đổi được với đúng người hoặc người liên hệ được chấp nhận theo quy tắc doanh nghiệp; không tính cuộc không nghe máy hoặc sai người.
+
+Mỗi nhật ký có người thực hiện, thời điểm liên hệ, thời điểm nhập, kênh, kết quả và ghi chú. Sửa ghi chú không tạo lượt chăm sóc mới. Báo cáo nhập bù được đánh dấu và phân kỳ theo thời điểm liên hệ, đồng thời giữ thời điểm nhập để kiểm tra.
+
+5.4. Công việc và nhắc lịch
+
+Mỗi đợt đang hoạt động phải có công việc tiếp theo hoặc lý do tạm dừng kèm ngày xem xét lại. Công việc có loại, người phụ trách, hạn xử lý, trạng thái và thời điểm hoàn thành/hủy.
+
+Các hàng đợi chính: chưa liên hệ; cần gọi hôm nay; quá hạn; hẹn phỏng vấn; hẹn nhận việc; theo dõi sau nhận việc; đến hạn xác minh trên 7 ngày; đã nghỉ có thể chăm sóc lại.
+
+Đề xuất nhắc chăm sóc tại các ngày lịch +1, +3, +7 sau nhận việc, cho phép quản lý cấu hình. Đây là lịch gọi hỏi thăm, không phải phép tính số ngày thực tế đi làm. Trùng nhắc việc không được tạo trùng công việc cùng loại cho cùng đợt và hạn.
+
+Hồ sơ yêu cầu ngừng liên hệ được chặn khỏi hàng đợi gọi thông thường. Chỉ được mở lại khi có căn cứ mới, người có quyền và lý do được lưu.
+
+5.5. Phỏng vấn và nhận việc
+
+Lịch phỏng vấn lưu ngày giờ, đơn vị, địa điểm, người phụ trách và kết quả: chờ, đã phỏng vấn đạt, không đạt, không đến hoặc hủy. Dời lịch giữ lịch sử; không tự tạo thêm thành tích chốt hẹn cho cùng một lịch chỉ vì đổi ngày.
+
+Lịch nhận việc được lưu riêng với lần nhận việc thực tế. Các kết quả lịch: chờ nhận việc, đã đến nhận việc, không đến hoặc hủy. Dời cùng lịch giữ lịch sử; nếu hủy để hẹn sang đơn vị khác, tạo lịch hẹn mới trong cùng đợt khi chưa có nhận việc thực tế. Chỉ xác nhận ngày bắt đầu thực tế mới tạo lần nhận việc và liên kết lịch tương ứng. Giới hạn một lần nhận việc trong một đợt chỉ áp dụng cho kết quả thực tế.
+
+5.6. Nghỉ việc và tuyển lại
+
+Ghi ngày nghỉ, lý do, số ngày đi làm được xác nhận gần nhất và tình trạng đạt mốc. Dừng các công việc không còn phù hợp, đóng đợt cũ và đặt ngày có thể chăm sóc lại nếu thích hợp.
+
+Nếu đã đạt trên 7 ngày rồi nghỉ, giữ kết quả đã đạt trong lịch sử. Đợt tuyển lại có tiến trình, nguồn, người phụ trách và số ngày của lần nhận việc mới. Không cộng dồn ngày giữa các lần nhận việc.
+
+6. NHẬP EXCEL VÀ KIỂM SOÁT CHẤT LƯỢNG DỮ LIỆU
+
+6.1. Định dạng và phạm vi hỗ trợ
+
+Hỗ trợ .xlsx, .xls và .csv trên bộ file mẫu thực tế đã thống nhất. File nhiều sheet cho phép chọn sheet và dòng tiêu đề. CSV có lựa chọn mã hóa/dấu phân cách khi hệ thống không nhận diện chắc chắn.
+
+Giới hạn đề xuất ban đầu: tối đa 10 MB và 10.000 dòng dữ liệu cho một lần nhập. Giới hạn được điều chỉnh sau kiểm thử. Không cam kết tự nhận diện hoàn hảo mọi file Excel có thể phát sinh.
+
+6.2. Nhận diện cột
+
+Dựa trên từ khóa tiêu đề và mẫu giá trị để đề xuất cột tên, SĐT; hỗ trợ ghép Họ và Tên. Người dùng kiểm tra trên màn hình xem trước. Cột không chắc chắn, nhiều cột SĐT hoặc không có tiêu đề phải được xác nhận trước khi lưu.
+
+Không tự đổi cách viết tên quá mức. Giữ tên gốc; có thể đề xuất bỏ khoảng trắng thừa và chuẩn hóa hiển thị, cho phép người dùng sửa.
+
+6.3. Chuẩn hóa và báo lỗi
+
+- Giữ cả số gốc và số chuẩn hóa; loại khoảng trắng, dấu phân tách và ký tự ẩn phù hợp.
+- Chuẩn hóa +84/84 về 0 khi giá trị phù hợp quy tắc SĐT Việt Nam đã chọn.
+- Số mất 0 đầu chỉ được đề xuất bổ sung khi phù hợp mẫu; trường hợp mơ hồ phải cảnh báo.
+- Ô nhiều số cho phép chọn số chính và số bổ sung; không nối các số thành một chuỗi.
+- Số thiếu chữ số, sai mẫu, tên thiếu hoặc dòng lỗi được hiển thị riêng; không âm thầm biến thành hồ sơ hợp lệ.
+- Không thực thi macro hoặc công thức trong file tải lên. Giá trị văn bản khi xuất Excel được xử lý để không trở thành công thức ngoài ý muốn.
+
+6.4. Chống trùng và xử lý nhập lại
+
+Kiểm tra trùng trong lô và toàn hệ thống sau chuẩn hóa. Số đang được chăm sóc không bị giao chồng. Số đã nghỉ được đề xuất khớp hồ sơ và có tùy chọn mở đợt mới có chủ đích.
+
+Quy tắc lưu và phân công được bảo đảm tại máy chủ/cơ sở dữ liệu để hai người nhập đồng thời không tạo hồ sơ hay đợt đang mở ngoài ý muốn. Mỗi yêu cầu xác nhận nhập có mã xử lý để bấm hai lần hoặc gửi lại sau lỗi mạng trả về kết quả cũ.
+
+Trường hợp cùng số khác danh tính được đưa vào hàng chờ xử lý xung đột. Mọi ngoại lệ tạo thêm danh tính với số dùng chung phải do quản lý xử lý có lý do.
+
+6.5. Kết quả và khôi phục lỗi nhập
+
+Mỗi lô lưu tên file, người nhập, thời gian, nguồn, cấu hình cột và kết quả từng dòng: mới, trùng/đã khớp, chờ xử lý hoặc lỗi. Tổng các nhóm phải bằng số dòng dữ liệu đã đọc. Có thể tải danh sách lỗi để sửa và nhập lại.
+
+Nếu lỗi giữa chừng, hệ thống hiển thị số dòng đã xử lý, chưa xử lý và cho tiếp tục an toàn; không yêu cầu người dùng đoán lô đã được lưu hay chưa. Quản lý có thể hủy các bản ghi mới của lô nếu chưa phát sinh nghiệp vụ; bản ghi đã có chăm sóc phải được xử lý có kiểm soát và lưu dấu vết.
+
+7. XÁC NHẬN NGÀY ĐI LÀM VÀ MỐC TRÊN 7 NGÀY
+
+7.1. Quy ước
+
+“Trên 7 ngày” nghĩa là số ngày thực tế đi làm được xác nhận lớn hơn 7; với đơn vị ngày nguyên, mốc đạt từ 8 ngày. Một ngày đi làm được hiểu theo quy tắc đơn vị tiếp nhận đã thống nhất; quy định cách xử lý ca đêm, nửa ngày hoặc ngày thử việc trước khi chạy thật. CRM không suy ra số ngày thực tế chỉ từ ngày nhận việc.
+
+7.2. Dữ liệu xác nhận
+
+CSKH ghi nhận: ngày kiểm tra, tổng số ngày đã đi làm tính đến ngày kiểm tra, còn đang làm hay đã nghỉ, người xác nhận và ghi chú/căn cứ. Chấp nhận thông tin do người lao động hoặc điều phối cung cấp theo chính sách công ty; loại căn cứ được lưu rõ.
+
+Giá trị xác nhận là một ảnh chụp tại thời điểm kiểm tra. Hôm sau hệ thống không tự cộng vào giá trị đã xác nhận. Nếu hiển thị ước tính, phải có nhãn riêng và dựa trên lịch đơn vị được cấu hình; chưa có lịch thì chỉ hiển thị số ngày lịch kể từ bắt đầu.
+
+7.3. Điều kiện ghi nhận mốc
+
+Mốc được tạo khi CSKH xác nhận số ngày thực tế >7 và người lao động còn làm tại thời điểm đó. Nếu ghi nhận muộn sau khi đã nghỉ, cần có căn cứ về việc đã vượt mốc trong thời gian làm và quản lý xác nhận; không tự suy ra từ ngày nghỉ.
+
+Mỗi lần nhận việc chỉ có một mốc đạt đang có hiệu lực. Lưu thời điểm xác nhận mốc, người xác nhận và ngày thực tế đạt nếu biết chắc. Ghi nhận lại không tạo thêm thành tích. Nếu xác nhận sai, quản lý điều chỉnh có lý do; báo cáo được tính lại và giữ dấu vết.
+
+7.4. Hàng đợi theo dõi
+
+Khi nhận việc, CSKH phải có lịch gọi sau nhận việc và ngày dự kiến kiểm tra mốc phù hợp lịch làm dự kiến. Hệ thống nhắc việc khi đến hạn; không tự công nhận mốc vì chưa có báo nghỉ.
+
+Chia rõ: đang theo dõi/chưa đến hạn; đến hạn chưa xác minh; đã xác nhận đạt; đã xác nhận nghỉ trước mốc; và nghỉ nhưng chưa đủ căn cứ kết luận. Nhóm cuối phải tiếp tục nằm trong danh sách cần xác minh.
+
+8. CÁC MÀN HÌNH CHÍNH
+
+8.1. Tổng quan quản lý
+Thẻ số liệu, bảng từng nhân viên, phễu tuyển dụng, so sánh nguồn, xu hướng hoạt động và danh sách cần xử lý. Lọc thời gian, nhóm/nhân viên, nguồn/chiến dịch, CTV và đơn vị tiếp nhận.
+
+8.2. Không gian làm việc CSKH
+Các tab tác vụ trong ngày; tìm tên/SĐT; bộ lọc và danh sách phân trang. Mở hồ sơ bằng khung trượt để ghi nhật ký nhanh, cập nhật lịch hẹn và công việc mà không mất bộ lọc hiện tại.
+
+8.3. Hồ sơ người lao động
+Thông tin liên hệ, nguồn ban đầu, đợt hiện tại và lịch sử các đợt; dòng thời gian; lịch phỏng vấn/nhận việc; xác nhận ngày đi làm và lịch sử phân công.
+
+8.4. Nhập dữ liệu
+Chọn file -> sheet/cột -> nguồn/phân công -> xem trước -> xác nhận -> báo cáo kết quả và danh sách lỗi.
+
+8.5. Lịch và công việc
+Lịch gọi lại, phỏng vấn, nhận việc và kiểm tra sau nhận việc; danh sách đến hạn/quá hạn; hoàn thành, dời hoặc hủy có lý do.
+
+8.6. Theo dõi nhận việc
+Danh sách đang làm, lần xác nhận gần nhất, số ngày đã xác nhận, ngày dự kiến kiểm tra, mốc đã đạt, ngày/lý do nghỉ. Bộ lọc riêng cho trường hợp cần xác minh.
+
+8.7. Quản lý đội ngũ và danh mục
+Tài khoản, quyền, phân công/chuyển hồ sơ, nguồn, chiến dịch, CTV, KCN, nhà máy/đơn vị và các cấu hình được phép.
+
+8.8. Báo cáo và lịch sử nhập
+Báo cáo hoạt động, kết quả tuyển dụng, kết quả giữ chân, nguồn; xuất Excel theo cùng bộ lọc và quyền; lịch sử lô nhập và điều chỉnh quan trọng.
+
+9. DASHBOARD VÀ TỪ ĐIỂN CHỈ SỐ
+
+9.1. Nguyên tắc đếm
+
+Mỗi chỉ số phải có đơn vị đếm, sự kiện thời gian, bộ lọc nguồn, quy tắc gắn nhân viên và danh sách đối soát. Phân biệt người lao động duy nhất, đợt chăm sóc, lượt liên hệ, lịch hẹn và lần nhận việc. Cùng người tuyển lại hai lần có thể tạo hai kết quả nhận việc nhưng vẫn là một người lao động duy nhất.
+
+Tách số phát sinh trong kỳ khỏi số tồn tại thời điểm xem. Các thẻ tồn như “đang làm” không bị diễn giải là số nhận việc mới trong khoảng ngày đang lọc. Mọi thẻ hiển thị rõ “trong kỳ” hoặc “tại thời điểm”.
+
+9.2. Hoạt động và tồn việc
+
+- Hồ sơ mới trong kỳ: số worker_id được tạo lần đầu trong kỳ; nhập trùng không tăng.
+- Đợt tiếp nhận trong kỳ: số care_cycle_id mở trong kỳ; có thể gồm tuyển mới và chăm sóc lại.
+- Người đã liên hệ trong kỳ: số worker_id khác nhau có ít nhất một nhật ký liên hệ trong kỳ.
+- Lượt chăm sóc trong kỳ: số nhật ký liên hệ hợp lệ theo thời điểm liên hệ; sửa ghi chú không tăng.
+- Liên hệ thành công: số lượt có kết quả trao đổi được; kèm số người riêng biệt nếu hiển thị.
+- Chưa liên hệ: số đợt đang phụ trách chưa có nhật ký liên hệ; không lấy tổng SĐT trừ lượt gọi.
+- Quá hạn: số công việc chưa hoàn thành có hạn nhỏ hơn thời điểm xem, loại công việc đã hủy.
+- Tỷ lệ hoàn thành đúng hạn: số việc hoàn thành trước/đúng hạn chia số việc đến hạn trong kỳ, loại việc hủy có lý do; việc chưa hoàn thành vẫn ở mẫu số.
+
+9.3. Phỏng vấn và nhận việc
+
+- Lịch phỏng vấn mới: số lịch được tạo trong kỳ; đổi ngày cùng lịch không tính thêm lịch mới.
+- Lịch phỏng vấn diễn ra trong kỳ: theo ngày giờ hẹn hiện có; tách lịch hủy.
+- Phỏng vấn thực tế: theo thời điểm đã tham dự được xác nhận; tách đạt và không đạt.
+- Hẹn nhận việc: theo ngày dự kiến; không cộng vào nhận việc thực tế.
+- Nhận việc mới: số lần nhận việc có ngày bắt đầu thực tế trong kỳ.
+- Đã xác nhận đạt >7 ngày trong kỳ: số lần nhận việc có sự kiện xác nhận mốc đầu tiên có hiệu lực trong kỳ. Ghi nhận thêm ngày đạt thực tế nếu có, không trộn hai loại ngày.
+- Hiện đang làm và đã đạt >7 ngày: số lần nhận việc đang hoạt động tại thời điểm xem, đã có mốc hợp lệ.
+- Đã từng đạt >7 ngày: giữ cả người sau đó nghỉ; dùng cho kết quả lịch sử.
+
+9.4. Hai nhóm tỷ lệ cần tách
+
+A. Chuyển đổi từ tiếp nhận đến kết quả: chọn cùng một nhóm đợt được mở trong khoảng thời gian xác định, lấy số đợt trong nhóm đã đạt mốc chia tổng số đợt của nhóm, tính đến ngày chốt báo cáo. Đây là tỷ lệ theo đợt, không gọi là tỷ lệ SĐT duy nhất. Phải ghi rõ nhóm còn đang xử lý.
+
+B. Kết quả giữ chân sau nhận việc: chọn cùng nhóm lần nhận việc theo ngày bắt đầu thực tế. Mỗi lần nằm đúng một nhóm tại ngày chốt:
+  A = đã có xác nhận đạt >7 ngày, kể cả đã nghỉ sau mốc;
+  B = đã có xác nhận nghỉ trước khi đạt mốc;
+  C = còn theo dõi, chưa đến ngày kiểm tra mốc dự kiến;
+  D = đã đến hạn chưa xác minh, hoặc dữ liệu chưa đủ kết luận.
+  Tổng nhóm N = A + B + C + D.
+
+Dashboard hiển thị cả bốn nhóm. Tỷ lệ đã có kết luận = (A+B)/N. Có thể xem A/(A+B) với nhãn “tỷ lệ đạt trong nhóm đã có kết luận”, luôn kèm số lượng đã có kết luận và tỷ lệ bao phủ; không coi đó là tỷ lệ cuối cùng của toàn nhóm. Chỉ chốt tỷ lệ giữ chân toàn nhóm A/N khi C và D bằng 0. Mẫu số bằng 0 hiển thị “chưa xác định”, không hiển thị 0% như kết quả thất bại.
+
+Bộ lọc nhân viên của báo cáo nhóm nhận việc mặc định dùng người phụ trách được lưu tại lúc nhận việc, áp dụng đồng nhất cho N và cả A/B/C/D. Nếu chuyển CSKH trong quá trình theo dõi, báo cáo thành tích mốc >7 có thể ghi nhận người phụ trách lúc xác nhận theo mục 9.5, nhưng không dùng người đó để đổi tử số trong cohort của người nhận việc ban đầu. Hai báo cáo phải có nhãn gắn nhân viên rõ ràng.
+
+Ví dụ 14 người đạt trên 20 người nhận việc cho kết quả 70% chỉ khi cùng nhóm, đã kết luận đầy đủ; 14 trên 200 đợt tiếp nhận là 7% chuyển đổi từ tiếp nhận. Hai số không thay thế nhau.
+
+9.5. Quy tắc ghi nhận nhân viên và nguồn
+
+Hoạt động thuộc người thực hiện nhật ký. Công việc tồn thuộc người hiện phụ trách. Kết quả phỏng vấn/nhận việc/mốc >7 thuộc người chịu trách nhiệm tại thời điểm kết quả, được lưu trên sự kiện. Chuyển hồ sơ không đổi người được ghi nhận trước đó.
+
+Nguồn báo cáo kết quả mặc định theo nguồn của đợt. Chỉnh sai nguồn phải có quyền và lý do; báo cáo có dấu vết điều chỉnh. Không tự ghi đè nguồn do nhập lại file.
+
+9.6. Bảng chi tiết từng CSKH
+
+Các cột chính: đợt đang phụ trách; chưa liên hệ; số người đã liên hệ trong kỳ; lượt chăm sóc; lượt thành công; việc đến hạn/quá hạn; lịch phỏng vấn mới; phỏng vấn thực tế; nhận việc mới; đang theo dõi mốc; đến hạn chưa xác minh; đạt >7 trong kỳ.
+
+Kết quả theo nhóm nhận việc và tỷ lệ giữ chân đặt trong tab/báo cáo riêng để giữ đúng mẫu số. Cột tỷ lệ phải mở được cả tử số, mẫu số và nhóm chưa có kết luận.
+
+9.7. Khối trực quan và đối soát
+
+Biểu đồ phễu dùng cùng nhóm đợt; biểu đồ nguồn dùng cùng đơn vị đếm và cách gắn nguồn; xu hướng hoạt động theo ngày dùng cùng múi giờ. Mỗi con số mở đúng danh sách cấu thành với cùng quyền, bộ lọc và ngày chốt. Báo cáo xuất phải khớp danh sách này.
+
+10. MÔ HÌNH DỮ LIỆU VÀ KIẾN TRÚC
+
+10.1. Các thực thể tối thiểu
+
+- User, Role, Permission: tài khoản, vai trò và quyền.
+- Worker, WorkerPhone: hồ sơ, nguồn tiếp nhận ban đầu, số liên hệ gốc/chuẩn hóa và tình trạng ngừng liên hệ.
+- CareCycle: đợt chăm sóc, người phụ trách, nguồn/chiến dịch, tiến trình và kết quả đóng đợt.
+- ContactLog: hoạt động tự báo cáo và các mốc thời gian.
+- FollowUpTask: công việc, hạn xử lý và kết quả hoàn thành.
+- InterviewAppointment: lịch, lần dời lịch và kết quả phỏng vấn.
+- JoiningAppointment: lịch hẹn nhận việc, đơn vị dự kiến, lịch sử dời/hủy, kết quả và liên kết lần nhận việc nếu có.
+- Placement: ngày bắt đầu thực tế, đơn vị tiếp nhận, người phụ trách được lưu tại lúc bắt đầu, tình trạng và ngày nghỉ.
+- WorkdayConfirmation: các lần xác nhận số ngày và tình trạng làm việc.
+- MilestoneEvent: kết quả >7 ngày có hiệu lực, người được ghi nhận và lịch sử điều chỉnh.
+- ImportBatch, ImportRow: thông tin lô nhập và kết quả từng dòng.
+- AssignmentHistory, AuditEvent: phân công và thay đổi quan trọng.
+- Source, Campaign, Referrer, IndustrialPark, ReceivingCompany: các danh mục CRM.
+
+10.2. Quan hệ dữ liệu
+
+Worker 1 -> nhiều CareCycle.
+Worker 1 -> nhiều WorkerPhone.
+CareCycle 1 -> nhiều ContactLog, FollowUpTask, InterviewAppointment, JoiningAppointment và AssignmentHistory.
+CareCycle 1 -> 0 hoặc 1 Placement.
+JoiningAppointment 1 -> 0 hoặc 1 Placement; Placement có thể liên kết 0 hoặc 1 lịch hẹn nguồn.
+Placement 1 -> nhiều WorkdayConfirmation.
+Placement 1 -> 0 hoặc 1 MilestoneEvent đang có hiệu lực, kèm lịch sử thay đổi.
+ImportBatch 1 -> nhiều ImportRow; mỗi dòng liên kết hồ sơ/đợt đã tạo hoặc khớp nếu xử lý thành công.
+User liên kết các hoạt động theo người thực hiện, người phụ trách và người được ghi nhận kết quả.
+
+10.3. Các ràng buộc nghiệp vụ
+
+- Một hồ sơ tối đa một đợt đang hoạt động theo quy tắc bản đầu; ngoại lệ phải được thiết kế có chủ đích trước khi mở.
+- Một đợt có đúng một người chịu trách nhiệm hiện tại hoặc nằm ở hàng đợi chưa phân công.
+- Số chuẩn hóa đang nhận diện một hồ sơ thông thường không tạo thêm hồ sơ khi nhập lặp; ngoại lệ dùng chung số phải qua xử lý xung đột.
+- Ngày bắt đầu thực tế không ở tương lai; ngày nghỉ không trước ngày bắt đầu. Ngày hẹn có thể ở tương lai.
+- Số ngày được xác nhận là giá trị hợp lệ. Với đơn vị ngày nguyên, ngày nhận việc chỉ được tính là ngày thứ nhất nếu có đi làm thực tế; giới hạn trên bằng số ngày lịch từ ngày bắt đầu đến ngày kiểm tra, tính cả hai đầu. Ngày kiểm tra không ở tương lai. Không cộng hai ca cùng ngày thành hai ngày; cách xử lý nửa ngày được cấu hình trước vận hành.
+- Xác nhận giảm số ngày so với lần trước phải có lý do đính chính; không âm thầm thay đổi lịch sử.
+- Nhắc việc và mốc không được nhân đôi khi tác vụ chạy lại.
+
+10.4. Công nghệ đề xuất
+
+Một ứng dụng Next.js và TypeScript có giao diện, API nghiệp vụ và dashboard trong cùng codebase. PostgreSQL được dùng từ kiểm thử tích hợp đến vận hành; ORM và thư viện giao diện/đọc Excel được chọn, khóa phiên bản sau khi thử bộ file mẫu và môi trường triển khai.
+
+Danh sách dùng phân trang, tìm kiếm và lọc tại máy chủ; có chỉ mục theo SĐT chuẩn hóa, người phụ trách, trạng thái, hạn xử lý và các mốc báo cáo. Không tải toàn bộ hồ sơ và nhật ký xuống trình duyệt để lọc.
+
+Xử lý nhập và tạo nhắc việc có tiến trình, thử lại và ghi nhận kết quả trong cùng hệ thống CRM. Tác vụ nền hoặc lịch chạy sử dụng cùng quy tắc dữ liệu; không hình thành backend CRM thứ hai. Chạy nhắc việc khi người dùng đóng trình duyệt; không phụ thuộc vào việc mở dashboard.
+
+10.5. Bảo vệ và vận hành dữ liệu
+
+Đăng nhập và phiên truy cập an toàn; mật khẩu được băm; kết nối HTTPS; kiểm tra quyền tại máy chủ; bí mật cấu hình không nằm trong mã nguồn. Dữ liệu cá nhân chỉ hiển thị/xuất theo nhu cầu công việc và phạm vi được cấp.
+
+Lưu thời điểm sự kiện theo chuẩn UTC, hiển thị theo UTC+7; ngày nghiệp vụ dạng ngày như ngày bắt đầu làm được xử lý riêng để không lệch ngày do múi giờ. Có log lỗi và trạng thái tác vụ nhập/nhắc việc để người vận hành phát hiện lỗi.
+
+Đề xuất sao lưu cơ sở dữ liệu hằng ngày, giữ tối thiểu 30 ngày và kiểm thử khôi phục trước vận hành. Mục tiêu ban đầu: mất tối đa 24 giờ dữ liệu khi sự cố, khôi phục trong 1 ngày làm việc; điều chỉnh theo hạ tầng, chi phí và yêu cầu doanh nghiệp. File nhập được lưu theo chính sách thời hạn do quản lý quy định, không để tệp tải lên truy cập công khai.
+
+11. QUY MÔ THIẾT KẾ VÀ YÊU CẦU CHẤT LƯỢNG
+
+Giả định thử nghiệm ban đầu: 20 người dùng đồng thời, 100.000 hồ sơ, 1.000.000 nhật ký và lô nhập tối đa 10.000 dòng/10 MB. Đây là bộ tải đề xuất để đo, chưa phải quy mô thực tế đã xác nhận hoặc cam kết SLA.
+
+Mục tiêu đề xuất để đo sau bản thử: phân vị 95 của thời gian phản hồi danh sách/tìm kiếm không quá 3 giây, dashboard không quá 5 giây trên hạ tầng đã chọn và bộ tải nêu trên. Báo cáo kiểm thử ghi rõ cấu hình máy chủ, dữ liệu, thao tác và điều kiện đo; đội thực hiện xác nhận các mục tiêu này trong Giai đoạn 1 trước khi dùng làm điều kiện nghiệm thu. Nhập file phải có tiến trình và trạng thái kết quả, không khóa toàn bộ giao diện.
+
+Giao diện tiếng Việt, nhãn trạng thái rõ, phân biệt ngày dự kiến/thực tế và ngày ước tính/đã xác nhận. Thao tác lưu có phản hồi, tránh gửi lặp; lỗi chỉ rõ cách khắc phục và không làm mất nội dung đang nhập. Hỗ trợ dùng bàn phím và độ tương phản dễ đọc.
+
+12. LỘ TRÌNH TRIỂN KHAI VÀ SẢN PHẨM BÀN GIAO
+
+Giai đoạn 1 - Chốt nghiệp vụ và thiết kế
+
+Thu thập file mẫu của các nguồn, xác định số nhân viên/nhóm, cách phân công, quy ước ngày đi làm và nguồn xác nhận. Hoàn thiện luồng trạng thái, ma trận quyền, mô hình dữ liệu, từ điển KPI, bộ kiểm thử và bản thiết kế các màn hình chính.
+
+Đầu ra: đặc tả nghiệp vụ, ERD, ma trận quyền, định nghĩa chỉ số, mẫu nhập và bản giao diện được rà soát với người sử dụng. Những cấu hình chưa biết được ghi vào danh sách quyết định, không tự suy đoán khi ảnh hưởng KPI.
+
+Giai đoạn 2 - Nền tảng và tiếp nhận dữ liệu
+
+Xây đăng nhập/phân quyền, danh mục, hồ sơ, đợt chăm sóc, nhập Excel/CSV, chống trùng, lịch sử nhập, phân công và danh sách làm việc cơ bản.
+
+Đầu ra: nhập dữ liệu thực tế và phân công an toàn; xử lý được lỗi, trùng, nhập lặp và hai người nhập đồng thời; quyền trên hồ sơ được kiểm tra tại máy chủ.
+
+Giai đoạn 3 - Chăm sóc và kết quả tuyển dụng
+
+Xây nhật ký, công việc, lịch gọi, phỏng vấn, hẹn/nhận việc thực tế, xác nhận ngày làm, mốc >7, nghỉ việc và tuyển lại. Cài tác vụ nhắc việc và lưu lịch sử chỉnh sửa.
+
+Đầu ra: chạy được trọn vòng đời với dữ liệu thử, giữ được lịch sử khi chuyển người phụ trách và tuyển lại; không tự công nhận mốc thiếu xác nhận.
+
+Giai đoạn 4 - Dashboard và đối soát
+
+Xây thẻ số liệu, bảng nhân viên, báo cáo nguồn và nhóm nhận việc, biểu đồ cùng nhóm dữ liệu, xem danh sách cấu thành và xuất Excel.
+
+Đầu ra: mọi chỉ số khớp danh sách, công thức và quyền đã định; nhóm chưa có kết luận được thể hiện rõ; báo cáo lịch sử không bị thay đổi do chuyển chủ sở hữu.
+
+Giai đoạn 5 - Nghiệm thu và vận hành
+
+Kiểm thử toàn trình, quyền, đồng thời, tải và khôi phục sao lưu. Chạy thí điểm với một nhóm CSKH và một phần dữ liệu thật; sửa lỗi, hướng dẫn, nhập dữ liệu chính thức có đối soát và theo dõi sau triển khai.
+
+Đầu ra: biên bản kiểm thử, tài liệu hướng dẫn, mã nguồn và cấu hình triển khai, hướng dẫn sao lưu/khôi phục, danh sách tài khoản/quyền, quy trình hỗ trợ và bàn giao người vận hành.
+
+Thời gian đề xuất ban đầu khoảng 5-7 tuần nếu có một lập trình viên full stack làm chính, người kiểm thử tham gia và đầu mối nghiệp vụ phản hồi thường xuyên. Đây là ước lượng lập kế hoạch; đội thực hiện xác nhận lại sau Giai đoạn 1, đặc biệt khi có dữ liệu cũ cần làm sạch hoặc hạ tầng có yêu cầu riêng.
+
+13. BỘ TIÊU CHÍ NGHIỆM THU
+
+NT01. Nhập bộ file mẫu .xlsx/.xls/.csv; nhận diện đúng hoặc yêu cầu chọn lại cột khi chưa chắc.
+NT02. Xử lý số +84, mất 0, dấu phân cách, nhiều số trong ô; giữ giá trị gốc và báo trường hợp không hợp lệ.
+NT03. File nhiều sheet, tiêu đề không ở dòng đầu, mã số dễ nhầm SĐT được kiểm tra bằng xem trước.
+NT04. Tổng số dòng mới, trùng/khớp, chờ xử lý và lỗi bằng số dòng dữ liệu đã đọc; tải được dòng lỗi.
+NT05. Nhập lại file không tạo hồ sơ/đợt ngoài ý muốn, không ghi đè nguồn, người phụ trách hoặc lịch sử.
+NT06. Hai người nhập cùng số đồng thời vẫn tuân thủ ràng buộc chống trùng; bấm lưu hai lần hoặc gửi lại sau lỗi mạng không nhân đôi.
+NT07. Hồ sơ đã nghỉ chỉ mở đợt mới khi chủ động chọn; xem lại đầy đủ đợt trước và nguồn gốc ban đầu.
+NT08. Chuyển người phụ trách lưu lịch sử, chuyển đúng việc chưa hoàn thành và giữ tác giả/kết quả lịch sử.
+NT09. Nhật ký có đủ hai thời điểm liên hệ và nhập; sửa ghi chú không tăng lượt; nhập bù được phân kỳ đúng.
+NT10. Việc đến hạn/quá hạn hiển thị đúng; dời/hủy/hoàn thành không tạo nhắc trùng; ngừng liên hệ bị chặn khỏi hàng đợi thông thường.
+NT11. Dời hoặc không đến phỏng vấn không được tính là đã phỏng vấn; lịch hẹn nhận việc không được tính là đã nhận việc.
+NT12. Nhận việc, nghỉ, tuyển lại/chuyển nhà máy giữ đúng từng lần và không cộng dồn số ngày.
+NT13. Xác nhận 7 ngày không đạt >7; xác nhận 8 ngày và tình trạng làm việc hợp lệ tạo đúng một mốc.
+NT14. Ước tính vượt 7 hoặc không có báo nghỉ không tự tạo kết quả đã xác nhận; số đã xác nhận không tự tăng ngày hôm sau.
+NT15. Nghỉ sau khi đạt mốc vẫn giữ thành tích; sửa sai mốc có lý do và đối soát được trước/sau.
+NT16. Báo cáo nhóm nhận việc có A+B+C+D=N; hồ sơ chưa kết luận không bị coi là thất bại; mẫu số 0 hiển thị chưa xác định.
+NT17. Tử số, mẫu số, nguồn, kỳ báo cáo và nhân viên của từng KPI khớp danh sách chi tiết; bộ dữ liệu ví dụ cho đúng 7% và 70% trong đúng ngữ cảnh. Chuyển CSKH giữa nhận việc và đạt mốc không làm lệch nhân viên của tử/mẫu số trong báo cáo nhóm nhận việc.
+NT18. CSKH không đọc/sửa/xuất ngoài quyền bằng giao diện hoặc truy cập trực tiếp; thông tin hồ sơ trùng của người khác được giới hạn.
+NT19. Xuất Excel khớp bộ lọc/quyền và có nhật ký; văn bản xuất không trở thành công thức ngoài ý muốn.
+NT20. Chạy tải theo quy mô thử đã thống nhất, ghi số đo; nhắc việc vẫn chạy khi đóng trình duyệt; lỗi tác vụ có thể kiểm tra và thử lại an toàn.
+NT21. Khôi phục bản sao lưu sang môi trường thử, đối soát hồ sơ, các đợt, nhật ký, mốc và quyền.
+NT22. Nhóm thí điểm xử lý trọn vẹn ít nhất các kịch bản: không nghe máy -> hẹn lại; phỏng vấn dời; không đến nhận việc; nhận việc -> đạt mốc -> nghỉ -> tuyển lại; chuyển người phụ trách giữa quá trình.
+
+Điều kiện đưa vào sử dụng: không còn lỗi gây mất/trùng dữ liệu, vượt quyền hoặc sai kết quả KPI; các tình huống nghiệp vụ chính đã được đầu mối Marketing/CSKH kiểm tra; sao lưu/khôi phục và bàn giao vận hành đã hoàn tất. Các lỗi giao diện nhỏ còn lại phải có danh sách, người chịu trách nhiệm và thời hạn xử lý được ghi nhận.
+
+14. CÁC THÔNG TIN CẦN CHỐT Ở GIAI ĐOẠN KHỞI ĐỘNG
+
+- Số nhân viên, cơ cấu nhóm, phạm vi xem dữ liệu và người có quyền xuất.
+- Bộ file mẫu thực tế, số lượng hồ sơ cũ, tần suất nhập và chất lượng SĐT.
+- Cách phân công nguồn tự khai thác, quy tắc chia đều và xử lý xung đột cùng số.
+- Quy ước một ngày đi làm, nguồn xác nhận, lịch theo dõi và ngày dự kiến kiểm tra mốc ở từng đơn vị.
+- Cách ghi nhận người chịu trách nhiệm tại các mốc và quy trình điều chỉnh kết quả sai.
+- Danh sách nhà máy/KCN, chiến dịch, CTV và các trường thông tin cần thiết cho tuyển dụng.
+- Người cung cấp hạ tầng, người vận hành, chính sách lưu file/sao lưu và người hỗ trợ sau triển khai.
+
+Các mục này là đầu vào của Giai đoạn 1. Kế hoạch hiện tại đủ làm cơ sở bắt đầu thiết kế, đồng thời chỉ rõ nơi cần xác nhận để tránh đưa giả định chưa thống nhất vào dữ liệu chính thức.
+
+TÀI LIỆU KỸ THUẬT THAM CHIẾU
+
+Next.js Authentication and Authorization: https://nextjs.org/docs/app/guides/authentication
+PostgreSQL Constraints: https://www.postgresql.org/docs/current/ddl-constraints.html
+Ngày tham chiếu: 28 tháng 11 năm 2026. Đây là nguồn kiểm tra nguyên tắc phân quyền và ràng buộc dữ liệu; phiên bản công nghệ cụ thể được chốt trong thiết kế kỹ thuật.

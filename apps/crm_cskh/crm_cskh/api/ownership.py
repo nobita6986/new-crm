@@ -21,6 +21,11 @@ def _require_owner_permission(user=None):
 	raise Forbidden("Transferring a customer requires the CRM Admin business role.")
 
 
+def _require_reassign_permission(user=None):
+	"""Allow Admin system-wide or a Sales Manager anchored in `CRM Sales Hierarchy` (`F-NT22-PREP-02`)."""
+	ownership._require_actor_permission(user or frappe.session.user, ownership.REASSIGN)
+
+
 def _can_read_private_history_reason(user: str) -> bool:
 	"""True when `user` has `permlevel = 1` read access on `CSKH Assignment History` (`F-P2-01`)."""
 	if user == "Administrator":
@@ -66,7 +71,7 @@ def assign(work_item=None, target_user=None, reason=None, request_id=None):
 def reassign(work_item=None, expected_owner=None, target_user=None, reason=None, request_id=None):
 	"""Transfer a work item to another owner."""
 	actor = frappe.session.user
-	_require_owner_permission(actor)
+	_require_reassign_permission(actor)
 	if not work_item or not target_user:
 		raise InvalidRequest("The work item and the target user are required.")
 	try:

@@ -45,8 +45,8 @@
    "fieldname": "target_workdays",
    "fieldtype": "Int",
    "label": "Target Workdays",
-   "default": "7",
-   "description": "Số ngày công đi làm tối thiểu để chốt nghiệm thu chăm sóc (mặc định 7 ngày công)."
+   "default": "8",
+   "description": "Số ngày công đi làm thực tế tối thiểu để chốt nghiệm thu mốc Trên 7 ngày (bắt buộc >= 8 ngày công)."
   },
   {
    "fieldname": "allow_self_sourced",

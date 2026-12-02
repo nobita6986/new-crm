@@ -32,3 +32,7 @@ crm_cskh.patches.v4_0.worker_care_workspace
 
 # KCN Marketing self-sourced worker intake, factory profile, and 7-workday acceptance funnel.
 crm_cskh.patches.v5_0.kcn_worker_care_7days
+
+# CRM Marketing v6 lifecycle: multi-format import reconciliation, interview/joining/placement
+# separation, >=8-day confirmed workday milestone, legacy 7-day freeze, and cohort reporting.
+crm_cskh.patches.v6_0.marketing_crm_lifecycle

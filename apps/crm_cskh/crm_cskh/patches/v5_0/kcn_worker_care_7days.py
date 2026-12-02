@@ -31,7 +31,7 @@ def ensure_self_sourced_default_campaign() -> str | None:
 		"conversion_outcome_codes": "completed_7_days,converted",
 	}
 	if frappe.db.has_column("CSKH Campaign", "target_workdays"):
-		payload["target_workdays"] = 7
+		payload["target_workdays"] = 8
 	if frappe.db.has_column("CSKH Campaign", "allow_self_sourced"):
 		payload["allow_self_sourced"] = 1
 
@@ -68,7 +68,6 @@ def backfill_worker_stages() -> None:
 		"""
 		update `tabCSKH Work Item`
 		set `worker_stage` = case
-			when `status` = 'closed' and coalesce(`workdays_completed`, 0) >= 7 then 'completed_7_days'
 			when `status` = 'closed' then 'stopped'
 			when `status` in ('assigned', 'in_progress', 'on_hold') and coalesce(`workdays_completed`, 0) > 0 then 'working_care'
 			when `status` in ('assigned', 'in_progress', 'on_hold') and `interview_date` is not null then 'interview_scheduled'

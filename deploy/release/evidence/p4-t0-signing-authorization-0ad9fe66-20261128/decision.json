@@ -1,0 +1,69 @@
+{
+  "schema_version": "cskh-t0-scoped-signing-authorization-v1",
+  "decision_date_local": "2026-11-28",
+  "decision_owner": "T0, under delegated project-owner authority",
+  "status": "AUTHORIZED_SCOPE_PREPARED_NOT_EXECUTED",
+  "repository": "nobita6986/new-crm",
+  "candidate": {
+    "dispatch_branch": "codex/worker-care-marketing",
+    "built_source_sha": "9e214407d334b1c40efe0971068f5eaf2e0a894f",
+    "main_merge_sha": "01360fe8edd76c5df61040c561e971af9bcdde70",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:0ad9fe6679100c2a45f880e73f1bdee1276f8210bc3544ec64d03ecd0aec4f37",
+    "oci_config_image_id": "sha256:3afaa9c8ec96a4876947733be332e8c49df74467bef14ffc4acef646916241c0",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931"
+  },
+  "appointments": {
+    "environment_configurator": { "login": "nobita6986", "github_user_id": 244050686 },
+    "key_custody_responsibility": { "login": "nobita6986", "github_user_id": 244050686 },
+    "required_reviewer": { "login": "nobita6986", "github_user_id": 244050686 },
+    "workflow_dispatcher": { "login": "duongltvp95-lang", "github_user_id": 331290067 },
+    "human_acceptance_status": "NOT_OBSERVED_APPOINTMENT_ONLY",
+    "custody_transfer_receipt": null,
+    "note": "Appointment assigns responsibility; it does not assert human acceptance, possession, transfer or destruction of key material."
+  },
+  "authorized_scope": {
+    "configure_protected_environments": ["registry-build", "registry-verify"],
+    "official_signing_candidate": "9e214407d334b1c40efe0971068f5eaf2e0a894f / 0ad9fe6679100c2a45f880e73f1bdee1276f8210bc3544ec64d03ecd0aec4f37",
+    "signing_execution_status": "NOT_EXECUTED_BLOCKED_ON_ADMIN_AND_MANUAL_CONTROLS",
+    "workflow": ".github/workflows/p4-release.yml",
+    "release_id": "crm-cskh-worker-care-20261128-0ad9fe66",
+    "previous_release_id_input": "",
+    "previous_release_id_manifest": null,
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "deploy_to_staging": false,
+    "official_dispatch_requires": [
+      "Configurator authenticated as nobita6986/244050686 with repository admin permission.",
+      "Both environments have exactly the designated reviewer, prevent_self_review=true, and custom branch policy allowing only codex/worker-care-marketing.",
+      "Admin bypass is disabled and its effective setting independently verified in the supported GitHub UI/API; no unsupported API field is assumed effective.",
+      "Named humans acknowledge their appointments and key custody/use responsibility is accepted through the approved protected channel.",
+      "Official key is provisioned only in registry-build by the appointed custodian; public fingerprint matches the candidate decision.",
+      "Server branch still points exactly to 9e214407d334b1c40efe0971068f5eaf2e0a894f immediately before dispatch, with existing digest and deploy_to_staging=false.",
+      "Dispatcher differs from required reviewer; approval and signed outputs are independently checked by T1C."
+    ]
+  },
+  "environment_policy": {
+    "reviewer": { "type": "User", "id": 244050686 },
+    "prevent_self_review": true,
+    "can_admins_bypass": false,
+    "can_admins_bypass_application_status": "MANUAL_UI_CONFIGURATION_AND_VERIFICATION_REQUIRED_NOT_APPLIED_BY_SCRIPT",
+    "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true },
+    "allowed_deployment_branch": "codex/worker-care-marketing",
+    "all_branches_allowed": false,
+    "registry_build_private_key_only": true,
+    "registry_verify_private_key_allowed": false
+  },
+  "excluded_actions": [
+    "This helper never loads, reads, exports or uploads private keys or custody/DPAPI files.",
+    "This helper never dispatches workflows, creates tags, pushes commits or changes application source.",
+    "No VPS, Live, UAT stop, clone/migration, Staging or Production deployment is authorized by this signing decision.",
+    "No offline signing, PR18 amendment, image rebuild/relabel or SHA-guard relaxation.",
+    "No Production approval or assertion that previous_release_id=null means initial Go-Live."
+  ],
+  "execution_record": {
+    "environments_applied": false,
+    "official_key_loaded_or_used": false,
+    "workflow_dispatched": false,
+    "manual_admin_bypass_verified": false
+  }
+}

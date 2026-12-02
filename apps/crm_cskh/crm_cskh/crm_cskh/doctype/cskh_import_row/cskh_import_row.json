@@ -1,0 +1,182 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-29 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "import_batch",
+  "row_number",
+  "row_outcome",
+  "sub_status",
+  "raw_phone",
+  "secondary_raw_phone",
+  "normalized_phone",
+  "secondary_normalized_phone",
+  "raw_name",
+  "normalized_name",
+  "error_code",
+  "error_message",
+  "warnings_json",
+  "raw_row_json",
+  "matched_lead",
+  "created_work_item",
+  "conflict_record"
+ ],
+ "fields": [
+  {
+   "fieldname": "import_batch",
+   "fieldtype": "Link",
+   "label": "Import Batch",
+   "options": "CSKH Import Batch",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "row_number",
+   "fieldtype": "Int",
+   "label": "Row Number",
+   "reqd": 1
+  },
+  {
+   "fieldname": "row_outcome",
+   "fieldtype": "Select",
+   "label": "Row Outcome",
+   "options": "new_created\nmatched_existing\npending_conflict\nerror",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "sub_status",
+   "fieldtype": "Data",
+   "label": "Sub Status"
+  },
+  {
+   "fieldname": "raw_phone",
+   "fieldtype": "Data",
+   "label": "Raw Phone"
+  },
+  {
+   "fieldname": "secondary_raw_phone",
+   "fieldtype": "Data",
+   "label": "Secondary Raw Phone"
+  },
+  {
+   "fieldname": "normalized_phone",
+   "fieldtype": "Data",
+   "label": "Normalized Phone",
+   "search_index": 1
+  },
+  {
+   "fieldname": "secondary_normalized_phone",
+   "fieldtype": "Data",
+   "label": "Secondary Normalized Phone"
+  },
+  {
+   "fieldname": "raw_name",
+   "fieldtype": "Data",
+   "label": "Raw Name"
+  },
+  {
+   "fieldname": "normalized_name",
+   "fieldtype": "Data",
+   "label": "Normalized Name"
+  },
+  {
+   "fieldname": "error_code",
+   "fieldtype": "Data",
+   "label": "Error Code"
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Small Text",
+   "label": "Error Message"
+  },
+  {
+   "fieldname": "warnings_json",
+   "fieldtype": "Small Text",
+   "label": "Warnings JSON"
+  },
+  {
+   "fieldname": "raw_row_json",
+   "fieldtype": "Long Text",
+   "label": "Raw Row JSON"
+  },
+  {
+   "fieldname": "matched_lead",
+   "fieldtype": "Link",
+   "label": "Matched Lead",
+   "options": "CRM Lead"
+  },
+  {
+   "fieldname": "created_work_item",
+   "fieldtype": "Link",
+   "label": "Created Work Item",
+   "options": "CSKH Work Item"
+  },
+  {
+   "fieldname": "conflict_record",
+   "fieldtype": "Link",
+   "label": "Conflict Record",
+   "options": "CSKH Phone Conflict"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "CRM CSKH",
+ "name": "CSKH Import Row",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

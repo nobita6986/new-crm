@@ -232,6 +232,8 @@ def _close_work_item_in_tx(
 	}
 	if frappe.db.has_column("CSKH Work Item", "owner_at_close"):
 		wi_updates["owner_at_close"] = old_owner
+	if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+		wi_updates["active_lead_lock"] = None
 	if extra_wi_fields:
 		wi_updates.update(extra_wi_fields)
 	frappe.db.set_value("CSKH Work Item", work_item_val, wi_updates, update_modified=True)
@@ -272,6 +274,12 @@ def record_attempt(
 	outcome_val = (parse_optional_str(outcome_code, "Mã kết quả không hợp lệ.") or "").lower()
 	if not outcome_val:
 		raise InvalidOutcome("Mã kết quả liên hệ (outcome_code) là bắt buộc.")
+	from crm_cskh.v6_models import LEGACY_DISABLED_MANUAL_OUTCOME_CODES
+
+	if outcome_val in LEGACY_DISABLED_MANUAL_OUTCOME_CODES:
+		raise OutcomeNotCompatible(
+			f"Mã kết quả '{outcome_val}' thuộc vòng đời/mốc 7 ngày cũ đã khóa; vui lòng dùng nghiệp vụ lịch hẹn, nhận việc thực tế hoặc xác nhận >= 8 ngày công."
+		)
 
 	occurred_raw = parse_optional_str(occurred_at, "Thời gian liên hệ (occurred_at) không hợp lệ.")
 	note_raw = parse_optional_str(note, "Ghi chú liên hệ không hợp lệ.")
@@ -522,13 +530,19 @@ def record_attempt(
 
 		if occurred_dt > add_to_date(now_dt, seconds=5):
 			raise InvalidFollowupTime("Thời điểm liên hệ (occurred_at) không được nằm ở tương lai.")
-		max_backdate_sec = cint(policy["allowed_backdate_minutes"]) * 60 + 5
-		if (get_datetime(now_dt) - get_datetime(occurred_dt)).total_seconds() > max_backdate_sec:
+		allow_mkt_backdate = bool(getattr(frappe.flags, "cskh_allow_marketing_backdate", False))
+		max_backdate_sec = (
+			(365 * 86400) if allow_mkt_backdate else (cint(policy["allowed_backdate_minutes"]) * 60 + 5)
+		)
+		elapsed_sec = (get_datetime(now_dt) - get_datetime(occurred_dt)).total_seconds()
+		if elapsed_sec > max_backdate_sec:
 			raise InvalidFollowupTime(
 				"Thời điểm liên hệ vượt quá khoảng lùi thời gian cho phép của chính sách."
 			)
-		if open_event.ownership_start and get_datetime(occurred_dt) < get_datetime(
-			open_event.ownership_start
+		if (
+			not allow_mkt_backdate
+			and open_event.ownership_start
+			and get_datetime(occurred_dt) < get_datetime(open_event.ownership_start)
 		):
 			raise InvalidFollowupTime(
 				"Thời điểm liên hệ không được sớm hơn thời điểm bắt đầu sở hữu hiện tại."
@@ -637,6 +651,11 @@ def record_attempt(
 			att_payload["invalid_phone_snapshot"] = 1 if outcome.get("is_invalid_phone") else 0
 		if runtime_cache.has_column("CSKH Contact Attempt", "complete_fields"):
 			att_payload["complete_fields"] = 1
+		backdate_mins = max(0, int((get_datetime(now_dt) - get_datetime(occurred_dt)).total_seconds() // 60))
+		if runtime_cache.has_column("CSKH Contact Attempt", "backdate_minutes"):
+			att_payload["backdate_minutes"] = backdate_mins
+		if runtime_cache.has_column("CSKH Contact Attempt", "is_backdated"):
+			att_payload["is_backdated"] = 1 if backdate_mins > 30 else 0
 
 		prev_att_flag = getattr(frappe.flags, "cskh_in_attempt_service", False)
 		frappe.flags.cskh_in_attempt_service = True
@@ -961,7 +980,8 @@ def close_work_item(
 		if frappe.db.has_column("CRM Lead", "cskh_do_not_contact"):
 			lead_dnc = bool(cint(frappe.db.get_value("CRM Lead", locked.lead, "cskh_do_not_contact")))
 
-		if summary["attempt_count"] == 0:
+		allow_lifecycle_close = bool(getattr(frappe.flags, "cskh_allow_lifecycle_close", False))
+		if summary["attempt_count"] == 0 and not allow_lifecycle_close:
 			if lead_dnc:
 				if not clean_reason:
 					raise NoteRequired("Đóng Work Item do DNC bắt buộc nhập lý do hoàn tất.")
@@ -977,7 +997,7 @@ def close_work_item(
 				raise OutcomeNotCompatible(
 					"Chính sách yêu cầu có ít nhất 01 nhật ký liên hệ hợp lệ trước khi đóng Work Item."
 				)
-		else:
+		elif not allow_lifecycle_close:
 			last_code = summary["last_outcome_code"]
 			if last_code:
 				last_out = frappe.db.get_value(
@@ -1022,9 +1042,17 @@ def close_work_item(
 		from crm_cskh.services.kpi_runs import schedule_post_commit_dirty_invalidation
 
 		if frappe.db.has_column("CSKH Work Item", "worker_stage"):
-			w_done = cint(frappe.db.get_value("CSKH Work Item", wi_val, "workdays_completed") or 0)
-			w_target = max(1, cint(frappe.db.get_value("CSKH Work Item", wi_val, "target_workdays") or 7))
-			close_stage = "completed_7_days" if (cat_val == "normal" and w_done >= w_target) else "stopped"
+			has_gt7d = (
+				bool(cint(frappe.db.get_value("CSKH Work Item", wi_val, "has_gt7d_milestone") or 0))
+				if frappe.db.has_column("CSKH Work Item", "has_gt7d_milestone")
+				else False
+			)
+			is_leg_7d = (
+				bool(cint(frappe.db.get_value("CSKH Work Item", wi_val, "legacy_7d_rule") or 0))
+				if frappe.db.has_column("CSKH Work Item", "legacy_7d_rule")
+				else False
+			)
+			close_stage = "completed_7_days" if (has_gt7d or is_leg_7d) else "stopped"
 			frappe.db.set_value(
 				"CSKH Work Item",
 				wi_val,
@@ -1139,6 +1167,22 @@ def reopen_work_item(
 				details={"status": locked.status},
 			)
 
+		if frappe.db.has_column("CSKH Work Item", "legacy_7d_rule") and cint(
+			frappe.db.get_value("CSKH Work Item", wi_val, "legacy_7d_rule")
+		):
+			raise InvalidRequest(
+				"Chu kỳ chăm sóc này thuộc quy tắc legacy 7 ngày công; không được mở lại trực tiếp."
+			)
+		if frappe.db.has_column("CSKH Work Item", "target_workdays"):
+			wi_tw = frappe.db.get_value("CSKH Work Item", wi_val, "target_workdays")
+			if wi_tw is not None and 0 < cint(wi_tw) < 8:
+				raise InvalidRequest(
+					"Chu kỳ chăm sóc có mốc dưới 8 ngày công; không được mở lại dưới ngưỡng 8 ngày công."
+				)
+		from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+		assert_campaign_allows_new_cycle(locked.campaign)
+
 		current_rev = cint(locked.revision or 1)
 		if exp_rev is not None and current_rev != exp_rev:
 			raise StaleWorkItem(
@@ -1232,6 +1276,8 @@ def reopen_work_item(
 			"policy_version": policy["version"],
 			"revision": next_rev,
 		}
+		if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+			reopen_updates["active_lead_lock"] = locked.lead
 		if frappe.db.has_column("CSKH Work Item", "owner_at_close"):
 			reopen_updates["owner_at_close"] = None
 		if frappe.db.has_column("CSKH Work Item", "worker_stage"):

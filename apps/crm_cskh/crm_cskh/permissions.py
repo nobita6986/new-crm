@@ -125,7 +125,7 @@ def _install_org_hierarchy_guard():
 	_ORG_HIERARCHY_GUARD_INSTALLED = True
 
 
-def _normalize_caller_permission_conditions(cskh_cond: str) -> str:
+def _normalize_caller_permission_conditions(cskh_cond: str, *, expected_doctype: str | None = None) -> str:
 	"""Ensure any prior hook condition in `DatabaseQuery.get_permission_query_conditions()` is parenthesized
 	and restricted to `cskh_cond` even on the first call before `_install_org_hierarchy_guard()` ran.
 	"""
@@ -137,6 +137,13 @@ def _normalize_caller_permission_conditions(cskh_cond: str) -> str:
 			if frame is None:
 				break
 			if frame.f_code.co_name == "get_permission_query_conditions":
+				dbq_self = frame.f_locals.get("self")
+				if (
+					expected_doctype
+					and dbq_self is not None
+					and getattr(dbq_self, "doctype", expected_doctype) != expected_doctype
+				):
+					break
 				conds = frame.f_locals.get("conditions")
 				if isinstance(conds, list):
 					for idx, item in enumerate(conds):
@@ -154,7 +161,10 @@ def lead_query_conditions(user=None, **kwargs):
 	if _is_system(user):
 		_install_org_hierarchy_guard()
 		return ""
-	return _normalize_caller_permission_conditions(_owner_scope_condition(user, "tabCRM Lead", "lead_owner"))
+	return _normalize_caller_permission_conditions(
+		_owner_scope_condition(user, "tabCRM Lead", "lead_owner"),
+		expected_doctype="CRM Lead",
+	)
 
 
 def deal_query_conditions(user=None, **kwargs):
@@ -162,7 +172,10 @@ def deal_query_conditions(user=None, **kwargs):
 	if _is_system(user):
 		_install_org_hierarchy_guard()
 		return ""
-	return _normalize_caller_permission_conditions(_owner_scope_condition(user, "tabCRM Deal", "deal_owner"))
+	return _normalize_caller_permission_conditions(
+		_owner_scope_condition(user, "tabCRM Deal", "deal_owner"),
+		expected_doctype="CRM Deal",
+	)
 
 
 def linked_lead_query_conditions(user=None, doctype=None, **kwargs):
@@ -217,27 +230,53 @@ def linked_lead_query_conditions(user=None, doctype=None, **kwargs):
 
 
 def lead_has_permission(doc, ptype, user, **kwargs):
+	user = user or frappe.session.user
 	if _is_system(user):
 		return None
 	if ptype in ("create", "write", "delete", "share", "import", "export"):
 		return False
 	if ptype in ("read", "select", "email", "print"):
-		return _user_owns_in_scope(user, doc.get("lead_owner"))
+		if doc is None:
+			return bool({"Sales User", "Sales Manager"}.intersection(frappe.get_roles(user)))
+		if isinstance(doc, str):
+			if not frappe.db.exists("CRM Lead", doc):
+				return False
+			owner_val = frappe.db.get_value("CRM Lead", doc, "lead_owner")
+			return _user_owns_in_scope(user, owner_val)
+		owner_val = doc.get("lead_owner") if hasattr(doc, "get") else getattr(doc, "lead_owner", None)
+		return _user_owns_in_scope(user, owner_val)
 	return False
 
 
 def deal_has_permission(doc, ptype, user, **kwargs):
+	user = user or frappe.session.user
 	if _is_system(user):
 		return None
 	if _manager_without_scope(user):
 		return False
 	if ptype in ("read", "select", "email", "print"):
-		return _user_owns_in_scope(user, doc.get("deal_owner"))
+		if doc is None:
+			return bool({"Sales User", "Sales Manager"}.intersection(frappe.get_roles(user)))
+		if isinstance(doc, str):
+			if not frappe.db.exists("CRM Deal", doc):
+				return False
+			owner_val = frappe.db.get_value("CRM Deal", doc, "deal_owner")
+			return _user_owns_in_scope(user, owner_val)
+		owner_val = doc.get("deal_owner") if hasattr(doc, "get") else getattr(doc, "deal_owner", None)
+		return _user_owns_in_scope(user, owner_val)
 	return False
 
 
 def linked_lead_has_permission(doc, ptype, user, **kwargs):
-	if doc.doctype == "File" and doc.get("attached_to_doctype") == "CSKH Export Job":
+	user = user or frappe.session.user
+	if doc is None:
+		if _is_system(user):
+			return None
+		if ptype not in ("read", "select", "email", "print"):
+			return False
+		return None if {"Sales User", "Sales Manager"}.intersection(frappe.get_roles(user)) else False
+
+	if getattr(doc, "doctype", None) == "File" and doc.get("attached_to_doctype") == "CSKH Export Job":
 		if ptype not in ("read", "select", "print"):
 			return False
 		from crm_cskh.p3_permissions import is_export_file_downloadable

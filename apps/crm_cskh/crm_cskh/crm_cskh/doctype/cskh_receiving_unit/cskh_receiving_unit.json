@@ -1,0 +1,140 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:unit_code",
+ "creation": "2026-11-29 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "unit_code",
+  "unit_name",
+  "industrial_zone",
+  "requires_interview",
+  "milestone_check_offset_days",
+  "care_reminder_offsets_csv",
+  "workday_rule_note",
+  "status"
+ ],
+ "fields": [
+  {
+   "fieldname": "unit_code",
+   "fieldtype": "Data",
+   "label": "Unit Code",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "unit_name",
+   "fieldtype": "Data",
+   "label": "Unit Name",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "industrial_zone",
+   "fieldtype": "Data",
+   "label": "Industrial Zone",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "requires_interview",
+   "fieldtype": "Check",
+   "label": "Requires Interview",
+   "default": "1"
+  },
+  {
+   "fieldname": "milestone_check_offset_days",
+   "fieldtype": "Int",
+   "label": "Milestone Check Offset Days",
+   "default": "8"
+  },
+  {
+   "fieldname": "care_reminder_offsets_csv",
+   "fieldtype": "Data",
+   "label": "Care Reminder Offsets CSV",
+   "default": "1,3,7"
+  },
+  {
+   "fieldname": "workday_rule_note",
+   "fieldtype": "Small Text",
+   "label": "Workday Rule Note"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Active\nInactive",
+   "default": "Active",
+   "reqd": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "CRM CSKH",
+ "name": "CSKH Receiving Unit",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH CRM Admin",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "Sales User",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  },
+  {
+   "role": "CSKH BOD Viewer",
+   "read": 1,
+   "create": 0,
+   "write": 0,
+   "delete": 0,
+   "share": 0,
+   "export": 0,
+   "email": 0,
+   "print": 0
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

@@ -205,6 +205,20 @@
    "fieldtype": "Int",
    "label": "Work Item Revision",
    "reqd": 1
+  },
+  {
+   "fieldname": "is_backdated",
+   "fieldtype": "Check",
+   "label": "Is Backdated",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "backdate_minutes",
+   "fieldtype": "Int",
+   "label": "Backdate Minutes",
+   "default": "0",
+   "read_only": 1
   }
  ],
  "field_order": [
@@ -238,7 +252,9 @@
   "resolved_callback_task",
   "idempotency_key",
   "payload_hash",
-  "work_item_revision"
+  "work_item_revision",
+  "is_backdated",
+  "backdate_minutes"
  ],
  "permissions": [
   {

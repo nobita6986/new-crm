@@ -85,6 +85,7 @@ def list_work_items(
 	owner_at_close=None,
 	closed_by=None,
 	search=None,
+	sort=None,
 ):
 	"""Scoped CSKH work queue with server-side care-state & closed-owner filtering (`docs/api-contract-p2.md` §4.2)."""
 	return read_model.list_work_items(
@@ -98,6 +99,7 @@ def list_work_items(
 		owner_at_close=owner_at_close,
 		closed_by=closed_by,
 		search=search,
+		sort=sort,
 		actor=frappe.session.user,
 	)
 

@@ -34,6 +34,7 @@ def add_worker(
 	zalo_phone=None,
 	target_factory=None,
 	target_industrial_zone=None,
+	open_recare=False,
 	request_id=None,
 	**kwargs,
 ):
@@ -54,6 +55,7 @@ def add_worker(
 			zalo_phone=zalo_phone,
 			target_factory=target_factory,
 			target_industrial_zone=target_industrial_zone,
+			open_recare=open_recare,
 			request_id=request_id,
 			actor=frappe.session.user,
 		)

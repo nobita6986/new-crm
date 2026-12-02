@@ -115,6 +115,12 @@ def _validate_and_enrich_patch(
 		code = (
 			parse_optional_str(patch["outcome_code"], "Mã kết quả hiệu chỉnh không hợp lệ.") or ""
 		).lower()
+		from crm_cskh.v6_models import LEGACY_DISABLED_MANUAL_OUTCOME_CODES
+
+		if code in LEGACY_DISABLED_MANUAL_OUTCOME_CODES:
+			raise OutcomeNotCompatible(
+				f"Mã kết quả '{code}' thuộc vòng đời/mốc 7 ngày cũ đã khóa; không được gán qua hiệu chỉnh nhật ký liên hệ."
+			)
 		out_fields = [
 			"name",
 			"code",

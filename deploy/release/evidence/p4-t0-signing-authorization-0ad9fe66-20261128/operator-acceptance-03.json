@@ -1,0 +1,47 @@
+{
+  "schema_version": "cskh-human-candidate-signing-role-acceptance-v1",
+  "acceptance_id": "HUMAN-0AD9FE66-SIGNER-CUSTODIAN-03",
+  "acceptance_recorded_at_utc": "2026-11-28T13:09:39Z",
+  "timestamp_semantics": "Time this operational acceptance record was created after observing the human response; no exact server timestamp was supplied for the original reply.",
+  "source": {
+    "channel": "authenticated_user_reply_in_current_Codex_project_session",
+    "thread_id": "01a22073-f450-7850-83af-e968f2bf6a4e",
+    "question_event_reference": "request_user_input_async/call_f426e6c770624b4087704044939a5998/item/0",
+    "raw_conversation_exported": false,
+    "actual_human_response_observed": true
+  },
+  "human_identity": {
+    "github_login": "duongltvp95-lang",
+    "github_account_ownership_confirmed_by_human": true,
+    "signer_role_accepted": true,
+    "custodian_role_accepted": true,
+    "execution_host_principal": "DUONGPC\\Admin"
+  },
+  "accepted_scope": {
+    "built_source_sha": "9e214407d334b1c40efe0971068f5eaf2e0a894f",
+    "main_merge_sha": "01360fe8edd76c5df61040c561e971af9bcdde70",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:0ad9fe6679100c2a45f880e73f1bdee1276f8210bc3544ec64d03ecd0aec4f37",
+    "public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "custody_mode": "owner_accepted_same_machine_dpapi_custody",
+    "same_host_dpapi_limits_disclosed_and_acknowledged": true,
+    "independent_off_host_backup_verified": false,
+    "existing_plaintext_pem_preserved": true,
+    "authorize_delete_plaintext_release_signing_key": false,
+    "deploy_to_staging": false
+  },
+  "related_t0_decision": {
+    "path": "offline-scoped-decision-02.json",
+    "sha256": "870c8be4b19b15d51456d61b81cb3bbd7101807264463128782c9e6fee6bacf4",
+    "human_acceptance_conditions_updated_by_this_record": true,
+    "old_decision_bytes_modified": false
+  },
+  "remaining_gate": {
+    "t1c_independent_source_authority_and_identity_verification": "PENDING",
+    "t1c_independent_trust_anchors_issued": false,
+    "private_key_access_performed": false,
+    "ceremony_executed": false,
+    "signing_or_key_access_authorized_before_independent_verification": false,
+    "G04": "FAIL",
+    "G23": "NO-GO"
+  }
+}

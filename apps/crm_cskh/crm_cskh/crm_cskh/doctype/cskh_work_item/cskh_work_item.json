@@ -212,7 +212,7 @@
    "fieldname": "worker_stage",
    "fieldtype": "Select",
    "label": "Worker Stage",
-   "options": "new_contact\nconsulting\ninterview_scheduled\nworking_care\ncompleted_7_days\ndropped_early\nstopped",
+   "options": "new_contact\nconsulting\ninterview_scheduled\ninterview_passed\njoining_scheduled\nworking_monitoring\nworking_care\ncycle_closed\ncompleted_7_days\ndropped_early\nstopped",
    "default": "new_contact",
    "read_only": 1
   },
@@ -239,7 +239,7 @@
    "fieldname": "target_workdays",
    "fieldtype": "Int",
    "label": "Target Workdays",
-   "default": "7",
+   "default": "8",
    "read_only": 1
   },
   {
@@ -258,6 +258,90 @@
    "fieldname": "dropout_reason",
    "fieldtype": "Small Text",
    "label": "Dropout Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cycle_number",
+   "fieldtype": "Int",
+   "label": "Cycle Number",
+   "default": "1",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "active_lead_lock",
+   "fieldtype": "Data",
+   "label": "Active Lead Lock",
+   "unique": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "previous_work_item",
+   "fieldtype": "Link",
+   "label": "Previous Work Item",
+   "options": "CSKH Work Item",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reopen_reason_type",
+   "fieldtype": "Select",
+   "label": "Reopen Reason Type",
+   "options": "\nnew_intake\nresigned_recare\nfactory_transfer\ndnc_reopen",
+   "default": "",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cycle_source_group",
+   "fieldtype": "Data",
+   "label": "Cycle Source Group",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "referrer",
+   "fieldtype": "Link",
+   "label": "Referrer",
+   "options": "CSKH Referrer",
+   "read_only": 1
+  },
+  {
+   "fieldname": "receiving_unit",
+   "fieldtype": "Link",
+   "label": "Receiving Unit",
+   "options": "CSKH Receiving Unit",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pause_reason",
+   "fieldtype": "Small Text",
+   "label": "Pause Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pause_review_date",
+   "fieldtype": "Date",
+   "label": "Pause Review Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "placement",
+   "fieldtype": "Link",
+   "label": "Placement",
+   "options": "CSKH Placement",
+   "read_only": 1
+  },
+  {
+   "fieldname": "has_gt7d_milestone",
+   "fieldtype": "Check",
+   "label": "Has >7d Milestone (>=8d)",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "legacy_7d_rule",
+   "fieldtype": "Check",
+   "label": "Legacy 7-Day Rule History",
+   "default": "0",
    "read_only": 1
   }
  ],
@@ -300,7 +384,19 @@
   "reopened_at",
   "reopened_by",
   "reopen_reason",
-  "policy_version"
+  "policy_version",
+  "cycle_number",
+  "active_lead_lock",
+  "previous_work_item",
+  "reopen_reason_type",
+  "cycle_source_group",
+  "referrer",
+  "receiving_unit",
+  "pause_reason",
+  "pause_review_date",
+  "placement",
+  "has_gt7d_milestone",
+  "legacy_7d_rule"
  ],
  "permissions": [
   {

@@ -762,12 +762,15 @@ window.cskh = (function () {
 			ready: 'is-assigned',
 			running: 'is-info',
 			expired: 'is-invalid',
-			// KCN 7-workday worker care stages
+			// KCN & CRM Marketing worker care stages
 			new_contact: 'is-info',
 			consulting: 'is-info',
 			interview_scheduled: 'is-queued',
+			interview_passed: 'is-info',
+			joining_scheduled: 'is-queued',
 			working_care: 'is-assigned',
 			completed_7_days: 'is-assigned',
+			achieved_over_7_days: 'is-assigned',
 			dropped_early: 'is-conflict',
 			stopped: 'is-invalid',
 		}
@@ -779,9 +782,12 @@ window.cskh = (function () {
 			new_contact: t('Not contacted'),
 			consulting: t('Consulting KCN'),
 			interview_scheduled: t('Interview scheduled'),
-			working_care: t('Working (1-6 days)'),
-			completed_7_days: t('Completed 7 workdays'),
-			dropped_early: t('Dropped before 7 days'),
+			interview_passed: t('Interview passed'),
+			joining_scheduled: t('Scheduled joining'),
+			working_care: t('Currently tracking'),
+			completed_7_days: t('Achieved > 7 days (>= 8 days)'),
+			achieved_over_7_days: t('Achieved > 7 days (>= 8 days)'),
+			dropped_early: t("Left before '> 7 days' milestone"),
 			stopped: t('Stopped care'),
 		}
 		return map[value] || value || '—'
@@ -1202,6 +1208,63 @@ window.cskh = (function () {
 		return body && body.message ? body.message : null
 	}
 
+	function loadPersistedFilters(storageKey, defaults) {
+		const result = Object.assign({}, defaults || {})
+		try {
+			const rawSession = window.sessionStorage ? window.sessionStorage.getItem(storageKey) : null
+			if (rawSession) {
+				const parsed = JSON.parse(rawSession)
+				if (parsed && typeof parsed === 'object') {
+					Object.keys(result).forEach(function (k) {
+						if (parsed[k] !== undefined && parsed[k] !== null) {
+							result[k] = String(parsed[k])
+						}
+					})
+				}
+			}
+		} catch (_err) {
+			/* ignore storage restrictions */
+		}
+		try {
+			const sp = new URLSearchParams(window.location.search || '')
+			Object.keys(result).forEach(function (k) {
+				if (sp.has(k)) {
+					result[k] = sp.get(k) || ''
+				}
+			})
+		} catch (_err2) {
+			/* ignore malformed URL */
+		}
+		return result
+	}
+
+	function savePersistedFilters(storageKey, filterState, syncToUrl) {
+		const clean = Object.assign({}, filterState || {})
+		try {
+			if (window.sessionStorage) {
+				window.sessionStorage.setItem(storageKey, JSON.stringify(clean))
+			}
+		} catch (_err) {
+			/* ignore storage restrictions */
+		}
+		if (syncToUrl && window.history && window.history.replaceState) {
+			try {
+				const url = new URL(window.location.href)
+				Object.keys(clean).forEach(function (k) {
+					const val = clean[k]
+					if (val !== undefined && val !== null && String(val).trim() !== '') {
+						url.searchParams.set(k, String(val).trim())
+					} else {
+						url.searchParams.delete(k)
+					}
+				})
+				window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+			} catch (_err2) {
+				/* ignore history replace errors */
+			}
+		}
+	}
+
 	return {
 		get: get,
 		post: post,
@@ -1243,6 +1306,8 @@ window.cskh = (function () {
 		maskPhone: maskPhone,
 		copyPhone: copyPhone,
 		downloadCsv: downloadCsv,
+		loadPersistedFilters: loadPersistedFilters,
+		savePersistedFilters: savePersistedFilters,
 		alert: alert,
 		toast: toast,
 		renderError: renderError,

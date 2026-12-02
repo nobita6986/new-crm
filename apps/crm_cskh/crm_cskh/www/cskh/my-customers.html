@@ -88,6 +88,7 @@
 			</label>
 		</div>
 		<div id="intake-phone-status" class="cskh-protection-status" hidden></div>
+		<div id="intake-phone-cycle-preview" style="margin-top: 8px;" hidden></div>
 		<label class="cskh-field" style="margin-top: 8px;">
 			<span>{{ _("Screening notes (shift, tattoos, skills, transport...)") }}</span>
 			<input id="intake-tags" class="cskh-input" type="text" placeholder="{{ _('Can work night shift, has motorbike...') }}">
@@ -225,7 +226,7 @@
 <div class="cskh-card" id="mine-scope-card" hidden>
 	<h2>{{ _("Customers assigned in the scope") }}</h2>
 	<p class="cskh-muted">
-		{{ _("The scope is resolved by the server. Only the CRM Admin may transfer or revoke an ownership.") }}
+		{{ _("The scope is resolved by the server. CRM Admin and scoped Sales Managers may transfer owner; only CRM Admin may revoke to pool.") }}
 	</p>
 	<div class="cskh-actions">
 		<label class="cskh-field">

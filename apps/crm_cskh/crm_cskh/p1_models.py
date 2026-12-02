@@ -24,6 +24,7 @@ from crm_cskh.services.phone_identity import InvalidPhone, normalize_vn_phone
 OWNED_ACTIVE_WORK_ITEM_STATES = ("assigned", "in_progress", "on_hold")
 ACTIVE_WORK_ITEM_STATES = ("queued", "assigned", "in_progress", "on_hold")
 TERMINAL_WORK_ITEM_STATES = ("revoked", "closed")
+MIN_TARGET_WORKDAYS = 8
 
 IMPORT_STATUS_TRANSITIONS = {
 	"DRY_RUN": ("CONFIRMED", "FAILED"),
@@ -52,13 +53,33 @@ def ensure_indexes(doctype):
 	uniqueness rules of P1 §5.6 need `frappe.db.add_unique` and therefore live
 	here. Every call is idempotent (Frappe checks the constraint name first),
 	which is what makes `bench migrate` safe to run twice.
+
+	Important: `frappe.db.has_column("CSKH Work Item", ...)` must only be
+	called when `doctype == "CSKH Work Item"`.  During a fresh `bench migrate`
+	the DocTypes are synced in alphabetical order; if this function is called
+	for `CSKH Distribution Run` before `CSKH Work Item`'s table has been
+	created, the `has_column` probe issues a `SHOW COLUMNS FROM tabCSKH Work
+	Item` query that raises `pymysql.err.ProgrammingError` because the table
+	does not exist yet.
 	"""
+	# Resolve the CSKH Work Item unique key lazily — only when we are actually
+	# processing that doctype so that the has_column probe never fires for an
+	# unrelated doctype whose table may already exist.
+	if doctype == "CSKH Work Item":
+		work_item_unique_cols = (
+			("campaign", "lead", "cycle_number")
+			if frappe.db.has_column("CSKH Work Item", "cycle_number")
+			else ("campaign", "lead")
+		)
+	else:
+		work_item_unique_cols = None
+
 	unique = {
-		"CSKH Work Item": ("campaign", "lead"),
+		"CSKH Work Item": work_item_unique_cols,
 		"CSKH Assignment Rule": ("campaign", "user", "version"),
 		"CSKH Import Batch Lead": ("import_batch", "lead"),
 	}
-	if doctype in unique:
+	if doctype in unique and unique[doctype] is not None:
 		frappe.db.add_unique(doctype, unique[doctype], "cskh_domain_unique")
 	indexes = {
 		"CSKH Work Item": (
@@ -94,13 +115,91 @@ def _reject_status_change(doc, transitions, label):
 		)
 
 
+def _validate_target_workdays(doc, *, prev=None, is_legacy: bool = False) -> None:
+	"""Enforce `target_workdays >= 8` on new/modified records while preserving untouched legacy `< 8` rows."""
+	if not hasattr(doc, "target_workdays"):
+		return
+	raw_tw = getattr(doc, "target_workdays", None)
+	if raw_tw is None or str(raw_tw).strip() == "":
+		doc.target_workdays = 7 if is_legacy else MIN_TARGET_WORKDAYS
+		return
+	try:
+		tw = int(raw_tw)
+	except (TypeError, ValueError):
+		frappe.throw(
+			_("Số ngày công mục tiêu (target_workdays) phải là số nguyên >= {0}.").format(
+				MIN_TARGET_WORKDAYS
+			),
+			frappe.ValidationError,
+		)
+	doc.target_workdays = tw
+	in_mig = bool(getattr(frappe.flags, "in_migrate", False) or getattr(frappe.flags, "in_install", False))
+	if tw < MIN_TARGET_WORKDAYS and not is_legacy and not in_mig:
+		prev_doc = prev if prev is not None else (doc.get_doc_before_save() if not doc.is_new() else None)
+		unchanged_legacy = (
+			not doc.is_new()
+			and not getattr(doc.flags, "_explicit_target_workdays_set", False)
+			and prev_doc is not None
+			and getattr(prev_doc, "target_workdays", None) is not None
+			and int(getattr(prev_doc, "target_workdays", 0) or 0) == tw
+		)
+		if not unchanged_legacy:
+			frappe.throw(
+				_("Số ngày công mục tiêu (target_workdays) phải >= {0}.").format(MIN_TARGET_WORKDAYS),
+				frappe.ValidationError,
+			)
+
+
+def assert_campaign_allows_new_cycle(campaign_id: str | None) -> int:
+	"""Verify `campaign_id` exists, is not `Closed`, and meets `target_workdays >= 8` before opening a new cycle."""
+	from crm_cskh.services.errors import Conflict, InvalidRequest, NotFound
+
+	camp_key = str(campaign_id or "").strip()
+	if not camp_key:
+		raise InvalidRequest("Mã chiến dịch chăm sóc là bắt buộc.")
+	cols = ["name", "status"]
+	has_tw = frappe.db.has_column("CSKH Campaign", "target_workdays")
+	if has_tw:
+		cols.append("target_workdays")
+	camp_doc = frappe.db.get_value("CSKH Campaign", camp_key, cols, as_dict=True)
+	if not camp_doc:
+		camp_doc = frappe.db.get_value("CSKH Campaign", {"code": camp_key}, cols, as_dict=True)
+	if not camp_doc:
+		raise NotFound("Không tìm thấy chiến dịch chăm sóc.")
+	if camp_doc.status == "Closed":
+		raise Conflict(
+			"Chiến dịch đã đóng (Closed); không thể tạo hoặc mở chu kỳ chăm sóc mới.",
+			code="CONFLICT",
+		)
+	if has_tw:
+		raw_tw = camp_doc.get("target_workdays")
+		if raw_tw is not None and str(raw_tw).strip() != "":
+			try:
+				tw = int(raw_tw)
+			except (TypeError, ValueError) as exc:
+				raise InvalidRequest(
+					f"Số ngày công mục tiêu của chiến dịch phải >= {MIN_TARGET_WORKDAYS}."
+				) from exc
+			if tw > 0 and tw < MIN_TARGET_WORKDAYS:
+				raise InvalidRequest(
+					f"Chiến dịch '{camp_doc.name}' đang giữ cấu hình legacy ({tw} ngày công < {MIN_TARGET_WORKDAYS}); "
+					f"vui lòng nâng mốc ngày công lên >= {MIN_TARGET_WORKDAYS} trước khi tạo hoặc mở chu kỳ mới."
+				)
+			if tw >= MIN_TARGET_WORKDAYS:
+				return tw
+	return MIN_TARGET_WORKDAYS
+
+
 class Campaign(Document):
 	def validate(self):
+		prev = None
 		if not self.is_new():
 			prev = self.get_doc_before_save()
 			self.flags._prev_campaign_status = prev.status if prev else None
 		else:
 			self.flags._prev_campaign_status = None
+
+		_validate_target_workdays(self, prev=prev, is_legacy=False)
 
 		if self.started_at and self.ended_at and get_datetime(self.ended_at) < get_datetime(self.started_at):
 			frappe.throw(_("The end date must not precede the start date."))
@@ -162,6 +261,46 @@ class WorkItem(Document):
 	def validate(self):
 		if not getattr(self, "revision", None) or int(self.revision or 0) < 1:
 			self.revision = 1
+		if hasattr(self, "cycle_number") and (
+			not getattr(self, "cycle_number", None) or int(self.cycle_number or 0) < 1
+		):
+			self.cycle_number = 1
+		is_legacy_item = bool(int(getattr(self, "legacy_7d_rule", 0) or 0))
+		_validate_target_workdays(
+			self,
+			is_legacy=is_legacy_item,
+		)
+		in_mig = bool(
+			getattr(frappe.flags, "in_migrate", False) or getattr(frappe.flags, "in_install", False)
+		)
+		if (
+			self.is_new()
+			and not is_legacy_item
+			and not in_mig
+			and getattr(self, "campaign", None)
+			and frappe.db.has_column("CSKH Campaign", "target_workdays")
+		):
+			camp_tw = frappe.db.get_value("CSKH Campaign", self.campaign, "target_workdays")
+			if camp_tw is not None and str(camp_tw).strip() != "":
+				try:
+					parsed_camp_tw = int(camp_tw)
+				except (TypeError, ValueError):
+					parsed_camp_tw = 0
+				if 0 < parsed_camp_tw < MIN_TARGET_WORKDAYS:
+					frappe.throw(
+						_(
+							"Chiến dịch đang giữ cấu hình legacy dưới {0} ngày công; "
+							"vui lòng nâng mốc ngày công lên >= {0} trước khi tạo chu kỳ mới."
+						).format(MIN_TARGET_WORKDAYS),
+						frappe.ValidationError,
+					)
+		if hasattr(self, "active_lead_lock"):
+			if self.status in OWNED_ACTIVE_WORK_ITEM_STATES:
+				self.active_lead_lock = self.lead
+			elif self.status == "queued" and getattr(self, "active_lead_lock", None):
+				self.active_lead_lock = self.lead
+			else:
+				self.active_lead_lock = None
 		if self.status in OWNED_ACTIVE_WORK_ITEM_STATES and not self.assigned_to:
 			frappe.throw(_("An assigned work item requires an assignee."))
 		if self.status in ("queued", "revoked", "closed") and self.assigned_to:

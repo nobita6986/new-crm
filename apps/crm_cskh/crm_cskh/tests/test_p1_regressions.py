@@ -4017,5 +4017,113 @@ class TestDirectOwnershipMutationEligibility(P1TestCase):
 		self.assertEqual(frappe.db.get_value("CSKH Work Item", wi_claim_a, "status"), "queued")
 
 
+class TestEnsureIndexesSafeForMissingWorkItemTable(P1TestCase):
+	"""Regression: ensure_indexes() must not probe 'CSKH Work Item' columns
+	when called for an unrelated doctype.
+
+	Root cause (run #46394413132): `frappe.db.has_column("CSKH Work Item",
+	"cycle_number")` was evaluated eagerly for every doctype during
+	`bench migrate`.  On a fresh install, `tabCSKH Work Item` may not yet
+	exist when `ensure_indexes("CSKH Distribution Run")` fires, causing
+	`pymysql.err.ProgrammingError: ('DocType', 'CSKH Work Item')` and aborting
+	the entire migration.
+
+	The fix defers the `has_column` probe inside a guard so it is only
+	executed when `doctype == "CSKH Work Item"`.
+	"""
+
+	def test_ensure_indexes_distribution_run_does_not_probe_work_item_table(self):
+		"""Calling ensure_indexes for CSKH Distribution Run must never query
+		the CSKH Work Item table (simulated by temporarily making has_column
+		raise for that specific table)."""
+		from unittest.mock import patch
+
+		from crm_cskh.p1_models import ensure_indexes
+
+		probe_calls = []
+
+		original_has_column = frappe.db.has_column
+
+		def spy_has_column(doctype, column):
+			probe_calls.append((doctype, column))
+			return original_has_column(doctype, column)
+
+		with patch.object(frappe.db, "has_column", side_effect=spy_has_column):
+			# Should not raise even if the patch captures all calls.
+			ensure_indexes("CSKH Distribution Run")
+
+		# The key invariant: has_column must never be called with "CSKH Work Item"
+		# during a Distribution Run sync.
+		work_item_probes = [c for c in probe_calls if c[0] == "CSKH Work Item"]
+		self.assertEqual(
+			work_item_probes,
+			[],
+			msg=(
+				"ensure_indexes('CSKH Distribution Run') must not probe "
+				"'CSKH Work Item' columns — the table may not exist yet "
+				"during a fresh install migration.  Probes found: "
+				f"{work_item_probes}"
+			),
+		)
+
+	def test_ensure_indexes_work_item_probes_cycle_number(self):
+		"""When called for CSKH Work Item itself, the has_column probe is
+		expected and must resolve the correct unique key."""
+		from unittest.mock import patch
+
+		from crm_cskh.p1_models import ensure_indexes
+
+		probe_calls = []
+
+		original_has_column = frappe.db.has_column
+
+		def spy_has_column(doctype, column):
+			probe_calls.append((doctype, column))
+			return original_has_column(doctype, column)
+
+		with patch.object(frappe.db, "has_column", side_effect=spy_has_column):
+			# Should not raise for the correct doctype.
+			ensure_indexes("CSKH Work Item")
+
+		# The probe must be scoped to CSKH Work Item only.
+		work_item_probes = [c for c in probe_calls if c[0] == "CSKH Work Item"]
+		self.assertTrue(
+			work_item_probes,
+			msg="ensure_indexes('CSKH Work Item') must probe 'cycle_number' on that table.",
+		)
+		self.assertEqual(
+			work_item_probes,
+			[("CSKH Work Item", "cycle_number")],
+		)
+
+	def test_ensure_indexes_distribution_run_does_not_raise_when_work_item_absent(self):
+		"""Simulate the has_column raising ProgrammingError for CSKH Work Item
+		(as it would on a fresh install before that table is created) and
+		verify that ensure_indexes for Distribution Run is completely unaffected."""
+		from unittest.mock import patch
+
+		import pymysql
+
+		from crm_cskh.p1_models import ensure_indexes
+
+		original_has_column = frappe.db.has_column
+
+		def raising_has_column(doctype, column):
+			if doctype == "CSKH Work Item":
+				raise pymysql.err.ProgrammingError(1146, "Table 'site_db.tabCSKH Work Item' doesn't exist")
+			return original_has_column(doctype, column)
+
+		with patch.object(frappe.db, "has_column", side_effect=raising_has_column):
+			# Must not raise — the simulated missing table must not affect
+			# the Distribution Run sync path.
+			try:
+				ensure_indexes("CSKH Distribution Run")
+			except pymysql.err.ProgrammingError as exc:
+				self.fail(
+					f"ensure_indexes('CSKH Distribution Run') propagated a "
+					f"ProgrammingError from the CSKH Work Item probe: {exc}"
+				)
+
+
 if __name__ == "__main__":
 	unittest.main()

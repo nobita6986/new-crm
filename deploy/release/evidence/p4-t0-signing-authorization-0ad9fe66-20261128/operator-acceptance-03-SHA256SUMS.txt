@@ -1,0 +1,1 @@
+aa92493c705db7c525cc48dd327fe6f4693c0e86af1ad46a8e52511945eb581d  operator-acceptance-03.json

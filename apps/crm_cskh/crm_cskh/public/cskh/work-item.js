@@ -26,6 +26,7 @@
 	const PAGE_SIZE = 20
 	const caps = cskh.capabilities() || {}
 	const allowPii = !!caps.pii
+	const isAdmin = !!caps.admin
 	const canOpenCrm = !!caps.can_open_crm_app
 
 	const pager = cskh.pager({
@@ -37,6 +38,7 @@
 	const reads = cskh.sequencer()
 
 	let currentWi = null
+	let currentProfile = null
 	let currentOutcomes = []
 	let currentTimeline = {
 		attempts: [],
@@ -52,24 +54,42 @@
 		return {
 			work_item: (sp.get('id') || sp.get('work_item') || '').trim(),
 			lead: (sp.get('lead') || '').trim(),
+			return_to: (sp.get('return_to') || '').trim(),
+		}
+	}
+
+	function syncBackLink() {
+		const backEl = document.getElementById('wi-back-link')
+		if (!backEl) return
+		const q = queryParams()
+		if (q.return_to && q.return_to.indexOf('/cskh') === 0) {
+			backEl.href = q.return_to
 		}
 	}
 
 	function wipeWorkspaceDom() {
 		currentWi = null
+		currentProfile = null
 		currentTimeline = { attempts: [], call_logs: [], tasks: [], notes: [], milestones: [] }
 		const summaryCard = document.getElementById('wi-summary-card')
 		const drawerCard = document.getElementById('wi-action-drawer')
+		const cyclesCard = document.getElementById('wi-cycles-card')
 		const timelineCard = document.getElementById('wi-timeline-card')
 		if (summaryCard) {
 			summaryCard.hidden = true
 			cskh.clear(document.getElementById('wi-summary-header'))
 			cskh.clear(document.getElementById('wi-summary-metrics'))
+			cskh.clear(document.getElementById('wi-dates-split'))
 			cskh.clear(document.getElementById('wi-summary-actions'))
 		}
 		if (drawerCard) {
 			drawerCard.hidden = true
 			cskh.clear(document.getElementById('wi-action-drawer-body'))
+		}
+		if (cyclesCard) {
+			cyclesCard.hidden = true
+			cskh.clear(document.getElementById('wi-cycles-body'))
+			cskh.clear(document.getElementById('wi-transfers-body'))
 		}
 		if (timelineCard) {
 			timelineCard.hidden = true
@@ -245,20 +265,43 @@
 			wi.campaign_code ||
 			wi.campaign
 
+		const cycleNum = wi.cycle_number || 1
+		const over7Achieved = Boolean(
+			wi.over_7_days_achieved && Number(wi.confirmed_workdays || 0) >= 8
+		)
+		const confirmedDays = Number(wi.confirmed_workdays || 0)
+		const stageLabelText =
+			wi.worker_stage_label ||
+			(cskh.workerStageLabel ? cskh.workerStageLabel(wi.worker_stage) : wi.worker_stage)
+
 		metrics.appendChild(metric(cskh.t('Phone number'), phoneNode))
-		metrics.appendChild(metric(cskh.t('Factory / Industrial zone'), kcnFactoryText))
 		metrics.appendChild(
 			metric(
-				cskh.t('7-workday stage'),
-				(wi.workdays_completed || 0) +
-					'/' +
-					(wi.target_workdays || 7) +
-					' ' +
-					cskh.t('workdays') +
-					(wi.interview_date ? ' · ' + cskh.t('Interview') + ': ' + cskh.formatDateOnly(wi.interview_date) : '')
+				cskh.t('Care cycle') + ' & ' + cskh.t('Care status'),
+				cskh.t('Cycle #') + cycleNum + ' · ' + stageLabelText
 			)
 		)
-		metrics.appendChild(metric(cskh.t('Current owner'), wi.assigned_to || wi.owner_at_close || '—'))
+		metrics.appendChild(metric(cskh.t('Receiving company / Factory'), kcnFactoryText))
+		metrics.appendChild(
+			metric(
+				cskh.t('Current owner'),
+				(wi.assigned_to || wi.owner_at_close || '—') +
+					(wi.owner_at_placement
+						? ' (' + cskh.t('Owner at placement') + ': ' + wi.owner_at_placement + ')'
+						: '')
+			)
+		)
+		metrics.appendChild(
+			metric(
+				cskh.t('Cycle source') + ' / ' + cskh.t('Original worker source'),
+				(wi.cycle_source || '—') +
+					' · ' +
+					cskh.t('Original worker source') +
+					': ' +
+					(wi.original_source || wi.source || '—') +
+					(wi.referrer ? ' · CTV: ' + wi.referrer : '')
+			)
+		)
 		metrics.appendChild(
 			metric(
 				cskh.t('Contact count'),
@@ -272,10 +315,14 @@
 		)
 		metrics.appendChild(
 			metric(
-				cskh.t('Open callback'),
-				wi.next_action_due ? cskh.formatDate(wi.next_action_due) : cskh.t('No open callback.')
+				cskh.t('Next action & deadline'),
+				(wi.next_action_text ? wi.next_action_text + ' · ' : '') +
+					(wi.next_action_due ? cskh.formatDate(wi.next_action_due) : cskh.t('No open callback.'))
 			)
 		)
+
+		renderDatesAndMilestoneSplit(wi, over7Achieved, confirmedDays)
+		renderCyclesAndTransfers()
 
 		if (wiCaps.can_record_progress) {
 			actions.appendChild(
@@ -361,6 +408,22 @@
 				})
 			)
 		}
+		const wiStatus = String(wi.work_item_status || wi.status || '')
+		if (
+			wiCaps.can_transfer_owner &&
+			((wiStatus === 'queued' && isAdmin) ||
+				['assigned', 'in_progress', 'on_hold'].indexOf(wiStatus) >= 0)
+		) {
+			actions.appendChild(
+				cskh.el('button', {
+					class: 'cskh-btn is-primary',
+					id: 'wi-btn-transfer-owner',
+					type: 'button',
+					text: cskh.t('Transfer owner'),
+					onclick: openTransferOwnerDrawer,
+				})
+			)
+		}
 		if (wiCaps.can_reopen_work_item) {
 			actions.appendChild(
 				cskh.el('button', {
@@ -394,6 +457,116 @@
 		const body = document.getElementById('wi-action-drawer-body')
 		if (card) card.hidden = true
 		cskh.clear(body)
+	}
+
+	async function openTransferOwnerDrawer() {
+		if (!currentWi) return
+		const wi = currentWi
+		const wiId = wi.work_item_id || wi.work_item
+		const card = document.getElementById('wi-action-drawer')
+		const body = document.getElementById('wi-action-drawer-body')
+		cskh.clear(body)
+		card.hidden = false
+		body.appendChild(cskh.el('p', { class: 'cskh-loading', text: cskh.t('Loading...') }))
+		card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+
+		const alertBox = cskh.el('div', { 'aria-live': 'polite' })
+		let candidates = []
+		try {
+			const res = await cskhP2Api.listTransferAssignees({
+				work_item: wiId,
+				campaign: wi.campaign || '',
+			})
+			candidates = (res && res.items) || []
+		} catch (err) {
+			cskh.clear(body)
+			cskh.renderError(body, err)
+			return
+		}
+
+		cskh.clear(body)
+		const targetSelect = cskh.el('select', { class: 'cskh-select', id: 'wi-transfer-target' }, [
+			cskh.el('option', { value: '', text: cskh.t('Select...') }),
+		])
+		candidates.forEach(function (c) {
+			if (c.user === wi.assigned_to) return
+			targetSelect.appendChild(
+				cskh.el('option', {
+					value: c.user,
+					text: (c.full_name || c.user) + ' (' + c.user + ')',
+				})
+			)
+		})
+		const reasonInput = cskh.el('input', {
+			class: 'cskh-input',
+			id: 'wi-transfer-reason',
+			type: 'text',
+			placeholder: cskh.t('Reason'),
+		})
+		const confirmBtn = cskh.el('button', {
+			class: 'cskh-btn is-primary',
+			type: 'button',
+			text: cskh.t('Transfer owner'),
+			onclick: async function () {
+				const toUser = (targetSelect.value || '').trim()
+				const reasonTxt = (reasonInput.value || '').trim()
+				cskh.clear(alertBox)
+				if (!toUser) {
+					cskh.alert(alertBox, 'warning', cskh.t('Select the new owner of the work item.'))
+					return
+				}
+				if (reasonTxt.length < 3) {
+					cskh.alert(
+						alertBox,
+						'warning',
+						cskh.t('A reason is required to transfer or revoke an ownership.')
+					)
+					return
+				}
+				confirmBtn.disabled = true
+				try {
+					await cskhP2Api.transferCareCycle({
+						work_item: wiId,
+						to_user: toUser,
+						reason: reasonTxt,
+						request_id: 'wi-xfer-' + cskh.uuid(),
+					})
+					cskh.toast('success', cskh.t('Transferred') + ': ' + wiId)
+					closeDrawer()
+					await loadAll()
+				} catch (err) {
+					cskh.renderError(alertBox, err)
+				} finally {
+					confirmBtn.disabled = false
+				}
+			},
+		})
+
+		body.appendChild(
+			cskh.el('div', { class: 'cskh-panel' }, [
+				cskh.el('h3', { style: 'margin-top: 0;', text: cskh.t('Transfer the ownership') }),
+				alertBox,
+				cskh.el('div', { class: 'cskh-form-grid' }, [
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('New owner') }),
+						targetSelect,
+					]),
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('Reason') }),
+						reasonInput,
+					]),
+				]),
+				cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 12px;' }, [
+					confirmBtn,
+					cskh.el('button', {
+						class: 'cskh-btn',
+						type: 'button',
+						text: cskh.t('Cancel'),
+						onclick: closeDrawer,
+					}),
+				]),
+			])
+		)
 	}
 
 	function openProfileDrawer() {
@@ -505,6 +678,306 @@
 		card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
 	}
 
+	function renderDatesAndMilestoneSplit(wi, over7Achieved, confirmedDays) {
+		const host = document.getElementById('wi-dates-split')
+		if (!host) return
+		cskh.clear(host)
+
+		const ivStatusMap = {
+			pending: cskh.t('Interview pending'),
+			passed: cskh.t('Interview passed'),
+			failed: cskh.t('Interview failed'),
+			no_show: cskh.t('Interview no-show'),
+			cancelled: cskh.t('Interview cancelled'),
+			skipped: cskh.t('Interview skipped (direct join)'),
+		}
+		const joinStatusMap = {
+			pending: cskh.t('Joining pending'),
+			joined: cskh.t('Joined (started working)'),
+			no_show: cskh.t('Joining no-show'),
+			cancelled: cskh.t('Joining cancelled'),
+		}
+
+		// Panel 1: Expected / Scheduled dates
+		const expectedBox = cskh.el('div', { class: 'cskh-panel' }, [
+			cskh.el('strong', { text: '1. ' + cskh.t('Expected dates (Scheduled)') }),
+			cskh.el('div', { class: 'cskh-muted', style: 'margin-top: 6px; font-size: 13px;' }, [
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Expected interview date') +
+						': ' +
+						(wi.interview_date ? cskh.formatDateOnly(wi.interview_date) : '—') +
+						(wi.interview_location ? ' (' + wi.interview_location + ')' : ''),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Expected joining date') +
+						': ' +
+						(wi.expected_join_date ? cskh.formatDateOnly(wi.expected_join_date) : '—') +
+						(wi.joining_status && joinStatusMap[wi.joining_status]
+							? ' [' + joinStatusMap[wi.joining_status] + ']'
+							: ''),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t("Expected '> 7 days' check date") +
+						': ' +
+						(wi.expected_milestone_check_date
+							? cskh.formatDateOnly(wi.expected_milestone_check_date)
+							: '—'),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Handling deadline') +
+						': ' +
+						(wi.next_action_due ? cskh.formatDate(wi.next_action_due) : '—'),
+				}),
+			]),
+		])
+
+		// Panel 2: Actual dates
+		const actualBox = cskh.el('div', { class: 'cskh-panel' }, [
+			cskh.el('strong', { text: '2. ' + cskh.t('Actual dates (Confirmed)') }),
+			cskh.el('div', { class: 'cskh-muted', style: 'margin-top: 6px; font-size: 13px;' }, [
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Actual interview date') +
+						': ' +
+						(wi.actual_interview_date ? cskh.formatDateOnly(wi.actual_interview_date) : '—') +
+						(wi.interview_status && ivStatusMap[wi.interview_status]
+							? ' [' + ivStatusMap[wi.interview_status] + ']'
+							: ''),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Actual start date') +
+						': ' +
+						(wi.actual_start_date ? cskh.formatDateOnly(wi.actual_start_date) : '—'),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Actual leave date') +
+						': ' +
+						(wi.leave_date
+							? cskh.formatDateOnly(wi.leave_date) +
+								(wi.leave_reason ? ' (' + wi.leave_reason + ')' : '')
+							: '—'),
+				}),
+			]),
+		])
+
+		// Panel 3: Confirmed actual workdays & strict "> 7 days" (>= 8 workdays) milestone
+		const milestoneBadge = over7Achieved
+			? cskh.el('span', {
+					class: cskh.stateBadge('completed_7_days'),
+					text: '✓ ' + cskh.t('Achieved over 7 days (>= 8 days)'),
+				})
+			: confirmedDays === 7
+				? cskh.el('span', {
+						class: cskh.stateBadge('due_today'),
+						text: '⚠ ' + cskh.t("7 days confirmed — NOT achieved '> 7 days' yet (requires >= 8 days)"),
+					})
+				: cskh.el('span', {
+						class: cskh.stateBadge('not_connected'),
+						text: cskh.t('Not achieved yet (requires >= 8 confirmed workdays)'),
+					})
+
+		const confirmedBox = cskh.el('div', { class: 'cskh-panel' }, [
+			cskh.el(
+				'div',
+				{ class: 'cskh-actions', style: 'justify-content: space-between; align-items: center;' },
+				[
+					cskh.el('strong', {
+						text: '3. ' + cskh.t("Confirmed workdays & '> 7 days' milestone"),
+					}),
+					milestoneBadge,
+				]
+			),
+			cskh.el('div', { class: 'cskh-muted', style: 'margin-top: 6px; font-size: 13px;' }, [
+				cskh.el('div', {
+					style: 'font-weight: 600; color: var(--cskh-text);',
+					text:
+						'• ' +
+						cskh.t('Confirmed actual workdays') +
+						': ' +
+						confirmedDays +
+						' ' +
+						cskh.t('workdays') +
+						' (yêu cầu ≥ 8 ngày thực tế để đạt mốc Trên 7 ngày)' +
+						(wi.workday_check_date
+							? ' — ' +
+								cskh.t('Workday check date') +
+								': ' +
+								cskh.formatDateOnly(wi.workday_check_date)
+							: ''),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Calendar days since start (reference only)') +
+						': ' +
+						(wi.calendar_days_since_start !== null && wi.calendar_days_since_start !== undefined
+							? wi.calendar_days_since_start + ' ngày theo lịch (không tự cộng ngày công thực tế)'
+							: '—'),
+				}),
+				cskh.el('div', {
+					text:
+						'• ' +
+						cskh.t('Confirmation source / Confirmer') +
+						': ' +
+						(wi.confirmation_source_label || wi.confirmation_source || '—') +
+						(wi.evidence_note
+							? ' · ' + cskh.t('Confirmation evidence / Note') + ': ' + wi.evidence_note
+							: ''),
+				}),
+				wi.milestone_hint
+					? cskh.el('div', {
+							style: 'margin-top: 4px; font-style: italic;',
+							text: wi.milestone_hint,
+						})
+					: null,
+			]),
+		])
+
+		host.appendChild(
+			cskh.el('div', { class: 'cskh-grid' }, [expectedBox, actualBox, confirmedBox])
+		)
+	}
+
+	function renderCyclesAndTransfers() {
+		const card = document.getElementById('wi-cycles-card')
+		const cyclesBody = document.getElementById('wi-cycles-body')
+		const transfersBody = document.getElementById('wi-transfers-body')
+		if (!card || !cyclesBody || !transfersBody) return
+		cskh.clear(cyclesBody)
+		cskh.clear(transfersBody)
+		if (!currentProfile) {
+			card.hidden = true
+			return
+		}
+		card.hidden = false
+
+		const cycles = currentProfile.cycle_history || []
+		cyclesBody.appendChild(cskh.el('h3', { style: 'margin: 0 0 8px;', text: cskh.t('Care cycle history') }))
+		if (!cycles.length) {
+			cyclesBody.appendChild(cskh.el('div', { class: 'cskh-alert is-empty', text: cskh.t('No data') }))
+		} else {
+			const tbody = cskh.el('tbody')
+			cycles.forEach(function (cyc) {
+				const isCurrent = currentWi && cyc.work_item === currentWi.work_item
+				const cOver7 = Boolean(cyc.over_7_days_achieved && Number(cyc.confirmed_workdays || 0) >= 8)
+				const actionCell = isCurrent
+					? cskh.el('span', { class: cskh.stateBadge('connected'), text: cskh.t('Current care cycle') })
+					: cskh.el('a', {
+							class: 'cskh-btn is-small',
+							href: '/cskh/work-item?id=' + encodeURIComponent(cyc.work_item),
+							text: cskh.t('Open care workspace'),
+						})
+				tbody.appendChild(
+					cskh.el('tr', {}, [
+						cskh.el('td', {
+							class: 'cskh-mono',
+							text: cskh.t('Cycle #') + (cyc.cycle_number || 1) + ' (' + cyc.work_item + ')',
+						}),
+						cskh.el('td', { text: cyc.worker_stage_label || cskh.workerStageLabel(cyc.worker_stage) }),
+						cskh.el('td', { text: (cyc.cycle_source || '—') + (cyc.referrer ? ' · CTV: ' + cyc.referrer : '') }),
+						cskh.el('td', {
+							text:
+								[cyc.target_factory, cyc.target_industrial_zone].filter(Boolean).join(' · ') ||
+								cyc.campaign_title ||
+								'—',
+						}),
+						cskh.el('td', { text: cyc.assigned_to || cyc.owner_at_close || '—' }),
+						cskh.el('td', {
+							text: cyc.actual_start_date ? cskh.formatDateOnly(cyc.actual_start_date) : '—',
+						}),
+						cskh.el('td', {
+							text:
+								Number(cyc.confirmed_workdays || 0) +
+								' ' +
+								cskh.t('workdays') +
+								(cOver7
+									? ' (✓ ' + cskh.t('Achieved > 7 days (>= 8 days)') + ')'
+									: Number(cyc.confirmed_workdays || 0) === 7
+										? ' (7 ngày — Chưa đạt > 7 ngày)'
+										: ''),
+						}),
+						cskh.el('td', {}, [actionCell]),
+					])
+				)
+			})
+			cyclesBody.appendChild(
+				cskh.el('div', { class: 'cskh-table-scroll' }, [
+					cskh.el('table', { class: 'cskh-table' }, [
+						cskh.el('thead', {}, [
+							cskh.el('tr', {}, [
+								cskh.el('th', { text: cskh.t('Care cycle') }),
+								cskh.el('th', { text: cskh.t('Care status') }),
+								cskh.el('th', { text: cskh.t('Cycle source') }),
+								cskh.el('th', { text: cskh.t('Receiving company / Factory') }),
+								cskh.el('th', { text: cskh.t('Current owner') }),
+								cskh.el('th', { text: cskh.t('Actual start date') }),
+								cskh.el('th', { text: cskh.t('Confirmed actual workdays') }),
+								cskh.el('th', { text: cskh.t('Actions') }),
+							]),
+						]),
+						tbody,
+					]),
+				])
+			)
+		}
+
+		const transfers = currentProfile.transfer_history || []
+		transfersBody.appendChild(
+			cskh.el('h3', { style: 'margin: 12px 0 8px;', text: cskh.t('Transfer & assignment history') })
+		)
+		if (!transfers.length) {
+			transfersBody.appendChild(
+				cskh.el('div', { class: 'cskh-alert is-empty', text: cskh.t('No data') })
+			)
+		} else {
+			const tBody = cskh.el('tbody')
+			transfers.forEach(function (tr) {
+				tBody.appendChild(
+					cskh.el('tr', {}, [
+						cskh.el('td', { text: cskh.formatDate(tr.event_at) }),
+						cskh.el('td', { text: cskh.t('Cycle #') + (tr.cycle_number || 1) }),
+						cskh.el('td', { text: tr.action || '—' }),
+						cskh.el('td', { text: tr.from_user || '—' }),
+						cskh.el('td', { text: tr.to_user || '—' }),
+						cskh.el('td', { text: tr.actor || '—' }),
+						cskh.el('td', { text: tr.reason || '—' }),
+					])
+				)
+			})
+			transfersBody.appendChild(
+				cskh.el('div', { class: 'cskh-table-scroll' }, [
+					cskh.el('table', { class: 'cskh-table' }, [
+						cskh.el('thead', {}, [
+							cskh.el('tr', {}, [
+								cskh.el('th', { text: cskh.t('Event at') }),
+								cskh.el('th', { text: cskh.t('Care cycle') }),
+								cskh.el('th', { text: cskh.t('Action') }),
+								cskh.el('th', { text: cskh.t('From owner') }),
+								cskh.el('th', { text: cskh.t('To owner') }),
+								cskh.el('th', { text: cskh.t('Actor') }),
+								cskh.el('th', { text: cskh.t('Reason') }),
+							]),
+						]),
+						tBody,
+					]),
+				])
+			)
+		}
+	}
+
 	function openKcnProgressDrawer() {
 		if (!currentWi) return
 		const wi = currentWi
@@ -515,52 +988,178 @@
 
 		const alertBox = cskh.el('div', { 'aria-live': 'polite' })
 		const todayIso = cskh.dateKeyInTz(cskh.serverNow())
-		const dateInput = cskh.el('input', {
-			class: 'cskh-input',
-			type: 'date',
-			value: wi.interview_date || wi.onboard_date || todayIso,
-		})
+
+		// Shared fields
 		const facInput = cskh.el('input', {
 			class: 'cskh-input',
 			type: 'text',
 			value: wi.target_factory || '',
+			placeholder: cskh.t('Receiving company / Factory'),
 		})
 		const izInput = cskh.el('input', {
 			class: 'cskh-input',
 			type: 'text',
 			value: wi.target_industrial_zone || '',
+			placeholder: cskh.t('Industrial zone'),
 		})
-		const noteInput = cskh.el('input', {
+		const posInput = cskh.el('input', {
 			class: 'cskh-input',
 			type: 'text',
-			placeholder: cskh.t('Milestone note / dropout reason...'),
+			value: wi.target_position || '',
+			placeholder: 'Vị trí / Ca làm việc',
+		})
+		const refInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			value: wi.referrer || '',
+			placeholder: cskh.t('Collaborator / Referrer (CTV)'),
 		})
 
-		async function submitProgress(actionType, extra) {
+		// Tab 1: Interview (Expected vs Actual)
+		const ivDateInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'date',
+			value: wi.interview_date || todayIso,
+		})
+		const ivLocInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			value: wi.interview_location || '',
+			placeholder: cskh.t('Interview location / mode'),
+		})
+		const ivStatusSelect = cskh.el('select', { class: 'cskh-select' }, [
+			cskh.el('option', { value: 'passed', text: cskh.t('Interview passed') }),
+			cskh.el('option', { value: 'failed', text: cskh.t('Interview failed') }),
+			cskh.el('option', { value: 'no_show', text: cskh.t('Interview no-show') }),
+			cskh.el('option', { value: 'cancelled', text: cskh.t('Interview cancelled') }),
+			cskh.el('option', { value: 'skipped', text: cskh.t('Interview skipped (direct join)') }),
+		])
+		const ivNoteInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			placeholder: 'Ghi chú lịch phỏng vấn / Lý do dời lịch hoặc bỏ qua...',
+		})
+
+		// Tab 2: Joining appointment (Expected) vs Actual Start Date
+		const joinExpDateInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'date',
+			value: wi.expected_join_date || todayIso,
+		})
+		const joinStatusSelect = cskh.el('select', { class: 'cskh-select' }, [
+			cskh.el('option', { value: 'pending', text: cskh.t('Joining pending') }),
+			cskh.el('option', { value: 'no_show', text: cskh.t('Joining no-show') }),
+			cskh.el('option', { value: 'rescheduled', text: cskh.t('Reschedule') }),
+			cskh.el('option', { value: 'cancelled', text: cskh.t('Joining cancelled') }),
+		])
+		const actualStartInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'date',
+			max: todayIso,
+			value: wi.actual_start_date || todayIso,
+		})
+		const joinNoteInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			placeholder: 'Điểm tập kết / Ghi chú nhận việc...',
+		})
+
+		// Tab 3: Confirm Actual Workdays (Strict > 7 days = >= 8 confirmed actual workdays)
+		const checkDateInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'date',
+			max: todayIso,
+			value: wi.workday_check_date || todayIso,
+		})
+		const confirmedDaysInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'number',
+			min: '0',
+			max: '365',
+			value: String(wi.confirmed_workdays !== undefined ? wi.confirmed_workdays : 0),
+		})
+		const sourceSelect = cskh.el('select', { class: 'cskh-select' }, [
+			cskh.el('option', { value: 'worker', text: cskh.t('Worker confirmed') }),
+			cskh.el('option', { value: 'coordinator', text: cskh.t('Site coordinator') }),
+			cskh.el('option', { value: 'factory_hr', text: cskh.t('Receiving company HR') }),
+			cskh.el('option', { value: 'attendance_sheet', text: cskh.t('Attendance sheet') }),
+			cskh.el('option', { value: 'other', text: cskh.t('Other verification source') }),
+		])
+		if (wi.confirmation_source) sourceSelect.value = wi.confirmation_source
+		const evidenceInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			value: wi.evidence_note || '',
+			placeholder: cskh.t('Confirmation evidence / Note') + ' (bắt buộc khi xác nhận ≥ 8 ngày)',
+		})
+		const decreaseReasonInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			placeholder: cskh.t('Decrease adjustment reason') + ' (nếu giảm số ngày so với lần trước)',
+		})
+
+		// Tab 4: Resignation / Re-care cycle
+		const leaveDateInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'date',
+			max: todayIso,
+			value: wi.leave_date || todayIso,
+		})
+		const leaveReasonInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'text',
+			value: wi.leave_reason || '',
+			placeholder: cskh.t('Leave / resignation reason'),
+		})
+		const recareDateInput = cskh.el('input', {
+			class: 'cskh-input',
+			type: 'date',
+			value: wi.recare_eligible_date || '',
+		})
+		const recareSourceInput = cskh.el('input', {
+			class: 'cskh-input',
+			id: 'wi-recare-cycle-source',
+			type: 'text',
+			value: 'Chăm sóc lại',
+			placeholder: cskh.t('Cycle source'),
+		})
+
+		async function fireLifecycle(actionType, extraPayload) {
 			cskh.clear(alertBox)
-			if (actionType === 'dropout' && !noteInput.value.trim()) {
-				cskh.alert(alertBox, 'warning', cskh.t('Please enter the reason the worker dropped out early.'))
-				return
-			}
 			try {
-				const res = await cskhP2Api.recordWorkerProgress(
-					Object.assign(
-						{
-							work_item: wi.work_item_id || wi.work_item,
-							action_type: actionType,
-							channel: 'zalo',
-							interview_date: dateInput.value || null,
-							target_factory: facInput.value.trim() || null,
-							target_industrial_zone: izInput.value.trim() || null,
-							note: noteInput.value.trim() || null,
-							dropout_reason: actionType === 'dropout' ? noteInput.value.trim() : null,
-							idempotency_key: 'ui-wi-kcn-' + cskh.uuid(),
-						},
-						extra || {}
-					)
+				const payload = Object.assign(
+					{
+						work_item: wi.work_item_id || wi.work_item,
+						action_type: actionType,
+						target_factory: facInput.value.trim() || null,
+						target_industrial_zone: izInput.value.trim() || null,
+						target_position: posInput.value.trim() || null,
+						referrer: refInput.value.trim() || null,
+						idempotency_key: 'ui-lc-' + actionType + '-' + cskh.uuid(),
+					},
+					extraPayload || {}
 				)
-				if (res && res.completed_7_days) {
-					cskh.toast('success', cskh.t('Completed 7/7 workdays — worker care closed as accepted!'))
+				const res = await cskhP2Api.executeLifecycleAction(payload)
+				if (res && res.over_7_days_achieved) {
+					cskh.toast(
+						'success',
+						cskh.t('Achieved over 7 days (>= 8 days)') +
+							' — ' +
+							(res.confirmed_workdays || 8) +
+							' ' +
+							cskh.t('workdays')
+					)
+				} else if (actionType === 'confirm_workdays' && Number(res && res.confirmed_workdays) === 7) {
+					cskh.toast(
+						'info',
+						cskh.t("7 days confirmed — NOT achieved '> 7 days' yet (requires >= 8 days)")
+					)
+				} else if (res && res.status === 'reopened_new_cycle') {
+					cskh.toast('success', 'Đã mở đợt chăm sóc mới #' + res.cycle_number + ' (0 ngày công cộng dồn).')
+					if (res.work_item && res.work_item !== (wi.work_item_id || wi.work_item)) {
+						window.location.href = '/cskh/work-item?id=' + encodeURIComponent(res.work_item)
+						return
+					}
 				} else {
 					cskh.toast('success', cskh.t('Worker KCN milestone updated.'))
 				}
@@ -573,23 +1172,344 @@
 
 		body.appendChild(
 			cskh.el('div', { class: 'cskh-panel' }, [
-				cskh.el('h3', { style: 'margin-top: 0;', text: cskh.t('Fast KCN milestone & 7-workday check-in') }),
+				cskh.el('h3', {
+					style: 'margin-top: 0;',
+					text: cskh.t('Update KCN progress') + ' — ' + (wi.display_name || wi.lead),
+				}),
+				cskh.el('div', { class: 'cskh-banner-notice', style: 'margin-bottom: 10px;' }, [
+					cskh.el('span', {
+						text: cskh.t('Lifecycle actions do not artificially increment contact attempt counts.'),
+					}),
+				]),
 				alertBox,
-				cskh.el('div', { class: 'cskh-form-grid' }, [
-					cskh.el('label', { class: 'cskh-field' }, [cskh.el('span', { text: cskh.t('Interview / onboard date') }), dateInput]),
-					cskh.el('label', { class: 'cskh-field' }, [cskh.el('span', { text: cskh.t('Factory name') }), facInput]),
-					cskh.el('label', { class: 'cskh-field' }, [cskh.el('span', { text: cskh.t('Industrial zone') }), izInput]),
-					cskh.el('label', { class: 'cskh-field' }, [cskh.el('span', { text: cskh.t('Contact note') }), noteInput]),
+				cskh.el('div', { class: 'cskh-form-grid', style: 'margin-bottom: 12px;' }, [
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('Receiving company / Factory') }),
+						facInput,
+					]),
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('Industrial zone') }),
+						izInput,
+					]),
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: 'Vị trí / Ca làm việc' }),
+						posInput,
+					]),
+					cskh.el('label', { class: 'cskh-field' }, [
+						cskh.el('span', { text: cskh.t('Collaborator / Referrer (CTV)') }),
+						refInput,
+					]),
 				]),
-				cskh.el('div', { class: 'cskh-kcn-quick-bar' }, [
-					cskh.el('button', { type: 'button', class: 'cskh-btn is-primary', text: cskh.t('Schedule KCN interview'), onclick: function () { submitProgress('schedule_interview') } }),
-					cskh.el('button', { type: 'button', class: 'cskh-btn is-success', text: cskh.t('Started working (Day 1)'), onclick: function () { submitProgress('onboard', { onboard_date: dateInput.value || todayIso, workdays_completed: 1 }) } }),
-					cskh.el('button', { type: 'button', class: 'cskh-btn is-success', text: cskh.t('+1 Workday') + ' (' + Math.min((wi.workdays_completed || 0) + 1, wi.target_workdays || 7) + '/' + (wi.target_workdays || 7) + ')', onclick: function () { submitProgress('checkin_workday', { increment_workday: 1 }) } }),
-					cskh.el('button', { type: 'button', class: 'cskh-btn', text: cskh.t('Missed interview'), onclick: function () { submitProgress('interview_no_show') } }),
-					cskh.el('button', { type: 'button', class: 'cskh-btn', text: cskh.t('Switch factory'), onclick: function () { submitProgress('switch_factory') } }),
-					cskh.el('button', { type: 'button', class: 'cskh-btn is-danger', text: cskh.t('Dropped before 7 days'), onclick: function () { submitProgress('dropout', { close_after_dropout: 1 }) } }),
-					cskh.el('button', { type: 'button', class: 'cskh-btn', text: cskh.t('Cancel'), onclick: closeDrawer }),
+
+				// Section A: Interview (Expected vs Actual)
+				cskh.el('div', { class: 'cskh-panel', style: 'margin-bottom: 10px;' }, [
+					cskh.el('strong', {
+						text: 'A. ' + cskh.t('Schedule / update interview') + ' & ' + cskh.t('Record actual interview result'),
+					}),
+					cskh.el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Expected interview date') + ' / ' + cskh.t('Actual interview date') }),
+							ivDateInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Interview location / mode') }),
+							ivLocInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Interview status') }),
+							ivStatusSelect,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Contact note') }),
+							ivNoteInput,
+						]),
+					]),
+					cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-primary is-small',
+							text: cskh.t('Schedule / update interview'),
+							onclick: function () {
+								fireLifecycle('schedule_interview', {
+									interview_date: ivDateInput.value,
+									interview_location: ivLocInput.value.trim(),
+									reschedule_reason: ivNoteInput.value.trim(),
+									note: ivNoteInput.value.trim(),
+								})
+							},
+						}),
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-success is-small',
+							text: cskh.t('Record actual interview result'),
+							onclick: function () {
+								fireLifecycle('record_interview_result', {
+									actual_interview_date: ivDateInput.value,
+									interview_status: ivStatusSelect.value,
+									skip_interview_reason: ivNoteInput.value.trim(),
+									note: ivNoteInput.value.trim(),
+								})
+							},
+						}),
+					]),
 				]),
+
+				// Section B: Expected Joining Appointment vs Actual Start Date
+				cskh.el('div', { class: 'cskh-panel', style: 'margin-bottom: 10px;' }, [
+					cskh.el('strong', {
+						text: 'B. ' + cskh.t('Schedule joining appointment') + ' vs. ' + cskh.t('Record actual start date'),
+					}),
+					cskh.el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Expected joining date') + ' (Dự kiến)' }),
+							joinExpDateInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Joining appointment status') }),
+							joinStatusSelect,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Actual start date') + ' (Thực tế ≤ hôm nay)' }),
+							actualStartInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Contact note') }),
+							joinNoteInput,
+						]),
+					]),
+					cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-primary is-small',
+							text: cskh.t('Schedule joining appointment'),
+							onclick: function () {
+								fireLifecycle('schedule_joining', {
+									expected_join_date: joinExpDateInput.value,
+									joining_status: joinStatusSelect.value,
+									note: joinNoteInput.value.trim(),
+								})
+							},
+						}),
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-success is-small',
+							text: cskh.t('Record actual start date'),
+							onclick: function () {
+								fireLifecycle('record_actual_start', {
+									actual_start_date: actualStartInput.value,
+									note: joinNoteInput.value.trim(),
+								})
+							},
+						}),
+					]),
+				]),
+
+				// Section C: Confirm Actual Workdays (Strict > 7 days = >= 8 workdays)
+				cskh.el('div', { class: 'cskh-panel', style: 'margin-bottom: 10px;' }, [
+					cskh.el('strong', {
+						text:
+							'C. ' +
+							cskh.t('Confirm workdays completed') +
+							' — ' +
+							cskh.t('Over 7 days milestone (requires >= 8 actual workdays)'),
+					}),
+					cskh.el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Workday check date') + ' *' }),
+							checkDateInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Confirmed actual workdays') + ' (7 = chưa đạt, ≥ 8 = đạt) *' }),
+							confirmedDaysInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Confirmation source / Confirmer') + ' *' }),
+							sourceSelect,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Confirmation evidence / Note') + ' *' }),
+							evidenceInput,
+						]),
+					]),
+					cskh.el('label', { class: 'cskh-field', style: 'margin-top: 6px;' }, [
+						cskh.el('span', { text: cskh.t('Decrease adjustment reason') }),
+						decreaseReasonInput,
+					]),
+					cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-success is-small',
+							text: cskh.t('Confirm workdays completed'),
+							onclick: function () {
+								fireLifecycle('confirm_workdays', {
+									check_date: checkDateInput.value,
+									confirmed_workdays: Number(confirmedDaysInput.value || 0),
+									confirmation_source: sourceSelect.value,
+									evidence_note: evidenceInput.value.trim(),
+									decrease_reason: decreaseReasonInput.value.trim(),
+								})
+							},
+						}),
+					]),
+				]),
+
+				// Section D: Resignation or Open Re-care Cycle / Switch Company
+				cskh.el('div', { class: 'cskh-panel' }, [
+					cskh.el('strong', {
+						text: 'D. ' + cskh.t('Record resignation / dropout') + ' / ' + cskh.t('Open re-care cycle / Switch company'),
+					}),
+					cskh.el('div', { class: 'cskh-form-grid', style: 'margin-top: 8px;' }, [
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Actual leave date') }),
+							leaveDateInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Leave / resignation reason') }),
+							leaveReasonInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Re-care eligible date') }),
+							recareDateInput,
+						]),
+						cskh.el('label', { class: 'cskh-field' }, [
+							cskh.el('span', { text: cskh.t('Cycle source') + ' (đợt mới)' }),
+							recareSourceInput,
+						]),
+					]),
+					cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-danger is-small',
+							text: cskh.t('Record resignation / dropout'),
+							onclick: function () {
+								fireLifecycle('record_resignation', {
+									leave_date: leaveDateInput.value,
+									leave_reason: leaveReasonInput.value.trim(),
+									recare_eligible_date: recareDateInput.value || null,
+								})
+							},
+						}),
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-primary is-small',
+							text: cskh.t('Open re-care cycle'),
+							onclick: function () {
+								fireLifecycle('reopen_new_cycle', {
+									cycle_source: recareSourceInput.value.trim() || 'Chăm sóc lại',
+									note: leaveReasonInput.value.trim() || 'Mở đợt chăm sóc lại',
+								})
+							},
+						}),
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-small',
+							text: cskh.t('Switch receiving unit'),
+							onclick: function () {
+								fireLifecycle('switch_factory_new_cycle', {
+									cycle_source: recareSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+									note:
+										leaveReasonInput.value.trim() ||
+										'Đổi đơn vị tiếp nhận' +
+											(facInput.value.trim() ? ' sang ' + facInput.value.trim() : ''),
+								})
+							},
+						}),
+						cskh.el('button', {
+							type: 'button',
+							class: 'cskh-btn is-small',
+							text: cskh.t('Cancel'),
+							onclick: closeDrawer,
+						}),
+					]),
+				]),
+
+				// Section E: Manager / Admin "> 7 Days" Milestone Correction with Reason (CSKH Milestone Event & Audit Event)
+				(currentProfile &&
+					currentProfile.capabilities &&
+					currentProfile.capabilities.can_adjust_milestone) ||
+				(cskh.capabilities() && (cskh.capabilities().leader || cskh.capabilities().admin))
+					? (function () {
+							const msActionSelect = cskh.el(
+								'select',
+								{ class: 'cskh-select', id: 'wi-ms-adjust-action' },
+								[
+									cskh.el('option', {
+										value: 'void',
+										text: 'Hủy hiệu lực mốc Trên 7 ngày (void)',
+									}),
+									cskh.el('option', {
+										value: 'update_achieved_date',
+										text: 'Đính chính ngày thực tế đạt mốc >= 8 ngày (update_achieved_date)',
+									}),
+									cskh.el('option', {
+										value: 'reinstate',
+										text: 'Khôi phục hiệu lực mốc Trên 7 ngày (reinstate)',
+									}),
+								]
+							)
+							const msDateInput = cskh.el('input', {
+								class: 'cskh-input',
+								id: 'wi-ms-adjust-date',
+								type: 'date',
+								value:
+									(wi.over_7d_achieved_at ? String(wi.over_7d_achieved_at).slice(0, 10) : '') ||
+									todayIso,
+							})
+							const msReasonInput = cskh.el('input', {
+								class: 'cskh-input',
+								id: 'wi-ms-adjust-reason',
+								type: 'text',
+								placeholder: 'Nhập lý do đính chính mốc Trên 7 ngày (bắt buộc lưu kiểm toán)...',
+							})
+							return cskh.el(
+								'div',
+								{ class: 'cskh-panel', id: 'wi-milestone-adjust-panel', style: 'margin-top: 10px;' },
+								[
+									cskh.el('strong', {
+										text: 'E. Đính chính mốc Trên 7 ngày (Dành cho Quản lý / Quản trị viên — Có lý do kiểm toán)',
+									}),
+									cskh.el('p', {
+										class: 'cskh-muted',
+										style: 'margin: 4px 0 8px; font-size: 12px;',
+										text:
+											'Mã sự kiện mốc hiện tại: ' +
+											(wi.milestone_event_id || 'Chưa phát sinh mốc >= 8 ngày') +
+											(wi.milestone_voided ? ' [ĐÃ HỦY HIỆU LỰC]' : wi.over_7_days_achieved ? ' [ĐANG HIỆU LỰC]' : ''),
+									}),
+									cskh.el('div', { class: 'cskh-form-grid' }, [
+										cskh.el('label', { class: 'cskh-field' }, [
+											cskh.el('span', { text: 'Thao tác đính chính *' }),
+											msActionSelect,
+										]),
+										cskh.el('label', { class: 'cskh-field' }, [
+											cskh.el('span', { text: 'Ngày thực tế đạt mốc (nếu cập nhật ngày)' }),
+											msDateInput,
+										]),
+										cskh.el('label', { class: 'cskh-field' }, [
+											cskh.el('span', { text: 'Lý do đính chính mốc (bắt buộc) *' }),
+											msReasonInput,
+										]),
+									]),
+									cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
+										cskh.el('button', {
+											type: 'button',
+											class: 'cskh-btn is-warning is-small',
+											id: 'wi-ms-adjust-submit',
+											text: 'Xác nhận đính chính mốc Trên 7 ngày',
+											onclick: function () {
+												fireLifecycle('adjust_milestone', {
+													milestone_event_id: wi.milestone_event_id || null,
+													milestone_action: msActionSelect.value,
+													new_achieved_date: msDateInput.value || null,
+													note: msReasonInput.value.trim(),
+												})
+											},
+										}),
+									]),
+								]
+							)
+						})()
+					: null,
 			])
 		)
 		card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -1841,6 +2761,7 @@
 		}
 
 		loading.hidden = false
+		syncBackLink()
 		const token = reads.next()
 		try {
 			const wi = await cskhP2Api.getWorkItem(q)
@@ -1853,9 +2774,25 @@
 					page_size: PAGE_SIZE,
 				}),
 				cskhP2Api.getOutcomeCodes({ work_item: wi.work_item_id }),
+				cskhP2Api
+					.getWorkerCareProfile({ work_item: wi.work_item_id, lead: wi.lead })
+					.catch(function () {
+						return null
+					}),
 			])
 			if (token !== reads.current()) return
-			currentWi = wi
+			currentProfile = parallel[2] || null
+			if (currentProfile && currentProfile.current_cycle) {
+				currentWi = Object.assign({}, wi, currentProfile.current_cycle, {
+					capabilities: Object.assign(
+						{},
+						wi.capabilities || {},
+						currentProfile.capabilities || {}
+					),
+				})
+			} else {
+				currentWi = wi
+			}
 			currentTimeline = parallel[0]
 			currentOutcomes = (parallel[1] && parallel[1].items) || []
 			pager.setTotal(currentTimeline.total)

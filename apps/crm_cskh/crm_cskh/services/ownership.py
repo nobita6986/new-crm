@@ -29,6 +29,7 @@ result is asserted before the transaction commits.
 > performs the same operations itself inside its own transaction.
 """
 
+import json
 import re
 
 import frappe
@@ -175,17 +176,103 @@ def _has_role(user, *roles):
 	return bool(set(roles) & set(frappe.get_roles(user)))
 
 
-def _require_actor_permission(actor, action):
-	"""Only the CRM Admin business role (or a system manager) may mutate ownership.
+def is_admin_actor(actor=None) -> bool:
+	"""True when `actor` has system-wide CSKH CRM Admin / System Manager privilege."""
+	user = actor or frappe.session.user
+	return bool(_is_system(user) or _has_role(user, ROLE_ADMIN))
 
-	ADR-P1-07: `CSKH CRM Admin` is a business role. It never implies
-	`System Manager`, and it never grants access to the generic Frappe
-	endpoints.
+
+def get_manager_hierarchy_bounds(actor: str) -> list[tuple[int, int]]:
+	"""Return all active `(lft, rgt)` intervals owned by `actor` in `CRM Sales Hierarchy`."""
+	if not actor or not frappe.db.table_exists("CRM Sales Hierarchy"):
+		return []
+	has_enabled = frappe.db.has_column("CRM Sales Hierarchy", "enabled")
+	enabled_cond = "and coalesce(`enabled`, 1) = 1" if has_enabled else ""
+	rows = frappe.db.sql(
+		f"""
+		select `lft`, `rgt`
+		from `tabCRM Sales Hierarchy`
+		where `user` = %s
+		  {enabled_cond}
+		  and `lft` is not null
+		  and `rgt` is not null
+		order by `lft` asc, `rgt` desc
+		""",
+		(actor,),
+		as_dict=True,
+	)
+	return [(int(r["lft"]), int(r["rgt"])) for r in (rows or [])]
+
+
+def get_manager_hierarchy_users(
+	actor: str, *, enabled_only: bool = True
+) -> tuple[list[tuple[int, int]], set[str]]:
+	"""Return `(bounds, users)` inside `actor`'s `CRM Sales Hierarchy` subtree(s)."""
+	bounds = get_manager_hierarchy_bounds(actor)
+	if not bounds:
+		return [], set()
+	range_clauses: list[str] = []
+	params: list[object] = []
+	for lft, rgt in bounds:
+		range_clauses.append("(h.`lft` >= %s and h.`rgt` <= %s)")
+		params.extend([lft, rgt])
+	has_enabled = frappe.db.has_column("CRM Sales Hierarchy", "enabled")
+	h_enabled_cond = "and coalesce(h.`enabled`, 1) = 1" if has_enabled else ""
+	u_enabled_cond = "and u.`enabled` = 1" if enabled_only else ""
+	rows = frappe.db.sql(
+		f"""
+		select distinct h.`user`
+		from `tabCRM Sales Hierarchy` h
+		inner join `tabUser` u on u.`name` = h.`user`
+		where ({" or ".join(range_clauses)})
+		  and h.`user` is not null
+		  and h.`user` != ''
+		  {h_enabled_cond}
+		  {u_enabled_cond}
+		""",
+		tuple(params),
+		as_dict=True,
+	)
+	users = {str(r["user"]) for r in (rows or []) if r.get("user")}
+	if not enabled_only or frappe.db.get_value("User", actor, "enabled"):
+		users.add(actor)
+	return bounds, users
+
+
+def hierarchy_node_in_bounds(node_name: str | None, bounds: list[tuple[int, int]]) -> bool:
+	"""True when `CRM Sales Hierarchy` node `node_name` falls within any interval in `bounds`."""
+	if not node_name or not bounds or not frappe.db.table_exists("CRM Sales Hierarchy"):
+		return False
+	range_clauses = " or ".join("(`lft` >= %s and `rgt` <= %s)" for _ in bounds)
+	params: list[object] = [node_name]
+	for lft, rgt in bounds:
+		params.extend([lft, rgt])
+	rows = frappe.db.sql(
+		f"select 1 from `tabCRM Sales Hierarchy` where `name` = %s and ({range_clauses})",
+		tuple(params),
+	)
+	return bool(rows)
+
+
+def _require_actor_permission(actor, action):
+	"""Enforce role permission by mutation action.
+
+	* `assign` and `revoke`: strictly Admin-only (`Administrator`, `System Manager`, `CSKH CRM Admin`).
+	* `reassign`: Admin system-wide, or `Sales Manager` anchored in `CRM Sales Hierarchy`.
 	"""
-	if _is_system(actor):
+	if is_admin_actor(actor):
 		return
-	if not _has_role(actor, ROLE_ADMIN):
-		raise Forbidden("This action requires the CRM Admin business role.")
+	if action == REASSIGN:
+		if _has_role(actor, "Sales Manager"):
+			if get_manager_hierarchy_bounds(actor):
+				return
+			raise Forbidden(
+				"Tài khoản Quản lý chưa được gán vào cây CRM Sales Hierarchy nên không thể chuyển phụ trách."
+			)
+		raise Forbidden("Bạn không có quyền chuyển người phụ trách hồ sơ.")
+	if action == REVOKE:
+		raise Forbidden("Thu hồi phân công chỉ dành cho Quản trị viên hệ thống (Admin).")
+	raise Forbidden("This action requires the CRM Admin business role.")
 
 
 def _require_target_eligibility(target_user):
@@ -215,10 +302,21 @@ def _lock_work_item(work_item):
 
 def _capacity_usage(campaign, user):
 	"""Number of active owned work items (`assigned`, `in_progress`, `on_hold`) of `user` inside `campaign`."""
-	return frappe.db.count(
-		"CSKH Work Item",
-		{"campaign": campaign, "assigned_to": user, "status": ["in", list(OWNED_ACTIVE_WORK_ITEM_STATES)]},
+	if callable(getattr(frappe.db, "count", None)):
+		return frappe.db.count(
+			"CSKH Work Item",
+			{
+				"campaign": campaign,
+				"assigned_to": user,
+				"status": ["in", list(OWNED_ACTIVE_WORK_ITEM_STATES)],
+			},
+		)
+	rows = frappe.db.sql(
+		"select count(*) from `tabCSKH Work Item` "
+		"where `campaign` = %s and `assigned_to` = %s and `status` in ('assigned', 'in_progress', 'on_hold')",
+		(campaign, user),
 	)
+	return int(rows[0][0] or 0) if rows and rows[0] else 0
 
 
 def _capacity_limit(campaign, user):
@@ -589,19 +687,26 @@ def assign(work_item, target_user, actor=None, reason=None, request_id=None, dis
 			code="ALREADY_ASSIGNED",
 			details={"campaign": other_assigned.campaign, "work_item": other_assigned.name},
 		)
+	if item.campaign:
+		from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+		assert_campaign_allows_new_cycle(item.campaign)
 	target_user = _require_campaign_target_eligibility(item.campaign, target_user)
 
 	now = now_datetime()
 	next_revision = max(cint(item.get("revision") or 1), 1)
+	assign_updates = {
+		"status": "assigned",
+		"assigned_to": target_user,
+		"assigned_at": now,
+		"revision": next_revision,
+	}
+	if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+		assign_updates["active_lead_lock"] = item.lead
 	frappe.db.set_value(
 		"CSKH Work Item",
 		work_item,
-		{
-			"status": "assigned",
-			"assigned_to": target_user,
-			"assigned_at": now,
-			"revision": next_revision,
-		},
+		assign_updates,
 		update_modified=False,
 	)
 
@@ -648,6 +753,173 @@ def assign(work_item, target_user, actor=None, reason=None, request_id=None, dis
 	return {"work_item": work_item, "status": "assigned", "owner": target_user}
 
 
+def transfer_pending_appointments_in_tx(work_item: str, to_user: str) -> dict[str, list[str]]:
+	"""Transfer pending `CSKH Interview Appointment` and `CSKH Joining Appointment` owners to `to_user`.
+
+	Concluded appointments (`passed`, `failed`, `no_show`, `canceled`, `joined`) and immutable
+	`result_owner` values are preserved untouched.
+	"""
+	moved_interviews: list[str] = []
+	moved_joinings: list[str] = []
+	if not work_item or not to_user:
+		return {"interviews": moved_interviews, "joinings": moved_joinings}
+
+	from crm_cskh.v6_models import authorized_v6_write
+
+	with authorized_v6_write():
+		if frappe.db.table_exists("CSKH Interview Appointment"):
+			rows = frappe.db.sql(
+				"""
+				select `name`
+				from `tabCSKH Interview Appointment`
+				where `work_item` = %s and `status` in ('pending', 'scheduled')
+				for update
+				""",
+				(work_item,),
+				as_dict=True,
+			)
+			moved_interviews = [str(r["name"]) for r in (rows or [])]
+			if moved_interviews:
+				frappe.db.sql(
+					"""
+					update `tabCSKH Interview Appointment`
+					set `owner_user` = %s
+					where `work_item` = %s and `status` in ('pending', 'scheduled')
+					""",
+					(to_user, work_item),
+				)
+		if frappe.db.table_exists("CSKH Joining Appointment"):
+			rows = frappe.db.sql(
+				"""
+				select `name`
+				from `tabCSKH Joining Appointment`
+				where `work_item` = %s and `status` in ('pending', 'scheduled')
+				for update
+				""",
+				(work_item,),
+				as_dict=True,
+			)
+			moved_joinings = [str(r["name"]) for r in (rows or [])]
+			if moved_joinings:
+				frappe.db.sql(
+					"""
+					update `tabCSKH Joining Appointment`
+					set `owner_user` = %s
+					where `work_item` = %s and `status` in ('pending', 'scheduled')
+					""",
+					(to_user, work_item),
+				)
+	return {"interviews": moved_interviews, "joinings": moved_joinings}
+
+
+def cancel_pending_appointments_on_revoke_in_tx(
+	work_item: str,
+	actor: str,
+	reason: str,
+	now=None,
+) -> dict[str, list[str]]:
+	"""Cancel pending/scheduled `CSKH Interview Appointment` and `CSKH Joining Appointment` rows and clear `owner_user` (`F-NT22-PREP-03`).
+
+	Concluded appointments (`passed`, `failed`, `no_show`, `canceled`, `joined`) and immutable `result_owner` remain untouched.
+	"""
+	canceled_interviews: list[str] = []
+	canceled_joinings: list[str] = []
+	if not work_item:
+		return {"interviews": canceled_interviews, "joinings": canceled_joinings}
+
+	clean_reason = sanitize_note_text(reason, max_length=500) or "Thu hồi phân công về kho"
+	from crm_cskh.v6_models import authorized_v6_write
+
+	with authorized_v6_write():
+		if frappe.db.table_exists("CSKH Interview Appointment"):
+			rows = frappe.db.sql(
+				"""
+				select `name`
+				from `tabCSKH Interview Appointment`
+				where `work_item` = %s and `status` in ('pending', 'scheduled')
+				for update
+				""",
+				(work_item,),
+				as_dict=True,
+			)
+			canceled_interviews = [str(r["name"]) for r in (rows or [])]
+			if canceled_interviews:
+				frappe.db.sql(
+					"""
+					update `tabCSKH Interview Appointment`
+					set `status` = 'canceled',
+					    `attended_at` = null,
+					    `owner_user` = null,
+					    `outcome_reason` = %s
+					where `work_item` = %s and `status` in ('pending', 'scheduled')
+					""",
+					(clean_reason, work_item),
+				)
+		if frappe.db.table_exists("CSKH Joining Appointment"):
+			rows = frappe.db.sql(
+				"""
+				select `name`
+				from `tabCSKH Joining Appointment`
+				where `work_item` = %s and `status` in ('pending', 'scheduled')
+				for update
+				""",
+				(work_item,),
+				as_dict=True,
+			)
+			canceled_joinings = [str(r["name"]) for r in (rows or [])]
+			if canceled_joinings:
+				frappe.db.sql(
+					"""
+					update `tabCSKH Joining Appointment`
+					set `status` = 'canceled',
+					    `owner_user` = null,
+					    `outcome_reason` = %s
+					where `work_item` = %s and `status` in ('pending', 'scheduled')
+					""",
+					(clean_reason, work_item),
+				)
+	return {"interviews": canceled_interviews, "joinings": canceled_joinings}
+
+
+def record_audit_event_in_tx(
+	*,
+	entity_type: str,
+	entity_name: str,
+	event_type: str,
+	actor: str,
+	reason: str,
+	before_obj: object,
+	after_obj: object,
+	lead: str | None = None,
+	work_item: str | None = None,
+	placement: str | None = None,
+	occurred_at=None,
+) -> str | None:
+	"""Insert an append-only `CSKH Audit Event` row when the v6 audit table is installed."""
+	if not frappe.db.table_exists("CSKH Audit Event"):
+		return None
+	from crm_cskh.v6_models import authorized_v6_write
+
+	with authorized_v6_write():
+		doc = frappe.get_doc(
+			{
+				"doctype": "CSKH Audit Event",
+				"entity_type": entity_type,
+				"entity_name": entity_name,
+				"lead": lead,
+				"work_item": work_item,
+				"placement": placement,
+				"event_type": event_type,
+				"actor": actor,
+				"occurred_at": occurred_at or now_datetime(),
+				"reason": sanitize_note_text(reason, max_length=1000) or "Cập nhật có kiểm soát",
+				"before_json": json.dumps(before_obj, ensure_ascii=False, default=str),
+				"after_json": json.dumps(after_obj, ensure_ascii=False, default=str),
+			}
+		).insert(ignore_permissions=True)
+		return str(doc.name)
+
+
 def reassign(
 	work_item,
 	expected_owner,
@@ -666,6 +938,16 @@ def reassign(
 	"""
 	actor = actor or frappe.session.user
 	_require_actor_permission(actor, REASSIGN)
+	is_scoped_manager = not is_admin_actor(actor)
+	mgr_bounds: list[tuple[int, int]] = []
+	mgr_subtree_all: set[str] = set()
+	mgr_subtree_enabled: set[str] = set()
+	if is_scoped_manager:
+		mgr_bounds, mgr_subtree_all = get_manager_hierarchy_users(actor, enabled_only=False)
+		_, mgr_subtree_enabled = get_manager_hierarchy_users(actor, enabled_only=True)
+		if not mgr_bounds:
+			raise Forbidden("Tài khoản Quản lý chưa được gán vào cây CRM Sales Hierarchy.")
+
 	work_item = parse_optional_str(work_item, "The work item must be a string.")
 	if not work_item:
 		raise InvalidRequest("The work item is required.")
@@ -683,14 +965,38 @@ def reassign(
 	event_id = _event_id(request_id, work_item, REASSIGN)
 	existing = _find_history_event(event_id)
 	if existing:
+		if is_scoped_manager:
+			if (existing.get("from_user") and existing.get("from_user") not in mgr_subtree_all) or (
+				existing.get("to_user") and existing.get("to_user") not in mgr_subtree_all
+			):
+				raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
 		return {"work_item": work_item, "status": "already_applied", "event": existing}
 
 	item = _lock_work_item(work_item)
+	if is_scoped_manager:
+		if not item.assigned_to or item.assigned_to not in mgr_subtree_all:
+			raise Forbidden("Đợt chăm sóc nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+		if target_user not in mgr_subtree_enabled:
+			raise Forbidden("Người nhận bàn giao nằm ngoài phạm vi cây CRM Sales Hierarchy của bạn.")
+		t_scope = frappe.db.get_value("CSKH Campaign", item.campaign, "team_scope") if item.campaign else None
+		if t_scope:
+			allowed_camp_users, _ = eligibility.campaign_team_scope_members(t_scope)
+			if allowed_camp_users is not None and (
+				item.assigned_to not in allowed_camp_users or target_user not in allowed_camp_users
+			):
+				raise Forbidden("Đợt chăm sóc hoặc người nhận nằm ngoài phạm vi team_scope của chiến dịch.")
+
 	if item.status not in OWNED_ACTIVE_WORK_ITEM_STATES or not item.assigned_to:
 		raise Conflict(
 			"The work item is not currently assigned.",
 			code="ALREADY_ASSIGNED",
 			details={"status": item.status},
+		)
+	if frappe.db.has_column("CRM Lead", "cskh_do_not_contact") and cint(
+		frappe.db.get_value("CRM Lead", item.lead, "cskh_do_not_contact")
+	):
+		raise DoNotContact(
+			"Khách hàng đang ở trạng thái ngừng liên hệ (DNC); không được chuyển giao chăm sóc."
 		)
 	if expected_owner is not None and item.assigned_to != expected_owner:
 		raise Conflict(
@@ -710,9 +1016,12 @@ def reassign(
 	old_owner = item.assigned_to
 	closed_ev = _close_open_interval(work_item, now)
 
-	from crm_cskh.services.followup import reassign_open_followup_in_tx
+	from crm_cskh.services.followup import (
+		get_open_followup_projection_in_tx,
+		reassign_all_open_followups_in_tx,
+	)
 
-	transferred_task = reassign_open_followup_in_tx(
+	transferred_tasks = reassign_all_open_followups_in_tx(
 		work_item=work_item,
 		lead=item.lead,
 		from_user=old_owner,
@@ -721,18 +1030,21 @@ def reassign(
 		reason=clean_reason,
 		now=now,
 	)
+	open_fu_task, open_fu_due = get_open_followup_projection_in_tx(work_item)
+	appt_res = transfer_pending_appointments_in_tx(work_item, target_user)
 
 	next_revision = cint(item.get("revision") or 1) + 1
 	wi_updates = {
-		# Preserve sub-state (`assigned` | `in_progress` | `on_hold`) on transfer (`ADR-P2-01`).
+		# Preserve sub-state (`assigned` | `in_progress` | `on_hold`) and initial `assigned_at` (`F-NT22-PREP-02`).
+		# Strictly never place a non-followup (`cskh_is_followup = 0`) task into `open_callback_task` (`F-NT22-PREP-05`).
 		"status": item.status,
 		"assigned_to": target_user,
-		"assigned_at": now,
+		"assigned_at": item.assigned_at or now,
 		"last_transfer_at": now,
+		"open_callback_task": open_fu_task,
+		"next_action_due": open_fu_due if open_fu_task else None,
 		"revision": next_revision,
 	}
-	if transferred_task:
-		wi_updates["open_callback_task"] = transferred_task
 	frappe.db.set_value(
 		"CSKH Work Item",
 		work_item,
@@ -773,7 +1085,7 @@ def reassign(
 		to_user=target_user,
 		transferred_at=now,
 		actor=actor,
-		transferred_task=transferred_task,
+		transferred_task=open_fu_task,
 	)
 
 	_sync_lead_owner(item.lead, target_user)
@@ -785,6 +1097,24 @@ def reassign(
 	# Cancelling the old ToDo clears `lead_owner` upstream; re-assert it.
 	_sync_lead_owner(item.lead, target_user)
 
+	audit_event_id = record_audit_event_in_tx(
+		entity_type="CSKH Work Item",
+		entity_name=work_item,
+		lead=item.lead,
+		work_item=work_item,
+		event_type="owner_changed",
+		actor=actor,
+		reason=clean_reason,
+		occurred_at=now,
+		before_obj={"assigned_to": old_owner},
+		after_obj={
+			"assigned_to": target_user,
+			"transferred_open_tasks": transferred_tasks,
+			"transferred_pending_interviews": appt_res["interviews"],
+			"transferred_pending_joinings": appt_res["joinings"],
+		},
+	)
+
 	ledger = _assert_final_owner(item.lead, target_user)
 	return {
 		"work_item": work_item,
@@ -792,7 +1122,11 @@ def reassign(
 		"work_item_status": item.status,
 		"owner": target_user,
 		"revision": next_revision,
-		"transferred_callback_task": transferred_task,
+		"transferred_callback_task": open_fu_task,
+		"transferred_open_tasks": transferred_tasks,
+		"transferred_pending_interviews": appt_res["interviews"],
+		"transferred_pending_joinings": appt_res["joinings"],
+		"audit_event": audit_event_id,
 		"ledger": ledger,
 	}
 
@@ -845,19 +1179,28 @@ def revoke(
 	_close_open_interval(work_item, now)
 
 	from crm_cskh.services import sla_engine
-	from crm_cskh.services.followup import cancel_open_followup_in_tx
+	from crm_cskh.services.followup import cancel_all_work_item_open_tasks_in_tx
 
 	prev_sys_cancel = getattr(frappe.flags, "cskh_system_cancel_followup", False)
 	frappe.flags.cskh_system_cancel_followup = True
 	try:
-		canceled_task = cancel_open_followup_in_tx(
+		cancel_res = cancel_all_work_item_open_tasks_in_tx(
 			work_item=work_item,
+			lead=item.lead,
 			actor=actor,
 			reason=f"Thu hồi phân công: {clean_reason}",
 			now=now,
 		)
 	finally:
 		frappe.flags.cskh_system_cancel_followup = prev_sys_cancel
+
+	canceled_task = cancel_res["followup_tasks"][0] if cancel_res["followup_tasks"] else None
+	canceled_appts = cancel_pending_appointments_on_revoke_in_tx(
+		work_item=work_item,
+		actor=actor,
+		reason=f"Thu hồi phân công về kho: {clean_reason}",
+		now=now,
+	)
 
 	sla_engine.on_interval_revoked_in_tx(
 		work_item=work_item,
@@ -869,18 +1212,43 @@ def revoke(
 
 	new_status = "queued" if return_to_pool else "revoked"
 	next_revision = cint(item.get("revision") or 1) + 1
+	revoke_updates = {
+		"status": new_status,
+		"assigned_to": None,
+		"assigned_at": None,
+		"open_callback_task": None,
+		"next_action_due": None,
+		"last_transfer_at": now,
+		"revision": next_revision,
+	}
+	if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+		revoke_updates["active_lead_lock"] = None
+	if frappe.db.has_column("CSKH Work Item", "worker_stage"):
+		wi_stage_info = (
+			frappe.db.get_value(
+				"CSKH Work Item",
+				work_item,
+				["worker_stage"]
+				+ (["attempt_count"] if frappe.db.has_column("CSKH Work Item", "attempt_count") else []),
+				as_dict=True,
+			)
+			or {}
+		)
+		cur_stage = str(wi_stage_info.get("worker_stage") or "")
+		has_placement = bool(
+			frappe.db.table_exists("CSKH Placement")
+			and frappe.db.exists("CSKH Placement", {"work_item": work_item})
+		)
+		if cur_stage in ("interview_scheduled", "joining_scheduled") and not has_placement:
+			att_cnt = cint(wi_stage_info.get("attempt_count") or 0)
+			revoke_updates["worker_stage"] = "consulting" if att_cnt > 0 else "new_contact"
+			if frappe.db.has_column("CSKH Work Item", "interview_date"):
+				revoke_updates["interview_date"] = None
+
 	frappe.db.set_value(
 		"CSKH Work Item",
 		work_item,
-		{
-			"status": new_status,
-			"assigned_to": None,
-			"assigned_at": None,
-			"open_callback_task": None,
-			"next_action_due": None,
-			"last_transfer_at": now,
-			"revision": next_revision,
-		},
+		revoke_updates,
 		update_modified=False,
 	)
 
@@ -904,6 +1272,15 @@ def revoke(
 		}
 	)
 
+	if frappe.db.table_exists("ToDo"):
+		wi_todos = frappe.db.get_all(
+			"ToDo",
+			filters={"reference_type": "CSKH Work Item", "reference_name": work_item, "status": "Open"},
+			pluck="name",
+		)
+		for td_name in wi_todos:
+			frappe.db.set_value("ToDo", td_name, "status", "Cancelled", update_modified=False)
+
 	_sync_lead_owner(item.lead, None)
 	_cancel_stale_lead_todos(item.lead, keep_user=None)
 	_sync_docshares(item.lead, [])
@@ -914,10 +1291,34 @@ def revoke(
 	# back in the pool and may join another campaign (ADR-P1-02 §2.2).
 	frappe.db.delete("CSKH Active Claim", {"lead": item.lead})
 
+	audit_event_id = record_audit_event_in_tx(
+		entity_type="CSKH Work Item",
+		entity_name=work_item,
+		lead=item.lead,
+		work_item=work_item,
+		event_type="owner_revoked",
+		actor=actor,
+		reason=clean_reason,
+		occurred_at=now,
+		before_obj={"assigned_to": old_owner, "status": item.status},
+		after_obj={
+			"assigned_to": None,
+			"status": new_status,
+			"return_to_pool": return_to_pool,
+			"canceled_open_tasks": cancel_res["all_tasks"],
+			"canceled_pending_interviews": canceled_appts["interviews"],
+			"canceled_pending_joinings": canceled_appts["joinings"],
+		},
+	)
+
 	return {
 		"work_item": work_item,
 		"status": new_status,
 		"owner": None,
 		"revision": next_revision,
 		"canceled_callback_task": canceled_task,
+		"canceled_open_tasks": cancel_res["all_tasks"],
+		"canceled_pending_interviews": canceled_appts["interviews"],
+		"canceled_pending_joinings": canceled_appts["joinings"],
+		"audit_event": audit_event_id,
 	}

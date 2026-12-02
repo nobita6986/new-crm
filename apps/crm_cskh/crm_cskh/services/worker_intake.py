@@ -19,7 +19,7 @@ import re
 import frappe
 from frappe.utils import cint, now_datetime
 
-from crm_cskh.api._params import parse_int, parse_optional_str
+from crm_cskh.api._params import parse_bool, parse_int, parse_optional_str
 from crm_cskh.p1_models import ACTIVE_WORK_ITEM_STATES, OWNED_ACTIVE_WORK_ITEM_STATES
 from crm_cskh.patches.v5_0.kcn_worker_care_7days import (
 	SELF_SOURCED_CAMPAIGN_CODE,
@@ -99,6 +99,15 @@ def list_intake_campaigns(actor: str | None = None) -> dict:
 		allow_self = cint(row.get("allow_self_sourced", 1)) if "allow_self_sourced" in row else 1
 		if not allow_self and row.code != SELF_SOURCED_CAMPAIGN_CODE:
 			continue
+		raw_tw = row.get("target_workdays")
+		if raw_tw is not None and str(raw_tw).strip() != "":
+			parsed_tw = cint(raw_tw)
+			if 0 < parsed_tw < 8:
+				# Legacy `< 8` campaigns cannot open new care cycles until explicitly upgraded to >= 8
+				continue
+			eff_tw = parsed_tw if parsed_tw >= 8 else 8
+		else:
+			eff_tw = 8
 		items.append(
 			{
 				"campaign": row.name,
@@ -107,15 +116,19 @@ def list_intake_campaigns(actor: str | None = None) -> dict:
 				"factory_name": row.get("factory_name") or "",
 				"industrial_zone": row.get("industrial_zone") or "",
 				"recruitment_criteria": row.get("recruitment_criteria") or row.get("description") or "",
-				"target_workdays": max(cint(row.get("target_workdays") or 7), 1),
+				"target_workdays": eff_tw,
 				"is_default_self_sourced": bool(
 					row.name == default_camp or row.code == SELF_SOURCED_CAMPAIGN_CODE
 				),
 			}
 		)
 	items.sort(key=lambda item: (0 if item["is_default_self_sourced"] else 1, item["code"] or ""))
+	selectable_ids = {item["campaign"] for item in items}
+	eff_default = (
+		default_camp if default_camp in selectable_ids else (items[0]["campaign"] if items else None)
+	)
 	return {
-		"default_campaign": default_camp,
+		"default_campaign": eff_default,
 		"items": items,
 		"total": len(items),
 		"as_of": now_datetime(),
@@ -370,6 +383,9 @@ def _resolve_target_campaign(campaign: str | None) -> dict:
 		and camp_doc.code != SELF_SOURCED_CAMPAIGN_CODE
 	):
 		raise Forbidden("Chiến dịch này không cho phép tự thêm SĐT trực tiếp.")
+	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
+
+	camp_doc["target_workdays"] = assert_campaign_allows_new_cycle(camp_doc.name)
 	return camp_doc
 
 
@@ -387,6 +403,7 @@ def add_self_sourced_worker(
 	zalo_phone: str | None = None,
 	target_factory: str | None = None,
 	target_industrial_zone: str | None = None,
+	open_recare: bool = False,
 	request_id: str | None = None,
 	actor: str | None = None,
 ) -> dict:
@@ -420,7 +437,7 @@ def add_self_sourced_worker(
 	)
 	camp_doc = _resolve_target_campaign(campaign)
 	camp_name = str(camp_doc.name)
-	target_days = max(cint(camp_doc.get("target_workdays") or 7), 1)
+	target_days = max(cint(camp_doc.get("target_workdays") or 8), 8)
 	eff_factory = cleaned["target_factory"] or (camp_doc.get("factory_name") or "")
 	eff_iz = cleaned["target_industrial_zone"] or (camp_doc.get("industrial_zone") or "")
 
@@ -442,9 +459,23 @@ def add_self_sourced_worker(
 			}
 			if frappe.db.has_column("CRM Lead", "cskh_is_placeholder_name"):
 				lead_payload["cskh_is_placeholder_name"] = 0 if cleaned["full_name"] else 1
+			for opt_col, opt_val in (
+				("cskh_raw_phone_initial", str(raw_phone).strip()[:64]),
+				("cskh_initial_source_group", "self_sourced"),
+				("cskh_initial_source_detail", cleaned["acquisition_channel"]),
+				("cskh_lifecycle_state", "in_care"),
+			):
+				if frappe.db.has_column("CRM Lead", opt_col):
+					lead_payload[opt_col] = opt_val
 			lead_doc = frappe.get_doc(lead_payload)
 			lead_doc.insert(ignore_permissions=True)
 			lead_name = str(lead_doc.name)
+			if frappe.db.has_column("CRM Lead", "cskh_worker_code") and not frappe.db.get_value(
+				"CRM Lead", lead_name, "cskh_worker_code"
+			):
+				frappe.db.set_value(
+					"CRM Lead", lead_name, "cskh_worker_code", f"WKR-{lead_name}", update_modified=False
+				)
 			claimed_lead = identity_service.claim_canonical_identity(normalized, lead_name, allow_adopt=True)
 			if claimed_lead != lead_name:
 				# Lost concurrent race on `CSKH Identity Index`: delete our orphan lead and use winner.
@@ -485,16 +516,57 @@ def add_self_sourced_worker(
 
 		# Phone is completely free to claim! Apply profile details on `CRM Lead`.
 		_apply_lead_profile_fields(lead_name, cleaned, overwrite_existing=created_new_lead)
+		if frappe.db.table_exists("CSKH Worker Phone"):
+			from crm_cskh.services import marketing_import
+
+			marketing_import._record_worker_phones(
+				lead_id=lead_name,
+				primary_raw=str(raw_phone).strip()[:64],
+				primary_canonical=normalized,
+				secondary_raw=cleaned.get("zalo_phone") or None,
+				secondary_canonical=None,
+				actor=actor,
+			)
 
 		now = now_datetime()
-		# Check if `(camp_name, lead_name)` already had an older closed/revoked Work Item
+		# Check closed history on this Lead (`NT06`, `NT08`, `NT12`)
+		prev_wi_cols = ["name", "status", "revision"]
+		for c in ("worker_stage", "onboard_date", "placement", "cycle_number"):
+			if frappe.db.has_column("CSKH Work Item", c):
+				prev_wi_cols.append(c)
+		prior_wis = frappe.db.get_all(
+			"CSKH Work Item",
+			filters={"lead": lead_name},
+			fields=prev_wi_cols,
+		)
+		had_prior_work_or_resign = any(
+			bool(w.get("placement"))
+			or bool(w.get("onboard_date"))
+			or str(w.get("worker_stage") or "")
+			in (
+				"working_care",
+				"working_monitoring",
+				"dropped_early",
+				"resigned_before_milestone",
+				"completed_7_days",
+				"achieved_over_7_days",
+			)
+			for w in prior_wis
+		)
+		if had_prior_work_or_resign and not parse_bool(open_recare, default=False, field="open_recare"):
+			raise Conflict(
+				"Hồ sơ đã từng đi làm/nghỉ việc ở đợt trước; không tự động mở lại — vui lòng bật open_recare=true để chủ động mở đợt chăm sóc lại.",
+				code="RECARE_CONFIRMATION_REQUIRED",
+			)
+
+		has_cycle_col = frappe.db.has_column("CSKH Work Item", "cycle_number")
 		existing_pair_wi = frappe.db.get_value(
 			"CSKH Work Item",
 			{"campaign": camp_name, "lead": lead_name},
 			["name", "status", "revision"],
 			as_dict=True,
 		)
-		if existing_pair_wi:
+		if existing_pair_wi and not has_cycle_col:
 			wi_name = str(existing_pair_wi.name)
 			next_rev = cint(existing_pair_wi.revision or 1) + 1
 			wi_updates = {
@@ -529,6 +601,10 @@ def add_self_sourced_worker(
 			hist_action = "reopen"
 			pub_reason = ownership.public_history_reason("reopen")
 		else:
+			next_cycle_num = (
+				max((cint(w.get("cycle_number") or 1) for w in prior_wis), default=0) + 1 if prior_wis else 1
+			)
+			prev_wi_name = str(prior_wis[-1]["name"]) if prior_wis else None
 			wi_doc_payload = {
 				"doctype": "CSKH Work Item",
 				"campaign": camp_name,
@@ -545,11 +621,18 @@ def add_self_sourced_worker(
 			for col, val in (
 				("source_type", "self_sourced"),
 				("acquisition_channel", cleaned["acquisition_channel"]),
+				("cycle_source_group", "self_sourced"),
+				("cycle_number", next_cycle_num),
+				("active_lead_lock", lead_name),
+				("previous_work_item", prev_wi_name),
+				("reopen_reason_type", "resigned_recare" if prior_wis else "new_intake"),
 				("target_factory", eff_factory or None),
 				("target_industrial_zone", eff_iz or None),
 				("worker_stage", "new_contact"),
 				("workdays_completed", 0),
-				("target_workdays", target_days),
+				("target_workdays", max(target_days, 8)),
+				("has_gt7d_milestone", 0),
+				("legacy_7d_rule", 0),
 			):
 				if frappe.db.has_column("CSKH Work Item", col):
 					wi_doc_payload[col] = val
@@ -560,7 +643,10 @@ def add_self_sourced_worker(
 			pub_reason = ownership.public_history_reason("assign")
 
 		# Remove any stale orphan claim row and insert authoritative `CSKH Active Claim`
-		frappe.db.delete("CSKH Active Claim", {"lead": lead_name})
+		if callable(getattr(frappe.db, "delete", None)):
+			frappe.db.delete("CSKH Active Claim", {"lead": lead_name})
+		else:
+			frappe.db.sql("delete from `tabCSKH Active Claim` where `lead` = %s", (lead_name,))
 		claim_doc = frappe.get_doc(
 			{
 				"doctype": "CSKH Active Claim",
