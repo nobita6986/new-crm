@@ -75,14 +75,20 @@ class TestWorkerCareOverview(P2TestCase):
 			camp_1 = self.make_campaign(team_scope=self.team_a)
 			camp_2 = self.make_campaign(team_scope=self.team_a)
 
+			first_wis = []
 			leads = []
 			for _ in range(55):
-				_, lead_id = self.make_assigned_work_item(camp_1, self.staff_a)
+				wi_id, lead_id = self.make_assigned_work_item(camp_1, self.staff_a)
+				first_wis.append(wi_id)
 				leads.append(lead_id)
 
-			# Second active work item for 4 of the SAME worker leads in a second campaign
+			# Simulate pre-v6 multi-campaign active rows (`active_lead_lock` NULL on historical row)
 			self.make_rule(camp_2, self.staff_a, weight=50, team=self.team_a)
-			for shared_lead in leads[:4]:
+			for wi_orig, shared_lead in zip(first_wis[:4], leads[:4], strict=True):
+				if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+					frappe.db.set_value(
+						"CSKH Work Item", wi_orig, "active_lead_lock", None, update_modified=False
+					)
 				wi_dup = frappe.get_doc(
 					{
 						"doctype": "CSKH Work Item",
@@ -112,13 +118,15 @@ class TestWorkerCareOverview(P2TestCase):
 			before_leader = worker_overview.get_overview(self.leader_a)
 
 			wi_1, lead_1 = self.make_assigned_work_item(camp_1, self.staff_a)
-			_wi_2, lead_2 = self.make_assigned_work_item(camp_1, self.staff_a)
+			wi_2, lead_2 = self.make_assigned_work_item(camp_1, self.staff_a)
 
 			# Mark lead_1 converted=1 in CRM Lead: must never create hiring/placement counts
 			if frappe.db.has_column("CRM Lead", "converted"):
 				frappe.db.set_value("CRM Lead", lead_1, "converted", 1, update_modified=False)
 
-			# Add second work item on lead_2 in camp_2 and mark lead_2 DNC -> DNC increments by 1 (not 2)
+			# Simulate pre-v6 second work item on lead_2 in camp_2 and mark lead_2 DNC -> DNC increments by 1 (not 2)
+			if frappe.db.has_column("CSKH Work Item", "active_lead_lock"):
+				frappe.db.set_value("CSKH Work Item", wi_2, "active_lead_lock", None, update_modified=False)
 			frappe.get_doc(
 				{
 					"doctype": "CSKH Work Item",

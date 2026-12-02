@@ -45,6 +45,8 @@ ARG NVM_VERSION=v0.40.6
 ARG NVM_INSTALL_SHA256=2ef7e8d4373c1ffd70daa55f919f629e98a619543ffc0a8d892d77a5247e50e4
 ARG NODE_VERSION=22.23.3
 ARG YARN_VERSION=1.22.22
+ARG CROSS_SPAWN_PATCH_VERSION=7.1.0
+ARG CROSS_SPAWN_PATCH_TGZ_SHA256=45f2ecc5c1000c8043132b2b69fede0148a67d90ff07ce3eac8da7c74c2d3aa2
 ARG FRAPPE_BENCH_VERSION=5.31.1
 ARG UV_VERSION=0.13.7
 ARG SYSTEM_PYTHON_CONSTRAINTS_SHA256=d8f6cae77c62f12d5e62be7437995d6afa4e3ac94bcb58ea47491d998b1cd7df
@@ -106,6 +108,14 @@ RUN useradd -u 1000 -g 0 -d /home/frappe -ms /bin/bash frappe \
     && nvm install "${NODE_VERSION}" \
     && nvm use "${NODE_VERSION}" \
     && npm install -g "yarn@${YARN_VERSION}" \
+    && curl -fsSL "https://registry.npmjs.org/cross-spawn/-/cross-spawn-${CROSS_SPAWN_PATCH_VERSION}.tgz" -o /tmp/cross-spawn.tgz \
+    && echo "${CROSS_SPAWN_PATCH_TGZ_SHA256}  /tmp/cross-spawn.tgz" | sha256sum -c - \
+    && rm -rf "${NVM_DIR}/versions/node/v${NODE_VERSION}/lib/node_modules/npm/node_modules/cross-spawn" \
+    && mkdir -p "${NVM_DIR}/versions/node/v${NODE_VERSION}/lib/node_modules/npm/node_modules/cross-spawn" \
+    && tar -xzf /tmp/cross-spawn.tgz --strip-components=1 -C "${NVM_DIR}/versions/node/v${NODE_VERSION}/lib/node_modules/npm/node_modules/cross-spawn" \
+    && rm -f /tmp/cross-spawn.tgz \
+    && EXPECTED_CS="${CROSS_SPAWN_PATCH_VERSION}" node -e 'const assert = require("assert"); const p = process.env.NVM_DIR + "/versions/node/v" + process.versions.node + "/lib/node_modules/npm/node_modules/cross-spawn"; assert.strictEqual(require(p + "/package.json").version, process.env.EXPECTED_CS); require(p);' \
+    && npm --version >/dev/null \
     && corepack enable pnpm \
     && nvm alias default "${NODE_VERSION}" \
     && rm -rf "${NVM_DIR}/.cache" /root/.npm \
@@ -272,8 +282,8 @@ ARG FRAPPE_DOCKER_TAG=v4.2.0
 ARG FRAPPE_DOCKER_SHA=61d35da827ebc04d01b64c9e78385597ccebc9d8
 ARG BASELINE_MAIN_SHA=467830195358b2431ac772486530ab935887a518
 ARG CSKH_SOURCE_SHA=467830195358b2431ac772486530ab935887a518
-ARG APPS_TREE_SHA=4235fb6e644fa808e6612d3929ce01df74612ea1
-ARG CRM_CSKH_TREE_SHA=6dba621f446f23c9506d19c0a6073ecae3b72308
+ARG APPS_TREE_SHA=fee80664545996cc3086797a384db9753180aba5
+ARG CRM_CSKH_TREE_SHA=2fd725c34e111ff4f93cea1f5fd8a5bf3c724dff
 
 # 3. Apply pinned Vietnamese UI patches (Frappe Jinja + CRM frappe-ui after frontend deps install),
 #    verify upstream `apps/frappe/pyproject.toml` is untouched, install `crm_cskh` under locked
@@ -390,8 +400,8 @@ ARG CRM_SHA=0d3910b456ef4fb913e77b29db011b3debc4f778
 ARG FRAPPE_DOCKER_SHA=61d35da827ebc04d01b64c9e78385597ccebc9d8
 ARG BASELINE_MAIN_SHA=467830195358b2431ac772486530ab935887a518
 ARG CSKH_SOURCE_SHA=467830195358b2431ac772486530ab935887a518
-ARG APPS_TREE_SHA=4235fb6e644fa808e6612d3929ce01df74612ea1
-ARG CRM_CSKH_TREE_SHA=6dba621f446f23c9506d19c0a6073ecae3b72308
+ARG APPS_TREE_SHA=fee80664545996cc3086797a384db9753180aba5
+ARG CRM_CSKH_TREE_SHA=2fd725c34e111ff4f93cea1f5fd8a5bf3c724dff
 
 LABEL org.opencontainers.image.title="crm-cskh" \
       org.opencontainers.image.description="CRM-CSKH immutable production image (Frappe + Frappe CRM + crm_cskh)" \

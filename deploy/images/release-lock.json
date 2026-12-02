@@ -4,8 +4,8 @@
   "p4_01_baseline_lock_sha256": "dde3bdaa11180cd103f8d8b064e20411d380135ac88d4a39226b7d451a990962",
   "p4_00_entry_dossier_sha": "be33e6c931337c42b94184b2fe292e094bd51c97",
   "baseline_main_sha": "467830195358b2431ac772486530ab935887a518",
-  "apps_tree_sha": "4235fb6e644fa808e6612d3929ce01df74612ea1",
-  "crm_cskh_tree_sha": "6dba621f446f23c9506d19c0a6073ecae3b72308",
+  "apps_tree_sha": "fee80664545996cc3086797a384db9753180aba5",
+  "crm_cskh_tree_sha": "2fd725c34e111ff4f93cea1f5fd8a5bf3c724dff",
   "builder_upstream": {
     "repository": "https://github.com/frappe/frappe_docker.git",
     "tag": "v4.2.0",
@@ -45,6 +45,8 @@
   "security_patches": {
     "uv_version": "0.13.7",
     "frappe_form_data_version": "4.0.6",
+    "npm_cross_spawn_version": "7.1.0",
+    "npm_cross_spawn_tgz_sha256": "45f2ecc5c1000c8043132b2b69fede0148a67d90ff07ce3eac8da7c74c2d3aa2",
     "pyjwt_version": "2.15.1",
     "pillow_version": "13.0.0",
     "mariadb_client_debian_version": "1:11.8.9+ds-0+deb13u1",
@@ -105,8 +107,8 @@
       "declared_app_version": "0.0.1",
       "identity_rule": "Identify release exclusively by source_commit_sha + crm_cskh_tree_sha + OCI image digest (never by 0.0.1 alone).",
       "baseline_main_sha": "467830195358b2431ac772486530ab935887a518",
-      "apps_tree_sha": "4235fb6e644fa808e6612d3929ce01df74612ea1",
-      "crm_cskh_tree_sha": "6dba621f446f23c9506d19c0a6073ecae3b72308"
+      "apps_tree_sha": "fee80664545996cc3086797a384db9753180aba5",
+      "crm_cskh_tree_sha": "2fd725c34e111ff4f93cea1f5fd8a5bf3c724dff"
     }
   },
   "infra_images": {
