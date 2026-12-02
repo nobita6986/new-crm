@@ -2576,3 +2576,46 @@ runtime_cache.get_coalesced_drilldown_count(
 				wait_timeout_ms=2000,
 			)
 			self.assertEqual(v4, 44444)
+
+	def test_f_p3_sf_01_epoch_rev_gen_toctou_barrier_regression(self):
+		"""F-P3-SF-01: deterministic barrier proof that `(clear_rev, site_rev, gen, epochs)` has zero TOCTOU."""
+		import redis as _redis_raw
+
+		from crm_cskh.tests.test_runtime_cache_epoch_toctou import (
+			TestRuntimeCacheEpochToctouUnit,
+			run_deterministic_toctou_barrier_assertions,
+		)
+
+		frappe.set_user("Administrator")
+		site_name = str(frappe.local.site)
+		sites_path = os.path.abspath(getattr(frappe.local, "sites_path", ".") or ".")
+
+		def _init_sib() -> None:
+			frappe.init(site_name, sites_path=sites_path, force=True)
+			frappe.flags.in_test = True
+			frappe.flags.cskh_force_runtime_cache = True
+
+		def _cleanup_sib() -> None:
+			try:
+				frappe.destroy()
+			except Exception:
+				pass
+
+		def _flush_redis_epoch_hash() -> None:
+			c = runtime_cache._resolve_redis_wrapper()
+			if c is not None:
+				_redis_raw.Redis.delete(c, c.make_key(runtime_cache._EPOCH_REDIS_HASH))
+
+		with runtime_cache.enable_runtime_cache_for_test():
+			run_deterministic_toctou_barrier_assertions(
+				self,
+				init_sibling_thread=_init_sib,
+				cleanup_sibling_thread=_cleanup_sib,
+				flush_epoch_backend=_flush_redis_epoch_hash,
+			)
+
+		# Also run the standalone `_FakeRedisHashBackend` mid-`hgetall` rotation check in-suite
+		unit_tc = TestRuntimeCacheEpochToctouUnit(
+			"test_redis_hash_backend_toctou_and_mid_hgetall_generation_rotation"
+		)
+		unit_tc.test_redis_hash_backend_toctou_and_mid_hgetall_generation_rotation()
