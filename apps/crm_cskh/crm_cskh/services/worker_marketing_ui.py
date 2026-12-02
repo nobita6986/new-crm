@@ -1332,11 +1332,21 @@ def get_worker_care_profile(
 			),
 			"can_override_dnc": bool(is_admin or is_leader_in_scope),
 			"can_transfer_owner": bool(
-				is_admin
+				(
+					is_admin
+					and (
+						selected_cycle.get("status") == "queued"
+						or (
+							selected_cycle.get("status") in OWNED_ACTIVE_WORK_ITEM_STATES
+							and bool(selected_cycle.get("assigned_to"))
+						)
+					)
+				)
 				or (
 					is_leader_in_scope
 					and selected_cycle.get("status") in OWNED_ACTIVE_WORK_ITEM_STATES
 					and bool(selected_cycle.get("assigned_to"))
+					and bool(ownership.get_manager_hierarchy_bounds(actor))
 				)
 			),
 		},

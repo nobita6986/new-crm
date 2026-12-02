@@ -26,6 +26,7 @@
 	const PAGE_SIZE = 20
 	const caps = cskh.capabilities() || {}
 	const allowPii = !!caps.pii
+	const isAdmin = !!caps.admin
 	const canOpenCrm = !!caps.can_open_crm_app
 
 	const pager = cskh.pager({
@@ -407,10 +408,11 @@
 				})
 			)
 		}
+		const wiStatus = String(wi.work_item_status || wi.status || '')
 		if (
 			wiCaps.can_transfer_owner &&
-			((String(wi.status || '') === 'queued' && isAdmin) ||
-				['assigned', 'in_progress', 'on_hold'].indexOf(String(wi.status || '')) >= 0)
+			((wiStatus === 'queued' && isAdmin) ||
+				['assigned', 'in_progress', 'on_hold'].indexOf(wiStatus) >= 0)
 		) {
 			actions.appendChild(
 				cskh.el('button', {

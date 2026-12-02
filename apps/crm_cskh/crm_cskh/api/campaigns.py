@@ -147,9 +147,15 @@ def save(
 	if recruitment_criteria is not None and hasattr(doc, "recruitment_criteria"):
 		doc.recruitment_criteria = parse_optional_str(recruitment_criteria, "Invalid recruitment_criteria.")
 	if hasattr(doc, "target_workdays"):
-		if target_workdays is not None and str(target_workdays).strip() != "":
-			doc.flags._explicit_target_workdays_set = True
-			doc.target_workdays = parse_int(target_workdays, default=8, minimum=8, field="target_workdays")
+		if target_workdays is not None:
+			if str(target_workdays).strip() == "":
+				if campaign:
+					raise InvalidRequest("The target_workdays field must not be empty.")
+				if getattr(doc, "target_workdays", None) is None or int(getattr(doc, "target_workdays", 0) or 0) <= 0:
+					doc.target_workdays = 8
+			else:
+				doc.flags._explicit_target_workdays_set = True
+				doc.target_workdays = parse_int(target_workdays, default=8, minimum=8, field="target_workdays")
 		elif not campaign and (
 			getattr(doc, "target_workdays", None) is None or int(getattr(doc, "target_workdays", 0) or 0) <= 0
 		):

@@ -1214,6 +1214,9 @@ def get_hierarchy_snapshot() -> dict | None:
 			return hit
 
 	cols = ["h.`name`", "h.`user`", "h.`lft`", "h.`rgt`", "h.`reports_to`", "h.`is_group`"]
+	has_enabled_col = has_column("CRM Sales Hierarchy", "enabled")
+	if has_enabled_col:
+		cols.append("h.`enabled`")
 	for opt_col in ("full_name", "title", "node_name", "hierarchy_name", "team_name"):
 		if has_column("CRM Sales Hierarchy", opt_col):
 			cols.append(f"h.`{opt_col}`")
@@ -1254,6 +1257,9 @@ def get_hierarchy_snapshot() -> dict | None:
 		label = (
 			r.get("title") or r.get("node_name") or r.get("hierarchy_name") or r.get("team_name") or raw_lbl
 		)
+		node_enabled = bool(
+			cint(r.get("enabled")) if (has_enabled_col and r.get("enabled") is not None) else 1
+		)
 		item = {
 			"name": n_id,
 			"user": str(r.user) if r.user else None,
@@ -1261,12 +1267,19 @@ def get_hierarchy_snapshot() -> dict | None:
 			"rgt": cint(r.rgt),
 			"reports_to": str(r.reports_to) if r.reports_to else None,
 			"is_group": cint(r.is_group),
+			"enabled": 1 if node_enabled else 0,
 			"label": str(label or n_id),
 			"team_label": raw_lbl,
 		}
 		ordered.append(item)
 		by_name[item["name"]] = item
-		if item["user"] and item["user"] not in by_user:
+		if (
+			node_enabled
+			and r.get("lft") is not None
+			and r.get("rgt") is not None
+			and item["user"]
+			and item["user"] not in by_user
+		):
 			by_user[item["user"]] = item
 
 	for h_id, h_lbl in hist_labels.items():

@@ -34,6 +34,13 @@
 		caps.can_transfer_owner ||
 		(caps.leader && caps.leader_root_team)
 	)
+	const hasGlobalRevoke = !!(
+		caps.can_revoke !== undefined
+			? caps.can_revoke
+			: caps.can_revoke_owner !== undefined
+				? caps.can_revoke_owner
+				: isAdmin
+	)
 	const allowPii = !!caps.pii
 	const canOpenCrm = !!caps.can_open_crm_app
 	const canReadScope = !!(caps.admin || caps.bod || hasScopedTeamTransfer)
@@ -77,20 +84,37 @@
 		return map[value] || cskh.workItemStateLabel(value) || '—'
 	}
 
-	function renderWorkdayBar(doneDays, targetDays, over7Achieved) {
-		const reqDays = Math.max(8, Number(targetDays || 8))
-		const total = Math.max(8, Math.min(14, reqDays))
+	function renderWorkdayBar(doneDays, targetDays, over7Achieved, legacy7dRule) {
+		const isLegacy7d = Boolean(
+			legacy7dRule || (Number(targetDays) > 0 && Number(targetDays) < 8)
+		)
+		const reqDays = isLegacy7d
+			? Math.max(1, Number(targetDays || 7))
+			: Math.max(8, Number(targetDays || 8))
+		const total = Math.max(1, Math.min(14, reqDays))
 		const done = Math.max(0, Number(doneDays || 0))
 		const dots = []
 		for (let i = 0; i < total; i += 1) {
 			dots.push(cskh.el('span', { class: 'cskh-workday-dot' + (i < done ? ' is-done' : '') }))
 		}
-		const captionText =
-			over7Achieved && done >= 8
-				? '✓ ' + done + ' ' + cskh.t('workdays') + ' (' + cskh.t('Achieved > 7 days (>= 8 days)') + ')'
-				: done === 7
-					? '7 ' + cskh.t('workdays') + ' (Chưa đạt > 7 ngày — cần ≥ 8 ngày)'
-					: done + '/≥' + reqDays + ' ' + cskh.t('workdays')
+		let captionText
+		if (isLegacy7d) {
+			captionText =
+				(done >= reqDays ? '✓ ' : '') +
+				done +
+				'/' +
+				reqDays +
+				' ' +
+				cskh.t('workdays') +
+				' (Legacy 7d)'
+		} else {
+			captionText =
+				over7Achieved && done >= 8
+					? '✓ ' + done + ' ' + cskh.t('workdays') + ' (' + cskh.t('Achieved > 7 days (>= 8 days)') + ')'
+					: done === 7
+						? '7 ' + cskh.t('workdays') + ' (Chưa đạt > 7 ngày — cần ≥ 8 ngày)'
+						: done + '/≥' + reqDays + ' ' + cskh.t('workdays')
+		}
 		return cskh.el('div', { class: 'cskh-workday-wrap' }, [
 			cskh.el('div', { class: 'cskh-workday-dots' }, dots),
 			cskh.el('span', {
@@ -232,8 +256,15 @@
 					? item.confirmed_workdays
 					: item.workdays_completed || 0
 			)
+			const isLegacy7d = Boolean(
+				item.legacy_7d_rule ||
+					(Number(item.target_workdays) > 0 && Number(item.target_workdays) < 8)
+			)
+			const itemTargetDays = isLegacy7d
+				? Math.max(1, Number(item.target_workdays || 7))
+				: Math.max(8, Number(item.target_workdays || 8))
 			const achieved = Boolean(item.over_7_days_achieved && effDays >= 8)
-			badges.push(renderWorkdayBar(effDays, 8, achieved))
+			badges.push(renderWorkdayBar(effDays, itemTargetDays, achieved, isLegacy7d))
 		}
 		return cskh.el('div', { class: 'cskh-badge-stack' }, badges)
 	}
@@ -591,6 +622,12 @@
 			},
 		})
 
+		const isLegacy7d = Boolean(
+			wi.legacy_7d_rule || (Number(wi.target_workdays) > 0 && Number(wi.target_workdays) < 8)
+		)
+		const reqTargetDays = isLegacy7d
+			? Math.max(1, Number(wi.target_workdays || 7))
+			: Math.max(8, Number(wi.target_workdays || 8))
 		const statusSummaryText = [
 			cskh.t('Cycle #') + (wi.cycle_number || 1),
 			cskh.t('Expected interview date') +
@@ -609,11 +646,13 @@
 				curDays +
 				' ' +
 				cskh.t('workdays') +
-				(over7Achieved
-					? ' (✓ ' + cskh.t('Achieved > 7 days (>= 8 days)') + ')'
-					: curDays === 7
-						? ' (7 ngày — Chưa đạt > 7 ngày, cần ≥ 8 ngày)'
-						: ' (cần ≥ 8 ngày để đạt mốc Trên 7 ngày)'),
+				(isLegacy7d
+					? ' (' + curDays + '/' + reqTargetDays + ' — Legacy 7d)'
+					: over7Achieved
+						? ' (✓ ' + cskh.t('Achieved > 7 days (>= 8 days)') + ')'
+						: curDays === 7
+							? ' (7 ngày — Chưa đạt > 7 ngày, cần ≥ 8 ngày)'
+							: ' (cần ≥ ' + reqTargetDays + ' ngày để đạt mốc Trên 7 ngày)'),
 		].join(' · ')
 
 		return cskh.el('div', { class: 'cskh-panel', style: 'margin-bottom: 12px;' }, [
@@ -1058,7 +1097,7 @@
 				data = Object.assign({}, wiData, {
 					can_manage: isAdmin,
 					can_transfer: hasScopedTeamTransfer,
-					can_revoke: isAdmin,
+					can_revoke: isAdmin && hasGlobalRevoke,
 				})
 			} else {
 				data = await cskhP2Api.listScopedCustomers({
@@ -1133,6 +1172,9 @@
 		if (!canRevoke || !isAdmin || !item) return false
 		const st = String(item.work_item_status || item.status || '')
 		if (!st || st === 'queued' || st === 'revoked' || st === 'closed') return false
+		if (item.capabilities && item.capabilities.can_revoke !== undefined) {
+			return !!item.capabilities.can_revoke
+		}
 		if (item.capabilities && item.capabilities.can_revoke_owner !== undefined) {
 			return !!item.capabilities.can_revoke_owner
 		}

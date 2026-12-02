@@ -1300,13 +1300,21 @@
 			return
 		}
 		const twEl = document.getElementById('campaign-target-workdays')
-		const rawTwVal = twEl && twEl.value !== '' ? Number(twEl.value) : 8
+		const rawTwStr = twEl ? String(twEl.value == null ? '' : twEl.value).trim() : '8'
+		if (twEl && rawTwStr === '') {
+			cskh.alert(
+				alertBox,
+				'warning',
+				cskh.t('Target workdays must be at least 8 (over 7 days = from 8 confirmed workdays).')
+			)
+			return
+		}
+		const rawTwVal = Number(rawTwStr)
 		const isUnchangedLegacyTarget = Boolean(
 			editingCampaign &&
 				editingOriginalTargetDays !== null &&
 				editingOriginalTargetDays < 8 &&
-				twEl &&
-				twEl.value !== '' &&
+				rawTwStr !== '' &&
 				Number.isFinite(rawTwVal) &&
 				Math.trunc(rawTwVal) === editingOriginalTargetDays
 		)

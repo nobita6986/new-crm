@@ -315,6 +315,16 @@ window.cskhP2Api = (function () {
 		const globalCaps = cskh.capabilities() || {}
 		const activeStatuses = { assigned: true, in_progress: true, on_hold: true }
 
+		const canTransferForStatus = Boolean(
+			activeStatuses[wiStatus] || (wiStatus === 'queued' && globalCaps.admin)
+		)
+		const canRevokeFlag =
+			rawCaps.can_revoke !== undefined
+				? !!(toBool(rawCaps.can_revoke, false) && activeStatuses[wiStatus])
+				: rawCaps.can_revoke_owner !== undefined
+					? !!(toBool(rawCaps.can_revoke_owner, false) && activeStatuses[wiStatus])
+					: !!(globalCaps.admin && activeStatuses[wiStatus])
+
 		const caps = {
 			can_record_attempt:
 				rawCaps.can_record_attempt !== undefined
@@ -358,21 +368,19 @@ window.cskhP2Api = (function () {
 					: !!(globalCaps.admin || globalCaps.leader),
 			can_transfer_owner:
 				rawCaps.can_transfer_owner !== undefined
-					? !!(toBool(rawCaps.can_transfer_owner, false) && activeStatuses[wiStatus])
+					? !!(toBool(rawCaps.can_transfer_owner, false) && canTransferForStatus)
 					: !!(
 							(globalCaps.admin ||
 								globalCaps.can_transfer_owner ||
 								(globalCaps.leader && globalCaps.leader_root_team)) &&
-							activeStatuses[wiStatus]
+							canTransferForStatus
 						),
-			can_revoke_owner:
-				rawCaps.can_revoke_owner !== undefined
-					? !!(toBool(rawCaps.can_revoke_owner, false) && activeStatuses[wiStatus])
-					: !!(globalCaps.admin && activeStatuses[wiStatus]),
+			can_revoke: canRevokeFlag,
+			can_revoke_owner: canRevokeFlag,
 			can_reassign_or_revoke:
 				rawCaps.can_reassign_or_revoke !== undefined
 					? toBool(rawCaps.can_reassign_or_revoke, false)
-					: !!(globalCaps.admin && activeStatuses[wiStatus]),
+					: canRevokeFlag,
 			can_update_profile:
 				rawCaps.can_update_profile !== undefined
 					? toBool(rawCaps.can_update_profile, false)
@@ -399,14 +407,18 @@ window.cskhP2Api = (function () {
 							? raw.workdays_completed
 							: 0
 		)
+		const legacy7dRule = toBool(
+			wiObj.legacy_7d_rule !== undefined ? wiObj.legacy_7d_rule : raw.legacy_7d_rule,
+			false
+		)
 		const requiredOver7Days = Math.max(
 			8,
 			Number(wiObj.required_over_7_workdays || raw.required_over_7_workdays || 8)
 		)
-		const targetWorkdays = Math.max(
-			1,
-			Number(wiObj.target_workdays || raw.target_workdays || requiredOver7Days)
-		)
+		const rawTargetDays = Number(wiObj.target_workdays || raw.target_workdays || 0)
+		const targetWorkdays = legacy7dRule
+			? Math.max(1, rawTargetDays || 7)
+			: Math.max(8, rawTargetDays || requiredOver7Days)
 		const over7Achieved =
 			wiObj.over_7_days_achieved !== undefined
 				? toBool(wiObj.over_7_days_achieved, false)
@@ -500,6 +512,7 @@ window.cskhP2Api = (function () {
 			workdays_completed: workdaysDone,
 			required_over_7_workdays: requiredOver7Days,
 			target_workdays: targetWorkdays,
+			legacy_7d_rule: legacy7dRule,
 			workday_check_date:
 				wiObj.workday_check_date ||
 				raw.workday_check_date ||
@@ -539,6 +552,7 @@ window.cskhP2Api = (function () {
 				wiObj.owner_at_close || wiObj.last_owner || wiObj.last_activity_by || wiObj.closed_by || '',
 			assigned_at: wiObj.assigned_at || null,
 			first_attempt_at: wiObj.first_attempt_at || null,
+			status: wiStatus,
 			work_item_status: wiStatus,
 			derived_state: derived,
 			do_not_contact: dnc,

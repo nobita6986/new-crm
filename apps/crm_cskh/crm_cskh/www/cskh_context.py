@@ -382,11 +382,44 @@ def build_context(
 		try:
 			if runtime_cache.is_runtime_db_cache_active():
 				h_node = runtime_cache.get_user_hierarchy_node(actor)
-				leader_root_team = str(h_node["name"]) if h_node and h_node.get("name") else ""
+				if h_node and h_node.get("name"):
+					en_val = h_node.get("enabled", 1)
+					if int(en_val if en_val is not None else 1) == 1:
+						leader_root_team = str(h_node["name"])
 			elif frappe.db.table_exists("CRM Sales Hierarchy"):
-				leader_root_team = str(
-					frappe.db.get_value("CRM Sales Hierarchy", {"user": actor}, "name") or ""
+				has_enabled_col = frappe.db.has_column("CRM Sales Hierarchy", "enabled")
+				has_lft_col = frappe.db.has_column("CRM Sales Hierarchy", "lft")
+				h_fields = ["name"]
+				if has_enabled_col:
+					h_fields.append("enabled")
+				if has_lft_col:
+					h_fields.extend(["lft", "rgt"])
+				h_rows = frappe.db.get_all(
+					"CRM Sales Hierarchy",
+					filters={"user": actor},
+					fields=h_fields,
 				)
+				enabled_candidates: list[tuple[int, int, str]] = []
+				for hr in h_rows or ():
+					h_name = hr.get("name") if isinstance(hr, dict) else getattr(hr, "name", None)
+					if not h_name:
+						continue
+					if has_enabled_col:
+						raw_en = (
+							hr.get("enabled") if isinstance(hr, dict) else getattr(hr, "enabled", None)
+						)
+						if raw_en is not None and int(raw_en) != 1:
+							continue
+					lft_val = hr.get("lft") if isinstance(hr, dict) else getattr(hr, "lft", None)
+					rgt_val = hr.get("rgt") if isinstance(hr, dict) else getattr(hr, "rgt", None)
+					if has_lft_col and (lft_val is None or rgt_val is None):
+						continue
+					enabled_candidates.append(
+						(int(lft_val or 0), -int(rgt_val or 0), str(h_name))
+					)
+				if enabled_candidates:
+					enabled_candidates.sort()
+					leader_root_team = enabled_candidates[0][2]
 		except Exception:
 			leader_root_team = ""
 
@@ -417,6 +450,7 @@ def build_context(
 		"leader_root_team": leader_root_team,
 		"pii": not bod_flag or admin_flag,
 		"can_transfer_owner": can_transfer_owner_flag,
+		"can_revoke": admin_flag,
 		"can_revoke_owner": admin_flag,
 		"can_manage_settings": admin_flag,
 		"can_review_correction": admin_flag,

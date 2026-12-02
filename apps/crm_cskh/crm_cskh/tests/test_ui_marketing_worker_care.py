@@ -2542,6 +2542,1022 @@ async function runWorkItemScenario(caps, profileCanTransfer) {
 		self.assertTrue(res["staffMine"]["scopeHidden"])
 		self.assertNotIn("wi-btn-transfer-owner", res["staffWi"]["actionIds"])
 
+	def test_t1c_s1_work_item_queued_admin_runtime_no_reference_error_and_actions(self) -> None:
+		"""S1 regression: opening `work-item.js` with `status='queued'` as Admin must not throw `ReferenceError: isAdmin is not defined`, must keep workspace rendered (not wiped blank), and show only Admin-authorized actions."""
+		import json
+		import shutil
+		import subprocess
+
+		from crm_cskh.services import read_model
+
+		node_bin = shutil.which("node")
+		self.assertTrue(node_bin, "Node.js is required for runtime JS regression checks.")
+
+		# Seed a real `queued` Work Item (`assigned_to = None`) in canonical SQLite
+		lead_doc = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "CRM-LEAD-QUEUED-S1",
+				"lead_name": "Nguyễn Thị Hàng Chờ S1",
+				"first_name": "Nguyễn Thị Hàng Chờ S1",
+				"mobile_no": "+84919000111",
+				"source": "Facebook Ads",
+				"status": "New",
+				"cskh_do_not_contact": 0,
+			}
+		).insert()
+		wi_doc = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-QUEUED-S1",
+				"lead": lead_doc.name,
+				"campaign": "CAMP-MKT-01",
+				"status": "queued",
+				"revision": 1,
+				"assigned_to": None,
+				"worker_stage": "new_contact",
+				"target_workdays": 8,
+				"workdays_completed": 0,
+			}
+		).insert()
+
+		frappe.session.user = "admin@crm.vn"
+		real_detail = read_model.get_work_item_detail(wi_doc.name, actor="admin@crm.vn")
+		self.assertEqual(real_detail["work_item"]["status"], "queued")
+		self.assertTrue(real_detail["capabilities"]["can_transfer_owner"])
+		self.assertFalse(real_detail["capabilities"]["can_record_attempt"])
+		self.assertFalse(real_detail["capabilities"]["can_close"])
+		self.assertFalse(real_detail["capabilities"]["can_revoke"])
+		self.assertFalse(real_detail["capabilities"]["can_revoke_owner"])
+
+		real_profile = worker_marketing_ui.get_worker_care_profile(
+			work_item=wi_doc.name, actor="admin@crm.vn"
+		)
+		self.assertTrue(real_profile["capabilities"]["can_transfer_owner"])
+		self.assertFalse(real_profile["capabilities"]["can_record_attempt"])
+
+		p2_api_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "p2-api.js")
+		work_item_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "work-item.js")
+		payload_json = json.dumps(
+			{"detail": real_detail, "profile": real_profile},
+			default=str,
+			ensure_ascii=False,
+		)
+
+		runner_js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const p2ApiCode = fs.readFileSync(process.argv[1], 'utf8');
+const workItemCode = fs.readFileSync(process.argv[2], 'utf8');
+const serverData = JSON.parse(process.argv[3]);
+
+function makeNode(tag, attrs = {}) {
+  const n = {
+    nodeType: 1,
+    tagName: String(tag).toUpperCase(),
+    id: attrs.id || '',
+    className: attrs.class || '',
+    textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    href: attrs.href || '',
+    hidden: false,
+    disabled: false,
+    children: [],
+    listeners: {},
+    attrs: Object.assign({}, attrs),
+    style: {},
+    classList: {
+      add(c) { if (!n.className.split(/\s+/).includes(c)) n.className = (n.className + ' ' + c).trim(); },
+      remove(c) { n.className = n.className.split(/\s+/).filter(x => x && x !== c).join(' '); }
+    },
+    getAttribute(k) { return n.attrs[k] || null; },
+    setAttribute(k, v) { n.attrs[k] = String(v); },
+    appendChild(c) { if (c) n.children.push(c); return c; },
+    addEventListener(ev, fn) { (n.listeners[ev] = n.listeners[ev] || []).push(fn); },
+    scrollIntoView() {},
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    async trigger(ev, evObj) {
+      if (ev === 'click' && typeof n.onclick === 'function') await n.onclick(evObj || { preventDefault() {} });
+      for (const fn of (n.listeners[ev] || [])) await fn(evObj || { preventDefault() {} });
+    },
+    findAll(pred, out = []) {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) if (c && c.findAll) c.findAll(pred, out);
+      return out;
+    },
+    allText() {
+      const parts = [];
+      if (n.textContent) parts.push(n.textContent);
+      for (const c of n.children) if (c && c.allText) parts.push(c.allText());
+      return parts.join(' ');
+    }
+  };
+  if (typeof attrs.onclick === 'function') n.onclick = attrs.onclick;
+  return n;
+}
+
+async function runQueuedCase(caps, includeProfile, simulateTransferClick) {
+  const byId = {};
+  [
+    'wi-loading', 'wi-alert', 'wi-summary-card', 'wi-summary-header', 'wi-summary-metrics',
+    'wi-dates-split', 'wi-summary-actions', 'wi-action-drawer', 'wi-action-drawer-body',
+    'wi-cycles-card', 'wi-cycles-body', 'wi-transfers-body', 'wi-timeline-card',
+    'wi-timeline-list', 'wi-timeline-empty', 'wi-timeline-tz', 'wi-timeline-chips',
+    'wi-range', 'wi-back-link'
+  ].forEach(id => { byId[id] = makeNode('div', { id }); });
+  ['wi-refresh', 'wi-prev', 'wi-next'].forEach(id => { byId[id] = makeNode('button', { id }); });
+
+  const calls = [];
+  const renderErrors = [];
+  const cskh = {
+    capabilities: () => caps,
+    currentUser: () => caps.admin ? 'admin@crm.vn' : (caps.leader ? 'mgr.north@crm.vn' : 'staff.a@crm.vn'),
+    effectiveTimeZone: () => 'Asia/Ho_Chi_Minh',
+    t: (k) => k,
+    errorText: (k) => k,
+    el: (tag, attrs, children) => {
+      const node = makeNode(tag, attrs || {});
+      (children || []).forEach(c => {
+        if (c === null || c === undefined) return;
+        if (typeof c === 'string' || typeof c === 'number') node.appendChild(makeNode('span', { text: String(c) }));
+        else node.appendChild(c);
+      });
+      return node;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    stateBadge: (s) => 'b-' + s,
+    workItemStateLabel: (s) => s,
+    workerStageLabel: (s) => s,
+    dueStateLabel: (s) => s,
+    formatDate: (d) => d || '—',
+    formatDateOnly: (d) => d || '—',
+    formatNumber: (v) => String(v || 0),
+    formatPhone: (p) => p || '—',
+    nationalPhone: (p) => p || '',
+    telUrl: (p) => p ? 'tel:' + p : '',
+    zaloUrl: (p) => p ? 'https://zalo.me/' + p : '',
+    uuid: () => 'uuid-s1',
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    pager: () => ({ page: () => 1, setTotal() {}, render() {}, goto() {} }),
+    alert: () => {},
+    toast: () => {},
+    renderError: (_box, err) => {
+      renderErrors.push({ name: err && err.name ? err.name : typeof err, message: err && err.message ? err.message : String(err) });
+    },
+    get: async (ep, params) => {
+      calls.push({ method: 'GET', ep, params });
+      if (ep === 'crm_cskh.api.workflow.get_work_item') {
+        return JSON.parse(JSON.stringify(serverData.detail));
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.worker_profile') {
+        if (!includeProfile) throw Object.assign(new Error('No profile'), { status: 404 });
+        return JSON.parse(JSON.stringify(serverData.profile));
+      }
+      if (ep === 'crm_cskh.api.ownership_ui.transfer_assignees') {
+        return { items: [{ user: 'staff.a@crm.vn', full_name: 'CSKH A' }], total: 1 };
+      }
+      return { items: [], total: 0 };
+    },
+    post: async (ep, payload) => {
+      calls.push({ method: 'POST', ep, payload });
+      return { status: 'ok' };
+    }
+  };
+  const ctx = {
+    window: { cskh, location: { search: '?id=WI-QUEUED-S1' } },
+    document: {
+      getElementById: (id) => byId[id] || (byId[id] = makeNode('div', { id })),
+      createElement: (t) => makeNode(t, {})
+    },
+    cskh,
+    URLSearchParams,
+    console,
+    Promise,
+    setTimeout,
+    clearTimeout
+  };
+  vm.runInNewContext(p2ApiCode, ctx);
+  ctx.cskhP2Api = ctx.window.cskhP2Api;
+  vm.runInNewContext(workItemCode, ctx);
+  await new Promise(r => setTimeout(r, 40));
+
+  const actionIds = byId['wi-summary-actions'].findAll(n => n.tagName === 'BUTTON').map(b => b.id || b.textContent);
+  const summaryHidden = !!byId['wi-summary-card'].hidden;
+  const timelineHidden = !!byId['wi-timeline-card'].hidden;
+  const headerText = byId['wi-summary-header'].allText();
+  const metricsCount = byId['wi-summary-metrics'].children.length;
+
+  if (simulateTransferClick) {
+    const xferBtn = byId['wi-summary-actions'].findAll(n => n.id === 'wi-btn-transfer-owner')[0];
+    if (xferBtn) {
+      await xferBtn.trigger('click');
+      await new Promise(r => setTimeout(r, 20));
+      const sel = byId['wi-action-drawer-body'].findAll(n => n.id === 'wi-transfer-target')[0];
+      const rsn = byId['wi-action-drawer-body'].findAll(n => n.id === 'wi-transfer-reason')[0];
+      if (sel) sel.value = 'staff.a@crm.vn';
+      if (rsn) rsn.value = 'Admin điều phối hồ sơ từ hàng chờ';
+      const subBtn = byId['wi-action-drawer-body'].findAll(n => n.tagName === 'BUTTON' && n.textContent === 'Transfer owner')[0];
+      if (subBtn) await subBtn.trigger('click');
+    }
+  }
+  return {
+    renderErrors,
+    summaryHidden,
+    timelineHidden,
+    headerText,
+    metricsCount,
+    actionIds,
+    postCalls: calls.filter(c => c.method === 'POST')
+  };
+}
+
+(async () => {
+  const adminWithProfile = await runQueuedCase({ admin: true, leader: true, pii: true, can_transfer_owner: true, can_revoke: true, can_revoke_owner: true }, true, true);
+  const adminNoProfile = await runQueuedCase({ admin: true, leader: true, pii: true, can_transfer_owner: true, can_revoke: true, can_revoke_owner: true }, false, false);
+  const leaderQueued = await runQueuedCase({ admin: false, leader: true, leader_root_team: 'NODE-MGR-N', pii: true, can_transfer_owner: true, can_revoke: false }, false, false);
+  const staffQueued = await runQueuedCase({ admin: false, leader: false, staff: true, pii: true, can_transfer_owner: false, can_revoke: false }, false, false);
+  console.log(JSON.stringify({ adminWithProfile, adminNoProfile, leaderQueued, staffQueued }));
+})();
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", runner_js, p2_api_path, work_item_path, payload_json],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+		for key in ("adminWithProfile", "adminNoProfile"):
+			case = out[key]
+			self.assertEqual(case["renderErrors"], [], f"Unexpected error on {key}: {case['renderErrors']}")
+			self.assertFalse(case["summaryHidden"], f"{key}: summary card must NOT be wiped blank")
+			self.assertFalse(case["timelineHidden"], f"{key}: timeline card must remain visible")
+			self.assertIn("Nguyễn Thị Hàng Chờ S1", case["headerText"])
+			self.assertIn("WI-QUEUED-S1", case["headerText"])
+			self.assertGreaterEqual(case["metricsCount"], 7)
+			self.assertIn("wi-btn-transfer-owner", case["actionIds"])
+			for forbidden_btn in (
+				"wi-btn-record",
+				"wi-btn-close-wi",
+				"wi-btn-kcn-progress",
+				"wi-btn-edit-profile",
+				"wi-btn-reopen-wi",
+			):
+				self.assertNotIn(forbidden_btn, case["actionIds"])
+
+		self.assertEqual(
+			[c["ep"] for c in out["adminWithProfile"]["postCalls"]],
+			["crm_cskh.api.marketing_crm.transfer_care_cycle"],
+		)
+		self.assertEqual(out["adminWithProfile"]["postCalls"][0]["payload"]["work_item"], "WI-QUEUED-S1")
+		self.assertEqual(out["adminWithProfile"]["postCalls"][0]["payload"]["to_user"], "staff.a@crm.vn")
+
+		# Non-Admin must NEVER throw ReferenceError or see `wi-btn-transfer-owner` on `status='queued'`
+		for key in ("leaderQueued", "staffQueued"):
+			self.assertEqual(out[key]["renderErrors"], [])
+			self.assertFalse(out[key]["summaryHidden"])
+			self.assertNotIn("wi-btn-transfer-owner", out[key]["actionIds"])
+
+	def test_t1c_cskh_context_requires_enabled_hierarchy_node_for_transfer(self) -> None:
+		"""cskh_context.py must only grant `can_transfer_owner` when `Sales Manager` has an enabled `CRM Sales Hierarchy` node (both uncached and `runtime_cache` active paths)."""
+		from crm_cskh.www import cskh_context
+
+		# Ensure `enabled` column exists on SQLite `tabCRM Sales Hierarchy` (matching MariaDB production schema)
+		try:
+			self.h.conn.execute("alter table `tabCRM Sales Hierarchy` add column `enabled` integer default 1")
+		except Exception:
+			pass
+		self.h.conn.execute("update `tabCRM Sales Hierarchy` set `enabled` = 1 where `enabled` is null")
+		self.h.conn.commit()
+		runtime_cache.clear_all_local_caches()
+
+		# Seed 1: Sales Manager with ONLY a disabled (`enabled = 0`) CRM Sales Hierarchy node
+		self.h.roles_by_user["mgr.disabled@crm.vn"] = {"Sales Manager"}
+		self.h.make_doc(
+			{
+				"doctype": "User",
+				"name": "mgr.disabled@crm.vn",
+				"full_name": "Trưởng Nhóm Đã Tắt Cây",
+				"enabled": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "Has Role",
+				"parent": "mgr.disabled@crm.vn",
+				"parenttype": "User",
+				"role": "Sales Manager",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MGR-DISABLED",
+				"user": "mgr.disabled@crm.vn",
+				"lft": 50,
+				"rgt": 55,
+				"is_group": 1,
+				"enabled": 0,
+			}
+		).insert()
+
+		# Seed 2: Sales Manager with one disabled node (`enabled = 0`) AND one enabled node (`enabled = 1`)
+		self.h.roles_by_user["mgr.mixed@crm.vn"] = {"Sales Manager"}
+		self.h.make_doc(
+			{
+				"doctype": "User",
+				"name": "mgr.mixed@crm.vn",
+				"full_name": "Trưởng Nhóm Đổi Nhánh",
+				"enabled": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "Has Role",
+				"parent": "mgr.mixed@crm.vn",
+				"parenttype": "User",
+				"role": "Sales Manager",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MGR-MIX-OFF",
+				"user": "mgr.mixed@crm.vn",
+				"lft": 60,
+				"rgt": 61,
+				"is_group": 1,
+				"enabled": 0,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MGR-MIX-ON",
+				"user": "mgr.mixed@crm.vn",
+				"lft": 62,
+				"rgt": 67,
+				"is_group": 1,
+				"enabled": 1,
+			}
+		).insert()
+
+		stub_ui_bundle = {
+			"error_codes": [],
+			"i18n": {},
+			"error_texts": {},
+			"error_codes_json": "[]",
+			"i18n_json": "{}",
+			"error_texts_json": "{}",
+			"asset_version": "test",
+		}
+		stub_branding = {
+			"splash_image": "",
+			"favicon": "",
+			"brand_html": "",
+			"banner_image": "",
+			"app_logo": "",
+		}
+		for cache_active in (False, True):
+			runtime_cache._HIERARCHY_LRU.clear()
+			with (
+				mock.patch.object(runtime_cache, "is_runtime_db_cache_active", return_value=cache_active),
+				mock.patch.object(cskh_context, "_get_or_init_csrf_token", return_value="csrf-tok"),
+				mock.patch.object(cskh_context, "is_p3_enabled", return_value=False),
+				mock.patch.object(cskh_context, "is_qa_enabled", return_value=False),
+				mock.patch.object(cskh_context, "_", side_effect=lambda s, **_k: s),
+				mock.patch.object(
+					cskh_context,
+					"timezone_context",
+					return_value={"site": "Asia/Ho_Chi_Minh", "effective": "Asia/Ho_Chi_Minh"},
+				),
+				mock.patch.object(runtime_cache, "get_static_cskh_ui_bundle", return_value=stub_ui_bundle),
+				mock.patch.object(runtime_cache, "get_website_branding", return_value=stub_branding),
+			):
+				if cache_active:
+					self.assertIsNone(runtime_cache.get_user_hierarchy_node("mgr.disabled@crm.vn"))
+					mix_node = runtime_cache.get_user_hierarchy_node("mgr.mixed@crm.vn")
+					self.assertIsNotNone(mix_node)
+					self.assertEqual(mix_node["name"], "NODE-MGR-MIX-ON")
+
+				# Disabled hierarchy node -> MUST NOT grant `can_transfer_owner` or `leader`
+				frappe.session.user = "mgr.disabled@crm.vn"
+				dis_ctx = cskh_context.build_context(
+					frappe._dict(boot={}), route="/cskh/my-customers", title="Test"
+				)
+				self.assertFalse(dis_ctx.cskh_capabilities["can_transfer_owner"], f"cache={cache_active}")
+				self.assertFalse(dis_ctx.cskh_capabilities["leader"], f"cache={cache_active}")
+				self.assertEqual(dis_ctx.cskh_capabilities["leader_root_team"], "", f"cache={cache_active}")
+				self.assertFalse(dis_ctx.cskh_capabilities["can_revoke"], f"cache={cache_active}")
+				self.assertFalse(dis_ctx.cskh_capabilities["can_revoke_owner"], f"cache={cache_active}")
+
+				# Mixed disabled + enabled nodes -> selects enabled node and grants `can_transfer_owner`
+				frappe.session.user = "mgr.mixed@crm.vn"
+				mix_ctx = cskh_context.build_context(
+					frappe._dict(boot={}), route="/cskh/my-customers", title="Test"
+				)
+				self.assertTrue(mix_ctx.cskh_capabilities["can_transfer_owner"], f"cache={cache_active}")
+				self.assertTrue(mix_ctx.cskh_capabilities["leader"], f"cache={cache_active}")
+				self.assertEqual(
+					mix_ctx.cskh_capabilities["leader_root_team"], "NODE-MGR-MIX-ON", f"cache={cache_active}"
+				)
+				self.assertFalse(mix_ctx.cskh_capabilities["can_revoke"], f"cache={cache_active}")
+
+				# Enabled manager node -> grants `can_transfer_owner`
+				frappe.session.user = "mgr.north@crm.vn"
+				en_ctx = cskh_context.build_context(
+					frappe._dict(boot={}), route="/cskh/my-customers", title="Test"
+				)
+				self.assertTrue(en_ctx.cskh_capabilities["can_transfer_owner"], f"cache={cache_active}")
+				self.assertEqual(en_ctx.cskh_capabilities["leader_root_team"], "NODE-MGR-N")
+
+				# Admin -> grants both `can_transfer_owner` and `can_revoke` / `can_revoke_owner`
+				frappe.session.user = "admin@crm.vn"
+				adm_ctx = cskh_context.build_context(
+					frappe._dict(boot={}), route="/cskh/my-customers", title="Test"
+				)
+				self.assertTrue(adm_ctx.cskh_capabilities["can_transfer_owner"])
+				self.assertTrue(adm_ctx.cskh_capabilities["can_revoke"])
+				self.assertTrue(adm_ctx.cskh_capabilities["can_revoke_owner"])
+
+	def test_t1c_my_customers_preserves_legacy_7d_target_and_syncs_can_revoke(self) -> None:
+		"""my-customers list (`read_model` -> `p2-api.js` -> `my-customers.js`) must preserve `legacy_7d_rule` / `target_workdays = 7` and sync `can_revoke` capability with `read_model`."""
+		import json
+		import shutil
+		import subprocess
+
+		from crm_cskh.services import read_model
+
+		node_bin = shutil.which("node")
+		self.assertTrue(node_bin, "Node.js is required for runtime JS regression checks.")
+
+		# Ensure `legacy_7d_rule` column exists on SQLite `tabCSKH Work Item`
+		try:
+			self.h.conn.execute("alter table `tabCSKH Work Item` add column `legacy_7d_rule` integer default 0")
+		except Exception:
+			pass
+		self.h.conn.commit()
+		runtime_cache.clear_all_local_caches()
+
+		l_leg_7 = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "CRM-LEAD-LEG-7",
+				"lead_name": "NLĐ Legacy 7 Ngày",
+				"first_name": "NLĐ Legacy 7 Ngày",
+				"mobile_no": "+84919111222",
+				"source": "Facebook Ads",
+				"status": "Working",
+				"cskh_do_not_contact": 0,
+			}
+		).insert()
+		wi_leg_7 = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-LEG-7-EXPLICIT",
+				"lead": l_leg_7.name,
+				"campaign": "CAMP-MKT-01",
+				"status": "in_progress",
+				"revision": 1,
+				"assigned_to": "staff.a@crm.vn",
+				"worker_stage": "working_care",
+				"workdays_completed": 7,
+				"target_workdays": 7,
+				"legacy_7d_rule": 1,
+			}
+		).insert()
+
+		l_leg_null = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "CRM-LEAD-LEG-NULL",
+				"lead_name": "NLĐ Legacy Target Null",
+				"first_name": "NLĐ Legacy Target Null",
+				"mobile_no": "+84919111333",
+				"source": "Facebook Ads",
+				"status": "Working",
+				"cskh_do_not_contact": 0,
+			}
+		).insert()
+		wi_leg_null = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-LEG-7-NULL",
+				"lead": l_leg_null.name,
+				"campaign": "CAMP-MKT-01",
+				"status": "in_progress",
+				"revision": 1,
+				"assigned_to": "staff.a@crm.vn",
+				"worker_stage": "working_care",
+				"workdays_completed": 6,
+				"target_workdays": None,
+				"legacy_7d_rule": 1,
+			}
+		).insert()
+
+		l_std_8 = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "CRM-LEAD-STD-8",
+				"lead_name": "NLĐ Chuẩn 8 Ngày",
+				"first_name": "NLĐ Chuẩn 8 Ngày",
+				"mobile_no": "+84919111444",
+				"source": "TikTok Ads",
+				"status": "Working",
+				"cskh_do_not_contact": 0,
+			}
+		).insert()
+		wi_std_8 = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-STD-8-DAYS",
+				"lead": l_std_8.name,
+				"campaign": "CAMP-MKT-01",
+				"status": "in_progress",
+				"revision": 1,
+				"assigned_to": "staff.a@crm.vn",
+				"worker_stage": "working_care",
+				"workdays_completed": 7,
+				"target_workdays": 8,
+				"legacy_7d_rule": 0,
+			}
+		).insert()
+
+		# 1. Verify server-side `read_model.list_work_items` & `get_work_item_detail`
+		frappe.session.user = "admin@crm.vn"
+		rm_list = read_model.list_work_items(actor="admin@crm.vn", page_size=50)
+		by_wi = {item["work_item"]: item for item in rm_list["items"]}
+		self.assertIn(wi_leg_7.name, by_wi)
+		self.assertIn(wi_leg_null.name, by_wi)
+		self.assertIn(wi_std_8.name, by_wi)
+
+		self.assertTrue(by_wi[wi_leg_7.name]["legacy_7d_rule"])
+		self.assertEqual(by_wi[wi_leg_7.name]["target_workdays"], 7)
+		self.assertTrue(by_wi[wi_leg_7.name]["capabilities"]["can_revoke"])
+		self.assertTrue(by_wi[wi_leg_7.name]["capabilities"]["can_revoke_owner"])
+
+		self.assertTrue(by_wi[wi_leg_null.name]["legacy_7d_rule"])
+		self.assertEqual(by_wi[wi_leg_null.name]["target_workdays"], 7)
+		det_null = read_model.get_work_item_detail(wi_leg_null.name, actor="admin@crm.vn")
+		self.assertTrue(det_null["work_item"]["legacy_7d_rule"])
+		self.assertEqual(det_null["work_item"]["target_workdays"], 7)
+		self.assertTrue(det_null["capabilities"]["can_revoke"])
+		self.assertTrue(det_null["capabilities"]["can_revoke_owner"])
+
+		self.assertFalse(by_wi[wi_std_8.name]["legacy_7d_rule"])
+		self.assertEqual(by_wi[wi_std_8.name]["target_workdays"], 8)
+
+		# 2. Verify client runtime (`p2-api.js` + `my-customers.js`) preserves legacy 7d & respects `read_model` `can_revoke`
+		p2_api_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "p2-api.js")
+		my_cust_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "my-customers.js")
+
+		# Build two `can_revoke`-only rows (omitting `can_revoke_owner` to prove `can_revoke` from `read_model` is the source of truth)
+		scope_items = [
+			dict(by_wi[wi_leg_7.name]),
+			dict(by_wi[wi_leg_null.name]),
+			dict(by_wi[wi_std_8.name]),
+			{
+				"work_item": "WI-REV-DENY",
+				"lead": "CRM-LEAD-REV-DENY",
+				"display_name": "NLĐ Không Cho Revoke",
+				"phone": "0919222111",
+				"campaign": "CAMP-MKT-01",
+				"assigned_to": "staff.a@crm.vn",
+				"status": "in_progress",
+				"work_item_status": "in_progress",
+				"worker_stage": "consulting",
+				"workdays_completed": 0,
+				"target_workdays": 8,
+				"legacy_7d_rule": False,
+				"capabilities": {"can_transfer_owner": True, "can_revoke": False},
+			},
+			{
+				"work_item": "WI-REV-ALLOW",
+				"lead": "CRM-LEAD-REV-ALLOW",
+				"display_name": "NLĐ Cho Revoke",
+				"phone": "0919222222",
+				"campaign": "CAMP-MKT-01",
+				"assigned_to": "staff.a@crm.vn",
+				"status": "in_progress",
+				"work_item_status": "in_progress",
+				"worker_stage": "consulting",
+				"workdays_completed": 0,
+				"target_workdays": 8,
+				"legacy_7d_rule": False,
+				"capabilities": {"can_transfer_owner": True, "can_revoke": True},
+			},
+		]
+		scope_payload_json = json.dumps(
+			{"scope": "all", "items": scope_items, "total": len(scope_items)},
+			default=str,
+			ensure_ascii=False,
+		)
+
+		runner_js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const p2ApiCode = fs.readFileSync(process.argv[1], 'utf8');
+const myCustCode = fs.readFileSync(process.argv[2], 'utf8');
+const scopeResp = JSON.parse(process.argv[3]);
+
+function makeNode(tag, attrs = {}) {
+  const n = {
+    nodeType: 1,
+    tagName: String(tag).toUpperCase(),
+    id: attrs.id || '',
+    className: attrs.class || '',
+    textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    href: attrs.href || '',
+    hidden: false,
+    disabled: false,
+    children: [],
+    listeners: {},
+    attrs: Object.assign({}, attrs),
+    options: [],
+    style: {},
+    classList: {
+      add(c) { if (!n.className.split(/\s+/).includes(c)) n.className = (n.className + ' ' + c).trim(); },
+      remove(c) { n.className = n.className.split(/\s+/).filter(x => x && x !== c).join(' '); }
+    },
+    getAttribute(k) { return n.attrs[k] || null; },
+    setAttribute(k, v) { n.attrs[k] = String(v); },
+    appendChild(c) { if (c) { n.children.push(c); if (c.tagName === 'OPTION') n.options.push(c); } return c; },
+    addEventListener(ev, fn) { (n.listeners[ev] = n.listeners[ev] || []).push(fn); },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    findAll(pred, out = []) {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) if (c && c.findAll) c.findAll(pred, out);
+      return out;
+    },
+    allText() {
+      const parts = [];
+      if (n.textContent) parts.push(n.textContent);
+      for (const c of n.children) if (c && c.allText) parts.push(c.allText());
+      return parts.join(' ');
+    }
+  };
+  return n;
+}
+
+(async () => {
+  const byId = {};
+  [
+    'mine-loading', 'mine-alert', 'mine-empty', 'mine-table', 'mine-rows', 'mine-range',
+    'mine-scope-card', 'mine-scope-loading', 'mine-scope-empty', 'mine-scope-table',
+    'mine-scope-rows', 'mine-scope-range', 'mine-detail-card', 'mine-detail',
+    'mine-search-wrap', 'mine-filter-chips', 'mine-scope-care-wrap', 'mine-campaign',
+    'mine-sort', 'mine-care-filter', 'mine-scope-care-filter', 'mine-search', 'mine-scope-owner'
+  ].forEach(id => { byId[id] = makeNode('div', { id }); });
+  ['mine-refresh', 'mine-prev', 'mine-next', 'mine-scope-prev', 'mine-scope-next', 'mine-detail-close'].forEach(id => {
+    byId[id] = makeNode('button', { id });
+  });
+
+  const cskh = {
+    capabilities: () => ({ admin: true, leader: true, pii: true, can_transfer_owner: true, can_revoke: true }),
+    currentUser: () => 'admin@crm.vn',
+    t: (k) => k,
+    el: (tag, attrs, children) => {
+      const node = makeNode(tag, attrs || {});
+      (children || []).forEach(c => {
+        if (c === null || c === undefined) return;
+        if (typeof c === 'string' || typeof c === 'number') node.appendChild(makeNode('span', { text: String(c) }));
+        else node.appendChild(c);
+      });
+      return node;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    stateBadge: (s) => 'b-' + s,
+    workItemStateLabel: (s) => s,
+    workerStageLabel: (s) => s,
+    outcomeLabel: (_c, l) => l || '—',
+    dueStateLabel: (s) => s,
+    maskPhone: (p) => p,
+    formatPhone: (p) => p,
+    nationalPhone: (p) => p,
+    formatDate: (d) => d || '—',
+    formatDateOnly: (d) => d || '—',
+    uuid: () => 'uuid-mc',
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    pager: () => ({ page: () => 1, setTotal() {}, render() {}, goto() {} }),
+    alert: () => {},
+    renderError: () => {},
+    get: async (ep, params) => {
+      if (ep === 'crm_cskh.api.workflow.list_work_items') {
+        if (params && params.scope === 'self') return { scope: 'self', items: scopeResp.items.slice(0, 3), total: 3 };
+        return scopeResp;
+      }
+      if (ep === 'crm_cskh.api.dashboard.campaigns') return { campaigns: [] };
+      return { items: [], total: 0 };
+    },
+    post: async () => ({ status: 'ok' })
+  };
+
+  const ctx = {
+    window: { cskh, location: { search: '' } },
+    document: {
+      getElementById: (id) => byId[id] || (byId[id] = makeNode('div', { id })),
+      createElement: (t) => makeNode(t, {})
+    },
+    cskh,
+    console,
+    Promise,
+    setTimeout,
+    clearTimeout
+  };
+  vm.runInNewContext(p2ApiCode, ctx);
+  ctx.cskhP2Api = ctx.window.cskhP2Api;
+
+  const normLegExplicit = ctx.cskhP2Api.normalizeWorkItemRow(scopeResp.items[0]);
+  const normLegNull = ctx.cskhP2Api.normalizeWorkItemRow(scopeResp.items[1]);
+  const normStd8 = ctx.cskhP2Api.normalizeWorkItemRow(scopeResp.items[2]);
+  const normRevDeny = ctx.cskhP2Api.normalizeWorkItemRow(scopeResp.items[3]);
+  const normRevAllow = ctx.cskhP2Api.normalizeWorkItemRow(scopeResp.items[4]);
+
+  vm.runInNewContext(myCustCode, ctx);
+  await new Promise(r => setTimeout(r, 40));
+
+  const scopeRowSummary = byId['mine-scope-rows'].children.map(tr => {
+    const nameText = tr.children[0] ? tr.children[0].allText() : '';
+    const hasCls = (n, cls) => Boolean(n && n.className && n.className.split(/\s+/).includes(cls));
+    const dots = tr.findAll(n => hasCls(n, 'cskh-workday-dot')).length;
+    const doneDots = tr.findAll(n => hasCls(n, 'cskh-workday-dot') && hasCls(n, 'is-done')).length;
+    const captionNode = tr.findAll(n => hasCls(n, 'cskh-workday-caption'))[0];
+    const buttons = tr.findAll(n => n.tagName === 'BUTTON').map(b => b.textContent);
+    return { nameText, dots, doneDots, caption: captionNode ? captionNode.textContent : '', buttons };
+  });
+
+  console.log(JSON.stringify({
+    norm: {
+      legExplicit: { legacy: normLegExplicit.legacy_7d_rule, target: normLegExplicit.target_workdays, canRevoke: normLegExplicit.capabilities.can_revoke, canRevokeOwner: normLegExplicit.capabilities.can_revoke_owner },
+      legNull: { legacy: normLegNull.legacy_7d_rule, target: normLegNull.target_workdays },
+      std8: { legacy: normStd8.legacy_7d_rule, target: normStd8.target_workdays },
+      revDeny: { canRevoke: normRevDeny.capabilities.can_revoke, canRevokeOwner: normRevDeny.capabilities.can_revoke_owner },
+      revAllow: { canRevoke: normRevAllow.capabilities.can_revoke, canRevokeOwner: normRevAllow.capabilities.can_revoke_owner }
+    },
+    scopeRowSummary
+  }));
+})();
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", runner_js, p2_api_path, my_cust_path, scope_payload_json],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+		# Normalization invariants
+		self.assertTrue(out["norm"]["legExplicit"]["legacy"])
+		self.assertEqual(out["norm"]["legExplicit"]["target"], 7)
+		self.assertTrue(out["norm"]["legExplicit"]["canRevoke"])
+		self.assertTrue(out["norm"]["legExplicit"]["canRevokeOwner"])
+		self.assertTrue(out["norm"]["legNull"]["legacy"])
+		self.assertEqual(out["norm"]["legNull"]["target"], 7)
+		self.assertFalse(out["norm"]["std8"]["legacy"])
+		self.assertEqual(out["norm"]["std8"]["target"], 8)
+		self.assertFalse(out["norm"]["revDeny"]["canRevoke"])
+		self.assertFalse(out["norm"]["revDeny"]["canRevokeOwner"])
+		self.assertTrue(out["norm"]["revAllow"]["canRevoke"])
+		self.assertTrue(out["norm"]["revAllow"]["canRevokeOwner"])
+
+		# Rendered DOM invariants
+		rows_by_name = {r["nameText"]: r for r in out["scopeRowSummary"]}
+		leg_row = rows_by_name["NLĐ Legacy 7 Ngày"]
+		self.assertEqual(leg_row["dots"], 7)
+		self.assertEqual(leg_row["doneDots"], 7)
+		self.assertIn("7/7", leg_row["caption"])
+		self.assertIn("Legacy 7d", leg_row["caption"])
+		self.assertNotIn("cần ≥ 8 ngày", leg_row["caption"])
+
+		leg_null_row = rows_by_name["NLĐ Legacy Target Null"]
+		self.assertEqual(leg_null_row["dots"], 7)
+		self.assertEqual(leg_null_row["doneDots"], 6)
+		self.assertIn("6/7", leg_null_row["caption"])
+		self.assertIn("Legacy 7d", leg_null_row["caption"])
+
+		std_row = rows_by_name["NLĐ Chuẩn 8 Ngày"]
+		self.assertEqual(std_row["dots"], 8)
+		self.assertEqual(std_row["doneDots"], 7)
+		self.assertIn("Chưa đạt > 7 ngày — cần ≥ 8 ngày", std_row["caption"])
+
+		deny_row = rows_by_name["NLĐ Không Cho Revoke"]
+		self.assertNotIn("Revoke", deny_row["buttons"])
+		allow_row = rows_by_name["NLĐ Cho Revoke"]
+		self.assertIn("Revoke", allow_row["buttons"])
+
+	def test_t1c_legacy_campaign_edit_empty_target_workdays_errors_without_silent_upgrade(self) -> None:
+		"""Editing a legacy campaign when `target_workdays` is cleared to empty must raise a validation error in UI & API — never silently upgrading from `7` to `8`."""
+		import json
+		import shutil
+		import subprocess
+
+		from crm_cskh.api import campaigns as campaigns_api
+
+		node_bin = shutil.which("node")
+		self.assertTrue(node_bin, "Node.js is required for runtime JS regression checks.")
+
+		campaigns_js_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "campaigns.js")
+		runner_js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeNode(tag, attrs = {}) {
+  const n = {
+    tagName: String(tag).toUpperCase(),
+    id: attrs.id || '',
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    checked: !!attrs.checked,
+    disabled: false,
+    hidden: false,
+    min: attrs.min || '',
+    children: [],
+    listeners: {},
+    attrs: Object.assign({}, attrs),
+    options: [],
+    style: {},
+    getAttribute(k) { return n.attrs[k] || null; },
+    setAttribute(k, v) { n.attrs[k] = String(v); if (k === 'min') n.min = String(v); },
+    appendChild(c) { if (c) { n.children.push(c); if (c.tagName === 'OPTION') n.options.push(c); } return c; },
+    addEventListener(ev, fn) { (n.listeners[ev] = n.listeners[ev] || []).push(fn); },
+    scrollIntoView() {},
+    async trigger(ev) {
+      if (ev === 'click' && typeof n.onclick === 'function') await n.onclick({ preventDefault() {} });
+      for (const fn of (n.listeners[ev] || [])) await fn({ preventDefault() {} });
+    },
+    findAll(pred, out = []) {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) if (c && c.findAll) c.findAll(pred, out);
+      return out;
+    }
+  };
+  if (typeof attrs.onclick === 'function') n.onclick = attrs.onclick;
+  return n;
+}
+
+const byId = {};
+[
+  'campaign-form-title', 'campaign-create', 'campaign-cancel-edit', 'campaign-alert',
+  'campaign-code', 'campaign-title', 'campaign-description', 'campaign-status', 'campaign-team',
+  'campaign-factory', 'campaign-iz', 'campaign-criteria', 'campaign-target-workdays',
+  'campaign-allow-self-sourced', 'campaign-legacy-target-notice', 'campaign-upgrade-target-btn',
+  'campaign-list', 'campaign-empty', 'campaign-loading', 'campaign-refresh', 'campaign-range',
+  'campaign-prev', 'campaign-next', 'rule-campaign', 'rule-list', 'rule-empty', 'rule-loading',
+  'rule-add', 'rule-alert', 'run-campaign', 'run-list', 'run-empty', 'run-loading', 'run-range',
+  'run-prev', 'run-next', 'run-refresh', 'run-lookup-id', 'run-lookup-btn', 'run-lookup-result'
+].forEach(id => { byId[id] = makeNode('div', { id }); });
+byId['campaign-target-workdays'].value = '8';
+byId['campaign-target-workdays'].min = '8';
+byId['campaign-status'].value = 'Active';
+byId['campaign-legacy-target-notice'].hidden = true;
+byId['campaign-cancel-edit'].hidden = true;
+
+const postCalls = [];
+const alerts = [];
+const cskh = {
+  capabilities: () => ({ admin: true, pii: true }),
+  t: (k) => k,
+  el: (tag, attrs, children) => {
+    const node = makeNode(tag, attrs || {});
+    (children || []).forEach(c => {
+      if (c === null || c === undefined) return;
+      if (typeof c === 'string') node.appendChild(makeNode('span', { text: c }));
+      else node.appendChild(c);
+    });
+    return node;
+  },
+  clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+  alert: (_box, kind, msg) => alerts.push({ kind, msg }),
+  renderError: (_box, err) => alerts.push({ kind: 'error', msg: String(err) }),
+  stateBadge: (s) => 'b-' + s,
+  campaignStatusLabel: (s) => s,
+  formatNumber: (v) => String(v || 0),
+  formatDate: (d) => d || '—',
+  uuid: () => 'u1',
+  sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+  pager: () => ({ page: () => 1, setTotal() {}, render() {}, goto() {} }),
+  get: async (ep) => {
+    if (ep === 'crm_cskh.api.campaigns.list') {
+      return {
+        items: [
+          {
+            campaign: 'CAMP-LEG-7',
+            code: 'CAMP-LEG-7',
+            title: 'Chiến dịch Cũ 7 Ngày',
+            status: 'Active',
+            target_workdays: 7,
+            allow_self_sourced: 1,
+            rule_version: 1,
+            queued: 0,
+            assigned: 0
+          }
+        ],
+        total: 1
+      };
+    }
+    return { items: [], total: 0, rules: [] };
+  },
+  post: async (ep, payload) => {
+    postCalls.push({ ep, payload });
+    return { status: 'ok' };
+  }
+};
+const ctx = {
+  window: { cskh },
+  document: {
+    getElementById: (id) => byId[id] || (byId[id] = makeNode('div', { id })),
+    createElement: (t) => makeNode(t, {})
+  },
+  cskh,
+  console,
+  Promise,
+  setTimeout,
+  clearTimeout
+};
+vm.runInNewContext(code, ctx);
+(async () => {
+  await new Promise(r => setTimeout(r, 30));
+  const editBtn = byId['campaign-list'].findAll(n => n.tagName === 'BUTTON' && n.textContent === 'Edit campaign')[0];
+  await editBtn.trigger('click');
+  const valOnEdit = byId['campaign-target-workdays'].value;
+  alerts.length = 0;
+
+  // Clear `target_workdays` to empty string -> must warn and block POST (no silent 7 -> 8 upgrade!)
+  byId['campaign-target-workdays'].value = '';
+  await byId['campaign-create'].trigger('click');
+  const postsAfterEmpty = postCalls.length;
+  const alertsAfterEmpty = alerts.slice();
+
+  // Clear `target_workdays` to whitespace -> must also warn and block POST
+  byId['campaign-target-workdays'].value = '   ';
+  await byId['campaign-create'].trigger('click');
+  const postsAfterSpaces = postCalls.length;
+  const alertsAfterSpaces = alerts.slice();
+
+  console.log(JSON.stringify({ valOnEdit, postsAfterEmpty, alertsAfterEmpty, postsAfterSpaces, alertsAfterSpaces }));
+})();
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", runner_js, campaigns_js_path],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+		self.assertEqual(out["valOnEdit"], "7")
+		self.assertEqual(out["postsAfterEmpty"], 0)
+		self.assertEqual(len(out["alertsAfterEmpty"]), 1)
+		self.assertEqual(out["alertsAfterEmpty"][0]["kind"], "warning")
+		self.assertEqual(out["postsAfterSpaces"], 0)
+		self.assertEqual(len(out["alertsAfterSpaces"]), 2)
+		self.assertEqual(out["alertsAfterSpaces"][1]["kind"], "warning")
+
+		# Server API guard: explicit empty string on legacy campaign edit raises InvalidRequest and keeps 7
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Campaign",
+				"name": "CAMP-LEG-EMPTY-API",
+				"code": "CAMP-LEG-EMPTY-API",
+				"title": "Chiến dịch Legacy API",
+				"status": "Active",
+				"target_workdays": 7,
+				"rule_version": 1,
+			}
+		).insert()
+		frappe.session.user = "admin@crm.vn"
+		with self.assertRaises(InvalidRequest):
+			campaigns_api.save(
+				campaign="CAMP-LEG-EMPTY-API",
+				code="CAMP-LEG-EMPTY-API",
+				title="Chiến dịch Legacy API (Updated)",
+				status="Active",
+				target_workdays="",
+			)
+		self.assertEqual(
+			int(frappe.db.get_value("CSKH Campaign", "CAMP-LEG-EMPTY-API", "target_workdays")),
+			7,
+		)
+		# Omitting `target_workdays` (`None`) preserves legacy 7 untouched
+		res_ok = campaigns_api.save(
+			campaign="CAMP-LEG-EMPTY-API",
+			code="CAMP-LEG-EMPTY-API",
+			title="Chiến dịch Legacy API (Preserved)",
+			status="Active",
+			target_workdays=None,
+		)
+		self.assertEqual(res_ok["target_workdays"], 7)
+		self.assertEqual(
+			int(frappe.db.get_value("CSKH Campaign", "CAMP-LEG-EMPTY-API", "target_workdays")),
+			7,
+		)
+
 
 if __name__ == "__main__":
 	unittest.main()

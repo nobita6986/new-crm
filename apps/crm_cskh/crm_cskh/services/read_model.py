@@ -606,6 +606,7 @@ def _capabilities_for_work_item(wi_row: dict, policy: dict, actor: str) -> dict:
 		"can_review_correction": can_review_corr,
 		"can_transfer_owner": can_xfer_owner,
 		"can_revoke": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
+		"can_revoke_owner": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
 		"can_reassign_or_revoke": bool(is_admin and status in OWNED_ACTIVE_WORK_ITEM_STATES),
 	}
 
@@ -789,6 +790,7 @@ def get_work_item_detail(work_item: str, actor: str | None = None) -> dict:
 			"interview_date": str(wi.get("interview_date")) if wi.get("interview_date") else None,
 			"onboard_date": str(wi.get("onboard_date")) if wi.get("onboard_date") else None,
 			"workdays_completed": cint(wi.get("workdays_completed") or 0),
+			"legacy_7d_rule": bool(cint(wi.get("legacy_7d_rule") or 0)),
 			"target_workdays": (
 				max(cint(wi.get("target_workdays") or 7), 1)
 				if cint(wi.get("legacy_7d_rule") or 0)
@@ -1220,7 +1222,7 @@ def list_work_items(
 		"wi.target_factory as target_factory, wi.target_industrial_zone as target_industrial_zone, "
 		"wi.interview_date as interview_date, wi.onboard_date as onboard_date, "
 		"coalesce(wi.workdays_completed, 0) as workdays_completed, "
-		"coalesce(wi.target_workdays, 8) as target_workdays, "
+		"wi.target_workdays as target_workdays, "
 		f"wi.last_workday_logged_on as last_workday_logged_on, wi.completed_7d_at as completed_7d_at{legacy_7d_sel}"
 		if has_wi_stage
 		else "null as worker_stage, 'company_assigned' as source_type, "
@@ -1239,10 +1241,16 @@ def list_work_items(
 		"null as id_card_status, null as worker_tags, null as zalo_phone"
 	)
 	has_camp_fac = frappe.db.has_column("CSKH Campaign", "factory_name")
+	has_camp_tw = frappe.db.has_column("CSKH Campaign", "target_workdays")
+	camp_tw_sel = (
+		", c.target_workdays as camp_target_workdays"
+		if has_camp_tw
+		else ", null as camp_target_workdays"
+	)
 	camp_extra_sel = (
-		"c.factory_name as camp_factory_name, c.industrial_zone as camp_industrial_zone"
+		f"c.factory_name as camp_factory_name, c.industrial_zone as camp_industrial_zone{camp_tw_sel}"
 		if has_camp_fac
-		else "null as camp_factory_name, null as camp_industrial_zone"
+		else f"null as camp_factory_name, null as camp_industrial_zone{camp_tw_sel}"
 	)
 
 	rows = frappe.db.sql(
@@ -1324,10 +1332,14 @@ def list_work_items(
 				"interview_date": str(row.interview_date) if row.get("interview_date") else None,
 				"onboard_date": str(row.onboard_date) if row.get("onboard_date") else None,
 				"workdays_completed": int(row.get("workdays_completed") or 0),
+				"legacy_7d_rule": bool(int(row.get("legacy_7d_rule") or 0)),
 				"target_workdays": (
 					max(int(row.get("target_workdays") or 7), 1)
 					if int(row.get("legacy_7d_rule") or 0)
-					else max(int(row.get("target_workdays") or 8), 8)
+					else max(
+						int(row.get("target_workdays") or row.get("camp_target_workdays") or 8),
+						8,
+					)
 				),
 				"last_workday_logged_on": str(row.last_workday_logged_on)
 				if row.get("last_workday_logged_on")
@@ -1377,6 +1389,9 @@ def list_work_items(
 						)
 					),
 					"can_revoke": bool(
+						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
+					),
+					"can_revoke_owner": bool(
 						actor_is_admin and row.status in OWNED_ACTIVE_WORK_ITEM_STATES
 					),
 					"can_reassign_or_revoke": bool(
