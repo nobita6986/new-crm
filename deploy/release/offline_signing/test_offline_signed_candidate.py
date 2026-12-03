@@ -686,8 +686,8 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             {
                 "pre-ceremony-dossier.json",
                 "release-manifest.json",
-                OWNER_TEMPLATE_FILE,
-                CUSTODY_TEMPLATE_FILE,
+                OWNER_APPROVAL_FILE,
+                CUSTODY_ACCEPTANCE_FILE,
             },
         )
 
@@ -711,7 +711,40 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         self.assertEqual(basis["p4_production_workflow_runs_count"], 0)
         self.assertFalse(basis["prior_signed_p4_production_candidate_exists"])
 
-    def test_public_inputs_mode_and_stage1_template_guards(self) -> None:
+        st_state = pol_doc["pre_ceremony_staging_state"]
+        self.assertEqual(st_state["staging_phase"], STAGE_2_PHASE)
+        self.assertTrue(st_state["owner_decision_issued"])
+        self.assertTrue(st_state["human_role_confirmation_issued"])
+        self.assertFalse(st_state["authority_anchors_self_asserted"])
+        self.assertFalse(st_state["key_access_authorized_now"])
+        self.assertFalse(st_state["signing_authorized_now"])
+
+        disc = pol_doc["custody_and_isolation_disclosures"]
+        self.assertEqual(
+            disc["selected_custody_mode"], "owner_accepted_same_machine_dpapi_custody"
+        )
+        self.assertTrue(disc["same_machine_dpapi_with_accepted_risk_allowed"])
+        self.assertFalse(disc["off_host_backup_required_for_selected_dpapi_mode"])
+        self.assertFalse(disc["plaintext_pem_deletion_authorized"])
+        self.assertTrue(disc["retain_existing_key_material"])
+
+        # Raw operational evidence directory checksums match byte-for-byte
+        ev_dir = (
+            REPO_ROOT
+            / "deploy"
+            / "release"
+            / "evidence"
+            / "p4-t0-signing-authorization-b0089dd3-20261203"
+        )
+        sums_lines = (
+            (ev_dir / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+        )
+        self.assertEqual(len(sums_lines), 2)
+        for line in sums_lines:
+            exp_h, fname = line.split("  ", 1)
+            self.assertEqual(file_sha(ev_dir / fname), exp_h)
+
+    def test_public_inputs_mode_and_stage2_and_stage1_guards(self) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -735,31 +768,36 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             self.assertEqual(report["g23_verdict"], "NO-GO")
 
             st_rep = report["pre_ceremony_staging_precheck"]
+            self.assertEqual(st_rep["status"], "STAGED_UNANCHORED_AWAITING_T1C")
+            self.assertEqual(st_rep["staging_phase"], STAGE_2_PHASE)
+            self.assertEqual(st_rep["operator_identity"], "duongltvp95-lang")
+            self.assertEqual(st_rep["custodian_identity"], "duongltvp95-lang")
             self.assertEqual(
-                st_rep["status"],
-                "TEMPLATES_AND_UNSIGNED_DOSSIER_PREPARED_NOT_SIGNED",
+                st_rep["accepted_custody_mode"],
+                "owner_accepted_same_machine_dpapi_custody",
             )
-            self.assertEqual(st_rep["staging_phase"], STAGE_1_PHASE)
+            self.assertFalse(st_rep["plaintext_pem_deletion_authorized"])
+            self.assertFalse(st_rep["authority_anchors_self_asserted"])
             self.assertFalse(st_rep["deploy_to_staging"])
             self.assertFalse(st_rep["key_access_performed"])
             self.assertFalse(st_rep["signing_performed"])
             self.assertFalse(st_rep["push_performed"])
 
-            # Guard 1: Pre-asserting human_acceptance_confirmed=True in template MUST FAIL
-            bad_staging = root / "bad-staging-confirmed"
-            shutil.copytree(DEFAULT_STAGING_DIR, bad_staging)
-            ct_path = bad_staging / CUSTODY_TEMPLATE_FILE
-            ct_doc = json.loads(ct_path.read_text(encoding="utf-8"))
-            ct_doc["human_acceptance_confirmed"] = True
-            ct_path.write_bytes((json.dumps(ct_doc, indent=2) + "\n").encode("utf-8"))
+            # Guard 1: Breaking owner_approval_sha256 link in custody acceptance MUST FAIL
+            bad_link = root / "bad-staging-link"
+            shutil.copytree(DEFAULT_STAGING_DIR, bad_link)
+            ca_path = bad_link / CUSTODY_ACCEPTANCE_FILE
+            ca_doc = json.loads(ca_path.read_text(encoding="utf-8"))
+            ca_doc["owner_approval_sha256"] = "0" * 64
+            ca_path.write_bytes((json.dumps(ca_doc, indent=2) + "\n").encode("utf-8"))
             with self.assertRaisesRegex(
-                ValueError, "must NOT pre-assert human_acceptance_confirmed"
+                ValueError, "custody_acceptance.owner_approval_sha256 mismatch"
             ):
                 verify_public_inputs(
                     self.source_root,
                     DEFAULT_BUNDLE_DIR,
-                    root / "out-bad-ct",
-                    staging_dir=bad_staging,
+                    root / "out-bad-link",
+                    staging_dir=bad_link,
                     environ=clean_env,
                 )
 
@@ -779,106 +817,100 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                     environ=clean_env,
                 )
 
-    def test_stage2_dossier_and_dpapi_promotion_with_pem_deletion_guard(self) -> None:
-        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            # 1. Verify Stage 2 populated pre-ceremony validation works cleanly before signing
-            stage2_dir = root / "stage2"
-            stage2_dir.mkdir(parents=True, exist_ok=True)
+            # Guard 3: Synthetic Stage 1 template pre-asserting human_acceptance_confirmed=True MUST FAIL
+            s1_bad = root / "stage1-bad-template"
+            s1_bad.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(
                 DEFAULT_STAGING_DIR / "release-manifest.json",
-                stage2_dir / "release-manifest.json",
+                s1_bad / "release-manifest.json",
             )
             amend_sha = file_sha(DEFAULT_TOOLING_DIR / ADR_AMENDMENT_FILENAME)
-            tpl_owner = json.loads(
-                (DEFAULT_STAGING_DIR / OWNER_TEMPLATE_FILE).read_text(encoding="utf-8")
-            )
-            owner_doc = {
-                "schema_version": OWNER_APPROVAL_SCHEMA,
-                "approval_id": "T0-B0089DD3-OFFLINE-DECISION-01",
-                "decision": "METHOD_AND_CUSTODY_RISK_SELECTED_GATED_ON_ACCEPTANCE_AND_T1C",
-                "approval_timing": "PRE_SIGNING_APPROVAL",
-                "approved_by_role": "T0_Delegated_Project_Owner",
-                "approved_by_identity": "T0:delegated-project-owner-session",
-                "decided_at_utc": "2026-12-03T09:00:00Z",
-                "deploy_to_staging": False,
-                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
-                "adr_amendment_sha256": amend_sha,
-                "candidate": tpl_owner["candidate"],
-                "release_id": PROPOSED_RELEASE_ID,
-                "previous_release_id": None,
-                "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
-                "authorized_operator_identity": "duongltvp95-lang",
-                "appointed_custodian_identity": "duongltvp95-lang",
-                "accepted_custody_mode": "owner_accepted_same_machine_dpapi_custody",
-                "same_machine_acl_or_dpapi_is_independent_backup": False,
-                "same_machine_dpapi_risk_acceptance": {
-                    "single_host_profile_loss_risk_accepted": True,
-                    "host_principal": "DUONGPC\\Admin",
-                    "off_host_backup_required_for_selected_mode": False,
-                    "independent_off_host_backup_verified": False,
-                    "retain_existing_key_material": True,
-                    "authorize_delete_plaintext_release_signing_key": False,
-                    "risk_disclosure": "Single-host/profile loss risk accepted for same-user Windows DPAPI key custody.",
-                },
-                "raw_owner_statement": {
-                    "channel_or_medium": "T0 candidate-scoped offline decision",
-                    "statement_sha256": hashlib.sha256(b"t0-b0089dd3").hexdigest(),
-                },
-            }
-            (stage2_dir / OWNER_APPROVAL_FILE).write_bytes(
-                (json.dumps(owner_doc, indent=2) + "\n").encode("utf-8")
-            )
-            owner_sha = file_sha(stage2_dir / OWNER_APPROVAL_FILE)
-
-            custody_doc = {
-                "schema_version": CUSTODY_ACCEPTANCE_SCHEMA,
-                "acceptance_id": "HUMAN-B0089DD3-SIGNER-CUSTODIAN-01",
-                "human_acceptance_confirmed": True,
-                "deploy_to_staging": False,
-                "custodian_identity": "duongltvp95-lang",
-                "operator_identity": "duongltvp95-lang",
-                "accepted_at_utc": "2026-12-03T09:05:00Z",
-                "owner_approval_sha256": owner_sha,
-                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
-                "adr_amendment_sha256": amend_sha,
-                "candidate": tpl_owner["candidate"],
-                "release_id": PROPOSED_RELEASE_ID,
-                "accepted_custody_mode": "owner_accepted_same_machine_dpapi_custody",
-                "same_machine_acl_or_dpapi_is_independent_backup": False,
-                "same_machine_dpapi_risk_acceptance": owner_doc[
-                    "same_machine_dpapi_risk_acceptance"
-                ],
-            }
-            (stage2_dir / CUSTODY_ACCEPTANCE_FILE).write_bytes(
-                (json.dumps(custody_doc, indent=2) + "\n").encode("utf-8")
-            )
-            custody_sha = file_sha(stage2_dir / CUSTODY_ACCEPTANCE_FILE)
-
-            dossier_doc = json.loads(
+            base_dossier = json.loads(
                 (DEFAULT_STAGING_DIR / "pre-ceremony-dossier.json").read_text(
                     encoding="utf-8"
                 )
             )
-            dossier_doc["staging_phase"] = STAGE_2_PHASE
-            dossier_doc["staged_artifacts"] = {
-                "unsigned_release_manifest_file": "release-manifest.json",
-                "unsigned_release_manifest_sha256_integrity_only": file_sha(
-                    stage2_dir / "release-manifest.json"
-                ),
-                "normalized_owner_approval_file": OWNER_APPROVAL_FILE,
-                "normalized_owner_approval_sha256_integrity_only": owner_sha,
-                "normalized_custody_acceptance_file": CUSTODY_ACCEPTANCE_FILE,
-                "normalized_custody_acceptance_sha256_integrity_only": custody_sha,
+            owner_tpl = {
+                "schema_version": "cskh-p4-offline-signing-owner-approval-template-v1",
+                "target_executed_schema_version": OWNER_APPROVAL_SCHEMA,
+                "is_unexecuted_template": True,
+                "decision": "PENDING_NOT_ISSUED",
+                "key_access_authorized_now": False,
+                "signing_authorized_now": False,
+                "deploy_to_staging": False,
+                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+                "adr_amendment_sha256": amend_sha,
+                "candidate": base_dossier["candidate"],
+                "proposed_release_metadata": base_dossier["proposed_release_metadata"],
             }
-            (stage2_dir / "pre-ceremony-dossier.json").write_bytes(
-                (json.dumps(dossier_doc, indent=2) + "\n").encode("utf-8")
+            cust_tpl = {
+                "schema_version": "cskh-p4-offline-signing-custody-acceptance-template-v1",
+                "target_executed_schema_version": CUSTODY_ACCEPTANCE_SCHEMA,
+                "is_unexecuted_template": True,
+                "human_acceptance_confirmed": True,
+                "key_access_authorized_now": False,
+                "signing_authorized_now": False,
+                "deploy_to_staging": False,
+                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+                "adr_amendment_sha256": amend_sha,
+                "candidate": base_dossier["candidate"],
+                "proposed_release_metadata": {
+                    "release_id": PROPOSED_RELEASE_ID,
+                    "release_id_status": "PROPOSED",
+                    "previous_release_id": None,
+                    "previous_release_id_status": "PROPOSED",
+                    "previous_release_id_basis": base_dossier[
+                        "proposed_release_metadata"
+                    ]["previous_release_id_basis"],
+                    "deploy_to_staging": False,
+                },
+                "role_confirmation_fields_to_populate_by_human": {
+                    "human_acceptance_confirmed": False,
+                    "key_custodian_role_confirmed": False,
+                    "offline_signer_role_confirmed": False,
+                },
+            }
+            (s1_bad / OWNER_TEMPLATE_FILE).write_bytes(
+                (json.dumps(owner_tpl, indent=2) + "\n").encode("utf-8")
             )
+            (s1_bad / CUSTODY_TEMPLATE_FILE).write_bytes(
+                (json.dumps(cust_tpl, indent=2) + "\n").encode("utf-8")
+            )
+            base_dossier["staging_phase"] = STAGE_1_PHASE
+            base_dossier["staged_artifacts"] = {
+                "unsigned_release_manifest_sha256_integrity_only": file_sha(
+                    s1_bad / "release-manifest.json"
+                ),
+                "owner_approval_template_sha256_integrity_only": file_sha(
+                    s1_bad / OWNER_TEMPLATE_FILE
+                ),
+                "custody_acceptance_template_sha256_integrity_only": file_sha(
+                    s1_bad / CUSTODY_TEMPLATE_FILE
+                ),
+            }
+            (s1_bad / "pre-ceremony-dossier.json").write_bytes(
+                (json.dumps(base_dossier, indent=2) + "\n").encode("utf-8")
+            )
+            with self.assertRaisesRegex(
+                ValueError, "must NOT pre-assert human_acceptance_confirmed"
+            ):
+                verify_public_inputs(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-bad-s1",
+                    staging_dir=s1_bad,
+                    environ=clean_env,
+                )
 
+    def test_stage2_dossier_and_dpapi_promotion_with_pem_deletion_guard(self) -> None:
+        """Promotes the real staged Stage 2 files in TempDir with an ephemeral key and tests PEM-deletion guard."""
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Direct Stage 2 validation on actual repo staging dir
             s2_res = validate_pre_ceremony_staging_dossier(
                 tooling_dir=DEFAULT_TOOLING_DIR,
-                staging_dir=stage2_dir,
+                staging_dir=DEFAULT_STAGING_DIR,
                 expected=verify_public_inputs.__globals__["CANDIDATE_BINDING"],
                 expected_release_id=PROPOSED_RELEASE_ID,
                 expected_migration_revision=EXPECTED_MIGRATION_REVISION,
@@ -886,55 +918,281 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                 expected_build_url=CANDIDATE_BUILD_RUN_URL,
             )
             self.assertEqual(s2_res["status"], "STAGED_UNANCHORED_AWAITING_T1C")
+            self.assertEqual(s2_res["operator_identity"], "duongltvp95-lang")
+            self.assertEqual(s2_res["custodian_identity"], "duongltvp95-lang")
 
-            # 2. Ephemeral DPAPI-mode ceremony passes with independent T1C anchors, blocks unauthorized PEM deletion
-            fx = self._build_ephemeral_signed_fixture(
-                root / "dpapi-ceremony",
-                owner_ident="T0:delegated-project-owner-session",
-                operator_ident="duongltvp95-lang",
-                custody_mode="owner_accepted_same_machine_dpapi_custody",
+            # 2. Promote REAL staged owner-offline-signing-approval.json + custody-and-operator-acceptance.json + release-manifest.json
+            tooling_dir = root / "tooling"
+            tooling_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                DEFAULT_TOOLING_DIR / "policy_metadata.json",
+                tooling_dir / "policy_metadata.json",
             )
+            shutil.copyfile(
+                DEFAULT_TOOLING_DIR / ADR_AMENDMENT_FILENAME,
+                tooling_dir / ADR_AMENDMENT_FILENAME,
+            )
+            bundle_copy = tooling_dir / "bundles" / "b0089dd3"
+            bundle_copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(DEFAULT_BUNDLE_DIR, bundle_copy)
+            annex_dir = tooling_dir / "governance" / "b0089dd3"
+            annex_dir.mkdir(parents=True, exist_ok=True)
+
+            priv_path = root / "eph.key"
+            pub_path = bundle_copy / "official-release-signing.pub"
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(self.source_root / "deploy/release/release_manifest.py"),
+                    "keygen",
+                    "--private-key-out",
+                    str(priv_path),
+                    "--public-key-out",
+                    str(pub_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            pub_bytes = (
+                pub_path.read_text(encoding="ascii")
+                .replace("\r\n", "\n")
+                .encode("ascii")
+            )
+            pub_path.write_bytes(pub_bytes)
+            eph_fp = public_key_der_fp(pub_bytes.decode("ascii"))
+            eph_pub_sha = file_sha(pub_path)
+
+            pub_lines = [
+                f"{file_sha(bundle_copy / name)}  {name}"
+                for name in sorted(PINNED_PUBLIC_INPUT_SHAS.keys())
+            ]
+            pub_sums_path = bundle_copy / PUBLIC_INPUTS_SUMS_FILE
+            pub_sums_path.write_bytes(("\n".join(pub_lines) + "\n").encode("ascii"))
+            eph_pub_sums_sha = file_sha(pub_sums_path)
+
+            amend_path = tooling_dir / ADR_AMENDMENT_FILENAME
+            amend_bytes = (
+                amend_path.read_text(encoding="utf-8")
+                .replace(OFFICIAL_FP, eph_fp)
+                .replace("\r\n", "\n")
+                .encode("utf-8")
+            )
+            amend_path.write_bytes(amend_bytes)
+            amend_sha = hashlib.sha256(amend_bytes).hexdigest()
+
+            pol_doc = json.loads(
+                (tooling_dir / "policy_metadata.json").read_text(encoding="utf-8")
+            )
+            pol_doc["adr_amendment_reference"]["sha256"] = amend_sha
+            pol_doc["candidate"]["official_public_key_der_spki_sha256"] = eph_fp
+            pol_doc["candidate"]["official_public_key_pem_sha256"] = eph_pub_sha
+            pol_doc["bundle_state"]["public_inputs_sums_sha256"] = eph_pub_sums_sha
+            (tooling_dir / "policy_metadata.json").write_bytes(
+                (json.dumps(pol_doc, indent=2) + "\n").encode("utf-8")
+            )
+
+            shutil.copyfile(
+                DEFAULT_STAGING_DIR / "release-manifest.json",
+                bundle_copy / "release-manifest.json",
+            )
+            apr_doc = json.loads(
+                (DEFAULT_STAGING_DIR / OWNER_APPROVAL_FILE).read_text(encoding="utf-8")
+            )
+            apr_doc["adr_amendment_sha256"] = amend_sha
+            apr_doc["candidate"]["official_public_key_der_spki_sha256"] = eph_fp
+            apr_doc["candidate"]["official_public_key_pem_sha256"] = eph_pub_sha
+            (annex_dir / OWNER_APPROVAL_FILE).write_bytes(
+                (json.dumps(apr_doc, indent=2) + "\n").encode("utf-8")
+            )
+            owner_sha = file_sha(annex_dir / OWNER_APPROVAL_FILE)
+
+            cust_doc = json.loads(
+                (DEFAULT_STAGING_DIR / CUSTODY_ACCEPTANCE_FILE).read_text(
+                    encoding="utf-8"
+                )
+            )
+            cust_doc["owner_approval_sha256"] = owner_sha
+            cust_doc["adr_amendment_sha256"] = amend_sha
+            cust_doc["candidate"]["official_public_key_der_spki_sha256"] = eph_fp
+            cust_doc["candidate"]["official_public_key_pem_sha256"] = eph_pub_sha
+            (annex_dir / CUSTODY_ACCEPTANCE_FILE).write_bytes(
+                (json.dumps(cust_doc, indent=2) + "\n").encode("utf-8")
+            )
+            custody_sha = file_sha(annex_dir / CUSTODY_ACCEPTANCE_FILE)
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(self.source_root / "deploy/release/release_manifest.py"),
+                    "sign",
+                    "--manifest",
+                    str(bundle_copy / "release-manifest.json"),
+                    "--lock",
+                    str(self.source_root / "deploy/images/release-lock.json"),
+                    "--security-scan",
+                    str(bundle_copy / "security-scan-strict.json"),
+                    "--exceptions",
+                    str(bundle_copy / "cve-exceptions.json"),
+                    "--private-key-file",
+                    str(priv_path),
+                    "--sig-out",
+                    str(bundle_copy / "release-manifest.json.sig"),
+                    "--envelope-out",
+                    str(bundle_copy / "release-manifest.envelope.json"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for sf in SIGNED_CEREMONY_FILES:
+                sp = bundle_copy / sf
+                sp.write_bytes(
+                    sp.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+                )
+
+            m_doc = json.loads(
+                (bundle_copy / "release-manifest.json").read_text(encoding="utf-8")
+            )
+            e_doc = json.loads(
+                (bundle_copy / "release-manifest.envelope.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            t_signed = datetime.fromisoformat(e_doc["signed_at_utc"]).astimezone(
+                timezone.utc
+            )
+            t_start = t_signed - timedelta(seconds=2)
+            t_t1c_pre = t_start - timedelta(seconds=5)
+            t_done = t_signed + timedelta(seconds=5)
+            t_t1c_post = t_done + timedelta(seconds=30)
+            eval_now = t_t1c_post + timedelta(seconds=30)
+
+            core_sums_sha = self._recompute_core_sums(bundle_copy)
+            manifest_sha = file_sha(bundle_copy / "release-manifest.json")
+            sig_sha = file_sha(bundle_copy / "release-manifest.json.sig")
+            env_sha = file_sha(bundle_copy / "release-manifest.envelope.json")
+
+            ceremony_doc = {
+                "schema_version": CEREMONY_RECEIPT_SCHEMA,
+                "ceremony_id": "CER-B0089DD3-DPAPI-TEST-01",
+                "executed_by_operator_identity": "duongltvp95-lang",
+                "deploy_to_staging": False,
+                "owner_approval_sha256": owner_sha,
+                "custody_acceptance_sha256": custody_sha,
+                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+                "adr_amendment_sha256": amend_sha,
+                "candidate": apr_doc["candidate"],
+                "release_id": PROPOSED_RELEASE_ID,
+                "previous_release_id": None,
+                "ceremony_started_at_utc": t_start.isoformat(),
+                "manifest_created_at_utc": m_doc["created_at_utc"],
+                "signed_at_utc": e_doc["signed_at_utc"],
+                "ceremony_completed_at_utc": t_done.isoformat(),
+                "environment_scrubbed": True,
+                "network_isolated": True,
+                "private_key_written_to_logs_or_repo": False,
+                "plaintext_pem_deleted": False,
+                "manifest_sha256": manifest_sha,
+                "signature_sha256": sig_sha,
+                "envelope_sha256": env_sha,
+                "core_bundle_sums_sha256": core_sums_sha,
+            }
+            (annex_dir / CEREMONY_RECEIPT_FILE).write_bytes(
+                (json.dumps(ceremony_doc, indent=2) + "\n").encode("utf-8")
+            )
+            ceremony_sha = file_sha(annex_dir / CEREMONY_RECEIPT_FILE)
+
+            t1c_doc = {
+                "schema_version": T1C_VERIFICATION_SCHEMA,
+                "verification_id": "T1C-VER-B0089DD3-DPAPI-TEST-01",
+                "verifier_role": "T1C",
+                "verifier_identity": "t1c.independent.auditor@example.org",
+                "verifier_independence_confirmed": True,
+                "verification_status": "VERIFIED_AUTHENTIC_PRE_SIGNING_AND_CEREMONY",
+                "owner_approval_authenticity_verified": True,
+                "owner_authority_verified": True,
+                "custody_acceptance_authenticity_verified": True,
+                "ceremony_provenance_verified": True,
+                "deploy_to_staging": False,
+                "t1c_pre_signing_verified_at_utc": t_t1c_pre.isoformat(),
+                "verified_at_utc": t_t1c_post.isoformat(),
+                "verified_owner_identity": apr_doc["approved_by_identity"],
+                "verified_operator_identity": "duongltvp95-lang",
+                "verified_custodian_identity": "duongltvp95-lang",
+                "verified_accepted_custody_mode": "owner_accepted_same_machine_dpapi_custody",
+                "verified_adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+                "verified_adr_amendment_sha256": amend_sha,
+                "verified_owner_approval_sha256": owner_sha,
+                "verified_custody_acceptance_sha256": custody_sha,
+                "verified_ceremony_receipt_sha256": ceremony_sha,
+                "verified_raw_owner_statement_sha256": apr_doc["raw_owner_statement"][
+                    "statement_sha256"
+                ],
+                "verified_candidate": apr_doc["candidate"],
+                "verified_release_id": PROPOSED_RELEASE_ID,
+                "verified_previous_release_id": None,
+                "verified_manifest_sha256": manifest_sha,
+                "verified_signature_sha256": sig_sha,
+                "verified_envelope_sha256": env_sha,
+                "verified_core_bundle_sums_sha256": core_sums_sha,
+            }
+            (annex_dir / T1C_VERIFICATION_FILE).write_bytes(
+                (json.dumps(t1c_doc, indent=2) + "\n").encode("utf-8")
+            )
+            anchors = self._recompute_annex_and_policy(
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
+                core_sums_sha=core_sums_sha,
+                owner_ident=apr_doc["approved_by_identity"],
+                operator_ident="duongltvp95-lang",
+            )
+
             ok_rep = verify_official_bundle(
                 self.source_root,
-                Path(fx["bundle_dir"]),
+                bundle_copy,
                 root / "out-ok",
-                tooling_dir=Path(fx["tooling_dir"]),
-                annex_dir=Path(fx["annex_dir"]),
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
                 environ=clean_env,
-                eval_now=fx["eval_now"],
-                _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
-                _expected_public_key_fp=str(fx["eph_fp"]),
-                _governance_anchors=fx["anchors"],
+                eval_now=eval_now,
+                _expected_bundle_sums_sha=core_sums_sha,
+                _expected_public_key_fp=eph_fp,
+                _governance_anchors=anchors,
             )
             self.assertEqual(ok_rep["status"], "PASS")
             self.assertFalse(ok_rep["deploy_to_staging"])
 
-            cer_p = Path(fx["annex_dir"]) / CEREMONY_RECEIPT_FILE
-            cer_doc = json.loads(cer_p.read_text(encoding="utf-8"))
-            cer_doc["plaintext_pem_deleted"] = True
-            cer_p.write_bytes((json.dumps(cer_doc, indent=2) + "\n").encode("utf-8"))
-            t1c_p = Path(fx["annex_dir"]) / T1C_VERIFICATION_FILE
-            t1c_doc = json.loads(t1c_p.read_text(encoding="utf-8"))
-            t1c_doc["verified_ceremony_receipt_sha256"] = file_sha(cer_p)
-            t1c_p.write_bytes((json.dumps(t1c_doc, indent=2) + "\n").encode("utf-8"))
+            ceremony_doc["plaintext_pem_deleted"] = True
+            (annex_dir / CEREMONY_RECEIPT_FILE).write_bytes(
+                (json.dumps(ceremony_doc, indent=2) + "\n").encode("utf-8")
+            )
+            t1c_doc["verified_ceremony_receipt_sha256"] = file_sha(
+                annex_dir / CEREMONY_RECEIPT_FILE
+            )
+            (annex_dir / T1C_VERIFICATION_FILE).write_bytes(
+                (json.dumps(t1c_doc, indent=2) + "\n").encode("utf-8")
+            )
             bad_pem_anchors = self._recompute_annex_and_policy(
-                tooling_dir=Path(fx["tooling_dir"]),
-                annex_dir=Path(fx["annex_dir"]),
-                core_sums_sha=str(fx["core_sums_sha"]),
-                owner_ident=str(fx["owner_ident"]),
-                operator_ident=str(fx["operator_ident"]),
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
+                core_sums_sha=core_sums_sha,
+                owner_ident=apr_doc["approved_by_identity"],
+                operator_ident="duongltvp95-lang",
             )
             with self.assertRaisesRegex(ValueError, "PEM deletion was not authorized"):
                 verify_official_bundle(
                     self.source_root,
-                    Path(fx["bundle_dir"]),
+                    bundle_copy,
                     root / "out-bad-pem",
-                    tooling_dir=Path(fx["tooling_dir"]),
-                    annex_dir=Path(fx["annex_dir"]),
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
                     environ=clean_env,
-                    eval_now=fx["eval_now"],
-                    _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
-                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    eval_now=eval_now,
+                    _expected_bundle_sums_sha=core_sums_sha,
+                    _expected_public_key_fp=eph_fp,
                     _governance_anchors=bad_pem_anchors,
                 )
 

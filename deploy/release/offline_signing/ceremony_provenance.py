@@ -1290,6 +1290,59 @@ def validate_pre_ceremony_staging_dossier(
             == custody_sha,
             "Stage 2 pre-ceremony dossier integrity hashes do not match staged approval/acceptance files",
         )
+
+        # Cross-verify raw source operational evidence references & byte-for-byte SHA-256 on disk when present
+        repo_root = tooling_dir.parents[2] if len(tooling_dir.parents) >= 3 else None
+        raw_stmt_sha = owner_res["stmt_sha"]
+        src_dec_ref = owner_doc.get("source_decision_reference")
+        if isinstance(src_dec_ref, dict):
+            _require(
+                src_dec_ref.get("source_record_sha256") == raw_stmt_sha,
+                "owner_approval.source_decision_reference.source_record_sha256 != raw_owner_statement.statement_sha256",
+            )
+            rel_dec = str(src_dec_ref.get("source_record_relpath") or "")
+            if repo_root is not None and rel_dec and (repo_root / rel_dec).is_file():
+                _require(
+                    _file_sha(repo_root / rel_dec) == raw_stmt_sha,
+                    f"Raw T0 decision file on disk drifted from statement_sha256: {rel_dec}",
+                )
+
+        src_acc_ref = custody_doc.get("source_acceptance_reference")
+        if isinstance(src_acc_ref, dict):
+            _require(
+                src_acc_ref.get("related_t0_decision_sha256") == raw_stmt_sha,
+                "custody_acceptance.source_acceptance_reference.related_t0_decision_sha256 mismatch",
+            )
+            if "normalized_owner_approval_sha256" in src_acc_ref:
+                _require(
+                    src_acc_ref.get("normalized_owner_approval_sha256") == owner_sha,
+                    "custody_acceptance.source_acceptance_reference.normalized_owner_approval_sha256 mismatch",
+                )
+            rel_acc = str(src_acc_ref.get("source_record_relpath") or "")
+            exp_acc_sha = str(src_acc_ref.get("source_record_sha256") or "")
+            if repo_root is not None and rel_acc and (repo_root / rel_acc).is_file():
+                _require(
+                    _file_sha(repo_root / rel_acc) == exp_acc_sha,
+                    f"Raw human confirmation file on disk drifted from source_record_sha256: {rel_acc}",
+                )
+
+        src_ev_refs = dossier_doc.get("source_evidence_references")
+        if isinstance(src_ev_refs, dict):
+            t0_ref = src_ev_refs.get("t0_scoped_decision")
+            if isinstance(t0_ref, dict):
+                _require(
+                    t0_ref.get("sha256") == raw_stmt_sha
+                    and t0_ref.get("original_bytes_modified") is False,
+                    "pre-ceremony-dossier.source_evidence_references.t0_scoped_decision mismatch",
+                )
+            hu_ref = src_ev_refs.get("human_operator_acceptance")
+            if isinstance(hu_ref, dict) and isinstance(src_acc_ref, dict):
+                _require(
+                    hu_ref.get("sha256") == src_acc_ref.get("source_record_sha256")
+                    and hu_ref.get("original_bytes_modified") is False,
+                    "pre-ceremony-dossier.source_evidence_references.human_operator_acceptance mismatch",
+                )
+
         return {
             "status": "STAGED_UNANCHORED_AWAITING_T1C",
             "staging_phase": STAGE_2_PHASE,
@@ -1301,8 +1354,19 @@ def validate_pre_ceremony_staging_dossier(
             "operator_identity": custody_res["operator_ident"],
             "custodian_identity": custody_res["custodian_ident"],
             "accepted_custody_mode": str(owner_doc.get("accepted_custody_mode")),
+            "plaintext_pem_deletion_authorized": bool(
+                owner_res["custody_info"].get(
+                    "authorize_delete_plaintext_release_signing_key", False
+                )
+            ),
+            "owner_approval_sha256_integrity_only": owner_sha,
+            "custody_acceptance_sha256_integrity_only": custody_sha,
             "unsigned_manifest_sha256_integrity_only": manifest_sha,
+            "dossier_sha256_integrity_only": _file_sha(dossier_path),
             "authority_anchors_self_asserted": False,
+            "key_access_performed": False,
+            "signing_performed": False,
+            "push_performed": False,
         }
 
     raise ValueError(f"Unsupported pre-ceremony dossier staging_phase: {phase!r}")

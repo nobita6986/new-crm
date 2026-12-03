@@ -1,11 +1,12 @@
 {
   "schema_version": "cskh-p4-offline-pre-ceremony-staging-dossier-v2",
-  "dossier_id": "PRE-CEREMONY-B0089DD3-PREP-20261203-01",
-  "staging_phase": "STAGE_1_PRE_SIGNING_DOSSIER_AND_TEMPLATES",
-  "status": "PRE_SIGNING_PREPARATION_UNSIGNED",
-  "prepared_at_utc": "2026-12-03T08:50:00+00:00",
+  "dossier_id": "PRE-CEREMONY-B0089DD3-STAGING-20261203-02",
+  "staging_phase": "STAGE_2_POPULATED_PRE_CEREMONY",
+  "status": "PRE_SIGNING_STAGE_2_STAGED_UNSIGNED",
+  "prepared_at_utc": "2026-12-03T14:57:37Z",
+  "prepared_from_stage1_commit": "d0d54a1a9df99aaea29b33ccd19f321cdfe69acd",
   "base_main_commit_sha": "cca2d911d3e4903c84052870c46dacbc333daa51",
-  "authority_anchor_status": "UNANCHORED_AWAITING_OWNER_DECISION_HUMAN_ROLE_CONFIRMATION_AND_T1C",
+  "authority_anchor_status": "UNANCHORED_AWAITING_T1C_INDEPENDENT_VERIFICATION",
   "transport_integrity_only_not_authority_anchor": true,
   "adr_amendment_document_id": "P4-ADR-03-AMENDMENT-B0089DD3",
   "adr_amendment_sha256": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97",
@@ -62,15 +63,52 @@
     "old_authorizations_carried_over": false,
     "old_pinned_hashes_carried_over": false
   },
+  "source_evidence_references": {
+    "t0_scoped_decision": {
+      "relpath": "deploy/release/evidence/p4-t0-signing-authorization-b0089dd3-20261203/t0-scoped-decision-01.json",
+      "sha256": "5090bbe8cfd082024612710fd2b6c8db62bc4bff8392030bc9deb77c4faac668",
+      "decision_id": "T0-B0089DD3-CONTROLLED-OFFLINE-01",
+      "decided_at_utc": "2026-12-03T10:02:22Z",
+      "original_bytes_modified": false
+    },
+    "human_operator_acceptance": {
+      "relpath": "deploy/release/evidence/p4-t0-signing-authorization-b0089dd3-20261203/human-role-confirmation-02.json",
+      "sha256": "b06c548d17f2f366a581a72b7c79ab5ca3e986fed8d1d8963fa951b6e9a5aba2",
+      "acceptance_id": "HUMAN-B0089DD3-SIGNER-CUSTODIAN-02",
+      "acceptance_recorded_at_utc": "2026-12-03T10:02:22Z",
+      "timestamp_semantics": "Exact verifiable UTC timestamp (2026-12-03T10:02:22Z; local 2026-12-03T17:02:22+07:00) recorded in Antigravity project session fe67a2a7-0e85-4a76-ba66-3f8fc66ddcf3 (step_index 31725) when T0 relayed the human user's direct confirmation for candidate cca2d911 / b0089dd3; no separate upstream server timestamp was supplied for the user's original reply; raw_conversation_exported=false.",
+      "original_bytes_modified": false
+    },
+    "preserved_stage1_commit_evidence": {
+      "stage1_commit_sha": "d0d54a1a9df99aaea29b33ccd19f321cdfe69acd",
+      "public_inputs_sums_sha256": "2bc48eeeb86e6d90509ac8965ee9d048f55e7f8ab78677199eb41c4c7ea3be5a",
+      "adr_amendment_sha256": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97",
+      "unsigned_manifest_sha256": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713",
+      "stage1_owner_template_sha256_in_d0d54a1": "2b524d768b8a770064b0be2b82b2d9d48527b0347dd6f7a11d98c58ef75453c7",
+      "stage1_custody_template_sha256_in_d0d54a1": "06a4c207d8eae2028fcfc576d66c1933fb93fa1c30dd7e92b64a763ddd838790",
+      "original_stage1_evidence_bytes_modified": false
+    }
+  },
+  "custody_and_pem_policy": {
+    "selected_custody_mode": "owner_accepted_same_machine_dpapi_custody",
+    "same_machine_dpapi_with_accepted_risk_allowed": true,
+    "off_host_backup_required_for_selected_mode": false,
+    "independent_off_host_backup_verified": false,
+    "same_machine_acl_or_dpapi_is_independent_backup": false,
+    "retain_existing_key_material": true,
+    "plaintext_pem_deletion_authorized": false,
+    "confirmed_signer_and_custodian_github_login": "duongltvp95-lang",
+    "execution_host_principal": "DUONGPC\\Admin"
+  },
   "staged_artifacts": {
-    "note": "Checksums below are file-integrity descriptors ONLY for T1C pre-ceremony review; T1B asserts zero authority or trust anchors from these hashes.",
+    "note": "Checksums below are transport/file-integrity descriptors ONLY for T1C pre-ceremony review; T1B asserts zero authority or trust anchors from these hashes.",
+    "normalized_owner_approval_file": "owner-offline-signing-approval.json",
+    "normalized_owner_approval_sha256_integrity_only": "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0",
+    "normalized_custody_acceptance_file": "custody-and-operator-acceptance.json",
+    "normalized_custody_acceptance_sha256_integrity_only": "90eaf4b442a2cdf0a867937816c03f8708ed4cc9b8b24a9002813fc55c73dd26",
     "unsigned_release_manifest_file": "release-manifest.json",
     "unsigned_release_manifest_sha256_integrity_only": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713",
-    "unsigned_release_manifest_created_at_utc": "2026-12-03T08:13:44.971292+00:00",
-    "owner_approval_template_file": "owner-offline-signing-approval.template.json",
-    "owner_approval_template_sha256_integrity_only": "2b524d768b8a770064b0be2b82b2d9d48527b0347dd6f7a11d98c58ef75453c7",
-    "custody_acceptance_template_file": "custody-and-operator-acceptance.template.json",
-    "custody_acceptance_template_sha256_integrity_only": "06a4c207d8eae2028fcfc576d66c1933fb93fa1c30dd7e92b64a763ddd838790"
+    "unsigned_release_manifest_created_at_utc": "2026-12-03T08:13:44.971292+00:00"
   },
   "execution_gate_state": {
     "deploy_to_staging": false,
@@ -82,8 +120,6 @@
     "core_bundle_modified": false,
     "governance_annex_sealed": false,
     "verifier_trust_anchors_populated": false,
-    "awaiting_owner_decision": true,
-    "awaiting_human_role_confirmation": true,
     "awaiting_t1c_independent_verification_and_anchors": true,
     "G04": "FAIL",
     "G23": "NO-GO"

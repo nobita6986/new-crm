@@ -1,0 +1,69 @@
+{
+  "schema_version": "cskh-t0-candidate-scoped-offline-decision-v1",
+  "decision_id": "T0-B0089DD3-CONTROLLED-OFFLINE-01",
+  "decided_at_utc": "2026-12-03T10:02:22Z",
+  "timestamp_semantics": "Exact verifiable UTC timestamp (2026-12-03T10:02:22Z; local 2026-12-03T17:02:22+07:00) recorded in Antigravity project session fe67a2a7-0e85-4a76-ba66-3f8fc66ddcf3 (step_index 31725) when T0 relayed its candidate-scoped offline signing decision after technical PASS of Stage 1 commit d0d54a1a9df99aaea29b33ccd19f321cdfe69acd; no separate pre-existing standalone file artifact or upstream server timestamp was supplied prior to this turn; human_owner_signature_asserted=false and chat_history_exported=false.",
+  "authority": {
+    "decision_maker": "T0",
+    "basis": "Delegated project-owner decision authority in the current project session",
+    "session_conversation_id": "fe67a2a7-0e85-4a76-ba66-3f8fc66ddcf3",
+    "session_step_index": 31725,
+    "observed_at_utc": "2026-12-03T10:02:22Z",
+    "human_owner_signature_asserted": false,
+    "chat_history_exported": false
+  },
+  "status": "METHOD_AND_CUSTODY_RISK_SELECTED_EXECUTION_BLOCKED",
+  "scope": {
+    "repository": "nobita6986/new-crm",
+    "source_commit_sha": "cca2d911d3e4903c84052870c46dacbc333daa51",
+    "root_tree_sha": "ef2815aa7cfb7d8356642288622b4cd5b5ae991b",
+    "apps_tree_sha": "9ef72338137eea0b5842a532a230feee86e8332b",
+    "crm_cskh_tree_sha": "320a84f3d972d89d8f89336984db93790c88e01c",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:b0089dd37ebebfdb142335298304c653e80e9be43d53c0ce4fc9c6318818684e",
+    "oci_config_image_id": "sha256:ab0406865f0d3d2aa37e6c1a79cb8e28a896bd50bc1192fa1d571e8400e8bd78",
+    "key_id": "cskh-prod-ed25519-20261119",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "official_public_key_pem_sha256": "6354f031f1128495f06227e21a0afe9bdba7d33c6f42487841ba7e6b53edd308",
+    "tooling_commit_reviewed": "d0d54a1a9df99aaea29b33ccd19f321cdfe69acd",
+    "amendment_document_id": "P4-ADR-03-AMENDMENT-B0089DD3",
+    "amendment_proposal_sha256": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97"
+  },
+  "selected_method": "CONTROLLED_LOCAL_OFFLINE_SIGNING_THEN_ZERO_SECRET_CI_VERIFICATION",
+  "custody_decision": {
+    "selected_mode": "owner_accepted_same_machine_dpapi_custody",
+    "risk_decision_actor": "T0 under delegated project-owner authority",
+    "accepted_scope": "One candidate signing ceremony only for cca2d911 / b0089dd3 with deploy_to_staging=false; does not satisfy G07 or authorize Staging, Pilot, or Production.",
+    "risk_disclosure": "Loss of the DUONGPC user profile or machine may make same-user DPAPI recovery unavailable. Existing ACL and same-host DPAPI are not an independently verified off-host backup or HSM.",
+    "independent_off_host_backup_verified": false,
+    "retain_existing_key_material": true,
+    "authorize_delete_plaintext_release_signing_key": false
+  },
+  "confirmed_human_roles": {
+    "signer_account": "duongltvp95-lang",
+    "custodian_account": "duongltvp95-lang",
+    "execution_host_principal": "DUONGPC\\Admin",
+    "recorded_separately_in": "human-role-confirmation-02.json"
+  },
+  "release_metadata": {
+    "release_id": "crm-cskh-20261203-001",
+    "previous_release_id_input": "",
+    "previous_release_id_manifest": null,
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "deploy_to_staging": false
+  },
+  "execution_gates": {
+    "key_access_authorized_now": false,
+    "signing_authorized_now": false,
+    "push_authorized_now": false,
+    "required_before_key_use": [
+      "Independent T1C verification of Stage 2 pre-ceremony dossier, T0 decision record, direct human role confirmation, candidate bindings, and issuance of independent T1C trust anchors (no self-anchoring from file hashes).",
+      "Explicit T0 pre-signing execution gate release after T1C independent verification.",
+      "Controlled local offline signing ceremony in a scrubbed environment with zero network calls, retaining existing plaintext PEM with zero unauthorized deletion."
+    ]
+  },
+  "gate_state": {
+    "G04": "FAIL",
+    "G23": "NO-GO"
+  }
+}
