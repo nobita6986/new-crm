@@ -1,0 +1,91 @@
+{
+  "schema_version": "cskh-p4-offline-pre-ceremony-staging-dossier-v2",
+  "dossier_id": "PRE-CEREMONY-B0089DD3-PREP-20261203-01",
+  "staging_phase": "STAGE_1_PRE_SIGNING_DOSSIER_AND_TEMPLATES",
+  "status": "PRE_SIGNING_PREPARATION_UNSIGNED",
+  "prepared_at_utc": "2026-12-03T08:50:00+00:00",
+  "base_main_commit_sha": "cca2d911d3e4903c84052870c46dacbc333daa51",
+  "authority_anchor_status": "UNANCHORED_AWAITING_OWNER_DECISION_HUMAN_ROLE_CONFIRMATION_AND_T1C",
+  "transport_integrity_only_not_authority_anchor": true,
+  "adr_amendment_document_id": "P4-ADR-03-AMENDMENT-B0089DD3",
+  "adr_amendment_sha256": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97",
+  "candidate": {
+    "source_commit_sha": "cca2d911d3e4903c84052870c46dacbc333daa51",
+    "root_tree_sha": "ef2815aa7cfb7d8356642288622b4cd5b5ae991b",
+    "apps_tree_sha": "9ef72338137eea0b5842a532a230feee86e8332b",
+    "crm_cskh_tree_sha": "320a84f3d972d89d8f89336984db93790c88e01c",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:b0089dd37ebebfdb142335298304c653e80e9be43d53c0ce4fc9c6318818684e",
+    "oci_config_image_id": "sha256:ab0406865f0d3d2aa37e6c1a79cb8e28a896bd50bc1192fa1d571e8400e8bd78",
+    "key_id": "cskh-prod-ed25519-20261119",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "official_public_key_pem_sha256": "6354f031f1128495f06227e21a0afe9bdba7d33c6f42487841ba7e6b53edd308"
+  },
+  "candidate_verification_evidence": {
+    "workflow": ".github/workflows/p4-candidate-verify.yml",
+    "run_id": 47058824991,
+    "run_url": "https://github.com/nobita6986/new-crm/actions/runs/47058824991",
+    "head_sha": "cca2d911d3e4903c84052870c46dacbc333daa51",
+    "jobs_passed": "3/3",
+    "p0_to_p3_tests_passed": "415/415",
+    "s1_benchmark_matrix_passed": "11/11",
+    "strict_security_scan_status": "PASS"
+  },
+  "proposed_release_metadata": {
+    "proposal_status": "PROPOSED",
+    "release_id": "crm-cskh-20261203-001",
+    "release_id_status": "PROPOSED",
+    "release_id_basis": "First formal P4 release candidate built directly on merged main SHA cca2d911d3e4903c84052870c46dacbc333daa51 on 2026-12-03 (GitHub Actions Run 47058824991).",
+    "previous_release_id_input": "",
+    "previous_release_id_manifest": null,
+    "previous_release_id_status": "PROPOSED",
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "previous_release_id_basis": {
+      "repository": "nobita6986/new-crm",
+      "git_tags_count": 0,
+      "github_releases_count": 0,
+      "p4_release_workflow_runs_count": 0,
+      "p4_production_workflow_runs_count": 0,
+      "prior_signed_p4_production_candidate_exists": false,
+      "summary": "Verified 0 Git tags, 0 GitHub Releases, and 0 workflow runs of p4-release.yml / p4-production.yml on nobita6986/new-crm as of 2026-12-03; no prior production_candidate manifest has ever been signed with cskh-prod-ed25519-20261119 (the existing pre-P4 live instance is outside the signed P4 manifest chain)."
+    },
+    "deploy_to_staging": false,
+    "environment_scope": "production_candidate",
+    "migration_revision": "crm_cskh.patches.v6_0.marketing_crm_lifecycle",
+    "kpi_formula_version": "cskh-metrics-v2",
+    "build_url": "https://github.com/nobita6986/new-crm/actions/runs/47058824991",
+    "test_report_url": "https://github.com/nobita6986/new-crm/actions/runs/47058824991"
+  },
+  "non_inheritance_attestation": {
+    "pr_18_used_as_reference_only": true,
+    "old_candidate_bundles_carried_over": false,
+    "old_authorizations_carried_over": false,
+    "old_pinned_hashes_carried_over": false
+  },
+  "staged_artifacts": {
+    "note": "Checksums below are file-integrity descriptors ONLY for T1C pre-ceremony review; T1B asserts zero authority or trust anchors from these hashes.",
+    "unsigned_release_manifest_file": "release-manifest.json",
+    "unsigned_release_manifest_sha256_integrity_only": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713",
+    "unsigned_release_manifest_created_at_utc": "2026-12-03T08:13:44.971292+00:00",
+    "owner_approval_template_file": "owner-offline-signing-approval.template.json",
+    "owner_approval_template_sha256_integrity_only": "2b524d768b8a770064b0be2b82b2d9d48527b0347dd6f7a11d98c58ef75453c7",
+    "custody_acceptance_template_file": "custody-and-operator-acceptance.template.json",
+    "custody_acceptance_template_sha256_integrity_only": "06a4c207d8eae2028fcfc576d66c1933fb93fa1c30dd7e92b64a763ddd838790"
+  },
+  "execution_gate_state": {
+    "deploy_to_staging": false,
+    "key_access_performed": false,
+    "signing_performed": false,
+    "push_performed": false,
+    "pem_disposal_authorized": false,
+    "pem_disposal_performed": false,
+    "core_bundle_modified": false,
+    "governance_annex_sealed": false,
+    "verifier_trust_anchors_populated": false,
+    "awaiting_owner_decision": true,
+    "awaiting_human_role_confirmation": true,
+    "awaiting_t1c_independent_verification_and_anchors": true,
+    "G04": "FAIL",
+    "G23": "NO-GO"
+  }
+}

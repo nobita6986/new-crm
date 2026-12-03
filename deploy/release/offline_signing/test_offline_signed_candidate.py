@@ -1,0 +1,1778 @@
+#!/usr/bin/env python3
+"""Unit and negative security tests for candidate cca2d911 / b0089dd3 offline-signing suite."""
+
+from __future__ import annotations
+
+import base64
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+import unittest
+
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from ceremony_provenance import (  # noqa: E402
+    ADR_AMENDMENT_DOC_ID,
+    ADR_AMENDMENT_FILENAME,
+    CEREMONY_RECEIPT_FILE,
+    CEREMONY_RECEIPT_SCHEMA,
+    CUSTODY_ACCEPTANCE_FILE,
+    CUSTODY_ACCEPTANCE_SCHEMA,
+    CUSTODY_TEMPLATE_FILE,
+    GOVERNANCE_ANNEX_JSON_FILES,
+    GOVERNANCE_ANNEX_SUMS_FILE,
+    KNOWN_SAME_MACHINE_DPAPI_SHA256,
+    OWNER_APPROVAL_FILE,
+    OWNER_APPROVAL_SCHEMA,
+    OWNER_TEMPLATE_FILE,
+    STAGE_1_PHASE,
+    STAGE_2_PHASE,
+    T1C_VERIFICATION_FILE,
+    T1C_VERIFICATION_SCHEMA,
+    GovernanceTrustAnchors,
+    validate_pre_ceremony_staging_dossier,
+)
+from verify_live_trivy_freshness import (  # noqa: E402
+    EXPECTED_TRIVY_VERSION,
+    TRIVY_IMAGE,
+    evaluate_live_trivy_freshness,
+    verify_pulled_image_provenance,
+)
+from verify_offline_signed_candidate import (  # noqa: E402
+    APPS_TREE_SHA,
+    CANDIDATE_BUILD_RUN_URL,
+    CANDIDATE_SHA,
+    CSKH_TREE_SHA,
+    DEFAULT_ANNEX_DIR,
+    DEFAULT_BUNDLE_DIR,
+    DEFAULT_STAGING_DIR,
+    DEFAULT_TOOLING_DIR,
+    EXPECTED_KPI_VERSION,
+    EXPECTED_MIGRATION_REVISION,
+    FINAL_BUNDLE_SUMS_FILE,
+    FINAL_BUNDLE_SUMS_SHA,
+    FORBIDDEN_ENV,
+    IMAGE,
+    IMAGE_ID,
+    IMAGE_MANIFEST_SHA,
+    OFFICIAL_FP,
+    PINNED_AUTHORIZED_OPERATOR_IDENTITY,
+    PINNED_AUTHORIZED_OWNER_IDENTITY,
+    PINNED_GOVERNANCE_ANNEX_SUMS_SHA,
+    PINNED_OWNER_APPROVAL_SHA256,
+    PINNED_PUBLIC_INPUT_SHAS,
+    PINNED_T1C_VERIFICATION_SHA256,
+    PROPOSED_PREVIOUS_RELEASE_ID_INPUT,
+    PROPOSED_RELEASE_ID,
+    PUBLIC_INPUTS_SUMS_FILE,
+    ROOT_TREE_SHA,
+    SIGNED_CEREMONY_FILES,
+    file_sha,
+    public_key_der_fp,
+    verify_official_bundle,
+    verify_public_inputs,
+    verify_registry,
+)
+
+REPO_ROOT = _THIS_DIR.parents[2]
+PARENT_MAIN_SHA = "6b2067996fec1993f32bb58cc5117330f88d1b0a"
+
+
+class _FakeHttpResponse(io.BytesIO):
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+        super().__init__(body)
+        self.headers = headers or {"Content-Type": "application/json"}
+
+    def __enter__(self) -> _FakeHttpResponse:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def _make_mock_ghcr_urlopen(
+    *,
+    corrupt_config_blob: bool = False,
+    wrong_manifest_config_digest: str | None = None,
+    config_labels_override: dict[str, str] | None = None,
+) -> tuple[Any, str, str]:
+    labels = {
+        "org.opencontainers.image.revision": CANDIDATE_SHA,
+        "io.cskh.apps_tree_sha": APPS_TREE_SHA,
+        "io.cskh.crm_cskh_tree_sha": CSKH_TREE_SHA,
+    }
+    if config_labels_override:
+        labels.update(config_labels_override)
+
+    cfg_bytes = json.dumps({"config": {"Labels": labels}}).encode("utf-8")
+    cfg_digest = "sha256:" + hashlib.sha256(cfg_bytes).hexdigest()
+    manifest_cfg_digest = wrong_manifest_config_digest or cfg_digest
+
+    plat_bytes = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {"digest": manifest_cfg_digest, "size": len(cfg_bytes)},
+        }
+    ).encode("utf-8")
+    plat_digest = "sha256:" + hashlib.sha256(plat_bytes).hexdigest()
+
+    idx_bytes = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [
+                {
+                    "digest": plat_digest,
+                    "size": len(plat_bytes),
+                    "platform": {"os": "linux", "architecture": "amd64"},
+                }
+            ],
+        }
+    ).encode("utf-8")
+    idx_digest = "sha256:" + hashlib.sha256(idx_bytes).hexdigest()
+
+    served_cfg = (cfg_bytes + b"corrupt") if corrupt_config_blob else cfg_bytes
+
+    def _urlopen(req: Any, timeout: int = 30) -> _FakeHttpResponse:
+        del timeout
+        url = req.full_url
+        if url.startswith("https://ghcr.io/token?"):
+            return _FakeHttpResponse(json.dumps({"token": "anon-tok"}).encode("utf-8"))
+        if url.endswith(f"/manifests/{idx_digest}"):
+            return _FakeHttpResponse(idx_bytes)
+        if url.endswith(f"/manifests/{plat_digest}"):
+            return _FakeHttpResponse(plat_bytes)
+        if f"/blobs/{manifest_cfg_digest}" in url:
+            return _FakeHttpResponse(served_cfg)
+        raise AssertionError(f"Unexpected URL in mock GHCR client: {url}")
+
+    return _urlopen, idx_digest, cfg_digest
+
+
+class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
+    candidate_wt_root: Path
+    source_root: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.candidate_wt_root = Path(
+            tempfile.mkdtemp(prefix="cand-cca2d911-wt-")
+        ).resolve()
+        cls.source_root = cls.candidate_wt_root / "src"
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(REPO_ROOT),
+                "worktree",
+                "add",
+                "--detach",
+                str(cls.source_root),
+                CANDIDATE_SHA,
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(REPO_ROOT),
+                "worktree",
+                "remove",
+                "--force",
+                str(cls.source_root),
+            ],
+            check=False,
+            capture_output=True,
+        )
+        shutil.rmtree(cls.candidate_wt_root, ignore_errors=True)
+
+    @staticmethod
+    def _recompute_core_sums(bundle_copy: Path) -> str:
+        lines = []
+        for name in sorted((*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES)):
+            p = bundle_copy / name
+            if p.is_file():
+                lines.append(f"{file_sha(p)}  {name}")
+        sums_path = bundle_copy / FINAL_BUNDLE_SUMS_FILE
+        sums_path.write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+        return file_sha(sums_path)
+
+    @staticmethod
+    def _recompute_annex_and_policy(
+        *,
+        tooling_dir: Path,
+        annex_dir: Path,
+        core_sums_sha: str,
+        owner_ident: str,
+        operator_ident: str,
+        policy_status: str = "SIGNED_AND_SEALED",
+        policy_approval_status: str = "APPROVED_BY_SYSTEM_OWNER",
+        proposal_status: str = "APPROVED_AND_LOCKED",
+        annex_sealed: bool = True,
+        signed_present: bool = True,
+    ) -> GovernanceTrustAnchors:
+        json_files = sorted(
+            p.name
+            for p in annex_dir.iterdir()
+            if p.is_file() and p.name != GOVERNANCE_ANNEX_SUMS_FILE
+        )
+        lines = [f"{file_sha(annex_dir / n)}  {n}" for n in json_files]
+        sums_path = annex_dir / GOVERNANCE_ANNEX_SUMS_FILE
+        sums_path.write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+        annex_sums_sha = file_sha(sums_path)
+
+        owner_sha = (
+            file_sha(annex_dir / OWNER_APPROVAL_FILE)
+            if (annex_dir / OWNER_APPROVAL_FILE).is_file()
+            else None
+        )
+        custody_sha = (
+            file_sha(annex_dir / CUSTODY_ACCEPTANCE_FILE)
+            if (annex_dir / CUSTODY_ACCEPTANCE_FILE).is_file()
+            else None
+        )
+        ceremony_sha = (
+            file_sha(annex_dir / CEREMONY_RECEIPT_FILE)
+            if (annex_dir / CEREMONY_RECEIPT_FILE).is_file()
+            else None
+        )
+        t1c_sha = (
+            file_sha(annex_dir / T1C_VERIFICATION_FILE)
+            if (annex_dir / T1C_VERIFICATION_FILE).is_file()
+            else None
+        )
+
+        selected_mode = "independent_owner_offline_backup_verified"
+        if (annex_dir / OWNER_APPROVAL_FILE).is_file():
+            try:
+                od = json.loads(
+                    (annex_dir / OWNER_APPROVAL_FILE).read_text(encoding="utf-8")
+                )
+                if isinstance(od.get("accepted_custody_mode"), str):
+                    selected_mode = od["accepted_custody_mode"]
+            except Exception:
+                pass
+
+        pol_path = tooling_dir / "policy_metadata.json"
+        pol_doc = json.loads(pol_path.read_text(encoding="utf-8"))
+        pol_doc["status"] = policy_status
+        pol_doc["policy_approval_status"] = policy_approval_status
+        pol_doc["proposed_release_metadata"]["proposal_status"] = proposal_status
+        pol_doc["proposed_release_metadata"]["release_id_status"] = proposal_status
+        pol_doc["proposed_release_metadata"]["previous_release_id_status"] = (
+            proposal_status
+        )
+        pol_doc["bundle_state"]["signed_ceremony_files_present"] = signed_present
+        pol_doc["bundle_state"]["final_signed_bundle_sums_sha256"] = core_sums_sha
+        pol_doc["governance_annex_state"].update(
+            {
+                "annex_sealed": annex_sealed,
+                "governance_annex_sums_sha256": annex_sums_sha,
+                "owner_approval_sha256": owner_sha,
+                "custody_acceptance_sha256": custody_sha,
+                "ceremony_receipt_sha256": ceremony_sha,
+                "t1c_verification_sha256": t1c_sha,
+                "authorized_owner_identity": owner_ident,
+                "authorized_operator_identity": operator_ident,
+            }
+        )
+        pol_doc["custody_and_isolation_disclosures"]["selected_custody_mode"] = (
+            selected_mode
+        )
+        pol_path.write_bytes((json.dumps(pol_doc, indent=2) + "\n").encode("utf-8"))
+
+        return GovernanceTrustAnchors(
+            governance_annex_sums_sha256=annex_sums_sha,
+            owner_approval_sha256=owner_sha,
+            t1c_verification_sha256=t1c_sha,
+            authorized_owner_identity=owner_ident,
+            authorized_operator_identity=operator_ident,
+        )
+
+    def _build_ephemeral_signed_fixture(
+        self,
+        root: Path,
+        *,
+        owner_ident: str = "owner.approver@hrpartner.vn",
+        operator_ident: str = "release.operator@hrpartner.vn",
+        custodian_ident: str | None = None,
+        t1c_ident: str = "t1c.auditor@hrpartner.vn",
+        custody_mode: str = "independent_owner_offline_backup_verified",
+    ) -> dict[str, Any]:
+        """Builds a complete 12-core + 4-annex signed fixture in TempDir using an ephemeral key."""
+        eff_custodian = custodian_ident or operator_ident
+        tooling_dir = root / "tooling"
+        tooling_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(
+            DEFAULT_TOOLING_DIR / "policy_metadata.json",
+            tooling_dir / "policy_metadata.json",
+        )
+        shutil.copyfile(
+            DEFAULT_TOOLING_DIR / ADR_AMENDMENT_FILENAME,
+            tooling_dir / ADR_AMENDMENT_FILENAME,
+        )
+
+        bundle_copy = tooling_dir / "bundles" / "b0089dd3"
+        bundle_copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(DEFAULT_BUNDLE_DIR, bundle_copy)
+
+        annex_dir = tooling_dir / "governance" / "b0089dd3"
+        annex_dir.mkdir(parents=True, exist_ok=True)
+
+        priv_path = root / "ephemeral-ceremony.key"
+        pub_path = bundle_copy / "official-release-signing.pub"
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(self.source_root / "deploy/release/release_manifest.py"),
+                "keygen",
+                "--private-key-out",
+                str(priv_path),
+                "--public-key-out",
+                str(pub_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        pub_bytes = (
+            pub_path.read_text(encoding="ascii").replace("\r\n", "\n").encode("ascii")
+        )
+        pub_path.write_bytes(pub_bytes)
+        eph_fp = public_key_der_fp(pub_bytes.decode("ascii"))
+        eph_pub_sha = file_sha(pub_path)
+
+        # Recompute PUBLIC_INPUTS_SHA256SUMS.txt for ephemeral pubkey
+        pub_lines = [
+            f"{file_sha(bundle_copy / name)}  {name}"
+            for name in sorted(PINNED_PUBLIC_INPUT_SHAS.keys())
+        ]
+        pub_sums_path = bundle_copy / PUBLIC_INPUTS_SUMS_FILE
+        pub_sums_path.write_bytes(("\n".join(pub_lines) + "\n").encode("ascii"))
+        eph_pub_sums_sha = file_sha(pub_sums_path)
+
+        amend_path = tooling_dir / ADR_AMENDMENT_FILENAME
+        amend_bytes = (
+            amend_path.read_text(encoding="utf-8")
+            .replace(OFFICIAL_FP, eph_fp)
+            .replace("\r\n", "\n")
+            .encode("utf-8")
+        )
+        amend_path.write_bytes(amend_bytes)
+        amend_sha = hashlib.sha256(amend_bytes).hexdigest()
+
+        pol_doc = json.loads(
+            (tooling_dir / "policy_metadata.json").read_text(encoding="utf-8")
+        )
+        pol_doc["adr_amendment_reference"]["sha256"] = amend_sha
+        pol_doc["candidate"]["official_public_key_der_spki_sha256"] = eph_fp
+        pol_doc["candidate"]["official_public_key_pem_sha256"] = eph_pub_sha
+        pol_doc["bundle_state"]["public_inputs_sums_sha256"] = eph_pub_sums_sha
+        (tooling_dir / "policy_metadata.json").write_bytes(
+            (json.dumps(pol_doc, indent=2) + "\n").encode("utf-8")
+        )
+
+        manifest_out = bundle_copy / "release-manifest.json"
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(self.source_root / "deploy/release/release_manifest.py"),
+                "generate",
+                "--release-id",
+                PROPOSED_RELEASE_ID,
+                "--previous-release-id",
+                PROPOSED_PREVIOUS_RELEASE_ID_INPUT,
+                "--environment-scope",
+                "production_candidate",
+                "--lock",
+                str(self.source_root / "deploy/images/release-lock.json"),
+                "--build-manifest",
+                str(bundle_copy / "build-manifest.json"),
+                "--image-inspect",
+                str(bundle_copy / "image-inspect-summary.json"),
+                "--sbom-cyclonedx",
+                str(bundle_copy / "sbom.cyclonedx.json"),
+                "--sbom-spdx",
+                str(bundle_copy / "sbom.spdx.json"),
+                "--security-scan",
+                str(bundle_copy / "security-scan-strict.json"),
+                "--exceptions",
+                str(bundle_copy / "cve-exceptions.json"),
+                "--build-url",
+                CANDIDATE_BUILD_RUN_URL,
+                "--test-report-url",
+                CANDIDATE_BUILD_RUN_URL,
+                "--out",
+                str(manifest_out),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        manifest_out.write_bytes(
+            manifest_out.read_text(encoding="utf-8")
+            .replace("\r\n", "\n")
+            .encode("utf-8")
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(self.source_root / "deploy/release/release_manifest.py"),
+                "sign",
+                "--manifest",
+                str(manifest_out),
+                "--lock",
+                str(self.source_root / "deploy/images/release-lock.json"),
+                "--security-scan",
+                str(bundle_copy / "security-scan-strict.json"),
+                "--exceptions",
+                str(bundle_copy / "cve-exceptions.json"),
+                "--private-key-file",
+                str(priv_path),
+                "--sig-out",
+                str(bundle_copy / "release-manifest.json.sig"),
+                "--envelope-out",
+                str(bundle_copy / "release-manifest.envelope.json"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for sf in SIGNED_CEREMONY_FILES:
+            sp = bundle_copy / sf
+            sp.write_bytes(
+                sp.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+            )
+
+        m_doc = json.loads(manifest_out.read_text(encoding="utf-8"))
+        e_doc = json.loads(
+            (bundle_copy / "release-manifest.envelope.json").read_text(encoding="utf-8")
+        )
+        m_dt = datetime.fromisoformat(m_doc["created_at_utc"]).astimezone(timezone.utc)
+        s_dt = datetime.fromisoformat(e_doc["signed_at_utc"]).astimezone(timezone.utc)
+
+        t_ceremony_start = m_dt - timedelta(seconds=5)
+        t_t1c_pre = t_ceremony_start - timedelta(minutes=2)
+        t_custody = t_t1c_pre - timedelta(minutes=2)
+        t_owner = t_custody - timedelta(minutes=5)
+        t_backup = t_owner - timedelta(minutes=5)
+        t_ceremony_done = s_dt + timedelta(seconds=10)
+        t_t1c_post = t_ceremony_done + timedelta(minutes=1)
+        eval_now = t_t1c_post + timedelta(minutes=1)
+
+        core_sums_sha = self._recompute_core_sums(bundle_copy)
+        manifest_sha = file_sha(manifest_out)
+        sig_sha = file_sha(bundle_copy / "release-manifest.json.sig")
+        env_sha = file_sha(bundle_copy / "release-manifest.envelope.json")
+
+        candidate_block = {
+            "source_commit_sha": CANDIDATE_SHA,
+            "root_tree_sha": ROOT_TREE_SHA,
+            "apps_tree_sha": APPS_TREE_SHA,
+            "crm_cskh_tree_sha": CSKH_TREE_SHA,
+            "image": IMAGE,
+            "oci_config_image_id": IMAGE_ID,
+            "key_id": "cskh-prod-ed25519-20261119",
+            "official_public_key_der_spki_sha256": eph_fp,
+            "official_public_key_pem_sha256": eph_pub_sha,
+        }
+        stmt_sha = hashlib.sha256(
+            b"owner-signed-written-directive-b0089dd3"
+        ).hexdigest()
+        bkp_sha = hashlib.sha256(b"external-encrypted-hardware-usb-backup").hexdigest()
+
+        custody_payload: dict[str, Any] = {}
+        if custody_mode == "independent_owner_offline_backup_verified":
+            custody_payload["independent_backup_evidence"] = {
+                "storage_medium_description": "Offline FIPS-140 hardware encrypted USB vault in Owner safe",
+                "stored_outside_signing_workstation": True,
+                "backup_ciphertext_sha256": bkp_sha,
+                "restore_verified_at_utc": t_backup.isoformat(),
+                "authorize_delete_plaintext_release_signing_key": False,
+            }
+        else:
+            custody_payload["same_machine_dpapi_risk_acceptance"] = {
+                "single_host_profile_loss_risk_accepted": True,
+                "host_principal": "DUONGPC\\Admin",
+                "off_host_backup_required_for_selected_mode": False,
+                "independent_off_host_backup_verified": False,
+                "retain_existing_key_material": True,
+                "authorize_delete_plaintext_release_signing_key": False,
+                "risk_disclosure": "Owner accepts single-host/profile loss risk for same-user Windows DPAPI key custody.",
+            }
+
+        owner_doc = {
+            "schema_version": OWNER_APPROVAL_SCHEMA,
+            "approval_id": "OWN-APR-B0089DD3-20261203-01",
+            "decision": "APPROVED",
+            "approval_timing": "PRE_SIGNING_APPROVAL",
+            "approved_by_role": "System_Owner",
+            "approved_by_identity": owner_ident,
+            "decided_at_utc": t_owner.isoformat(),
+            "deploy_to_staging": False,
+            "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+            "adr_amendment_sha256": amend_sha,
+            "candidate": candidate_block,
+            "release_id": PROPOSED_RELEASE_ID,
+            "previous_release_id": None,
+            "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+            "authorized_operator_identity": operator_ident,
+            "appointed_custodian_identity": eff_custodian,
+            "accepted_custody_mode": custody_mode,
+            "same_machine_acl_or_dpapi_is_independent_backup": False,
+            **custody_payload,
+            "raw_owner_statement": {
+                "channel_or_medium": "Signed Owner directive memo #B0089DD3-01",
+                "statement_sha256": stmt_sha,
+            },
+        }
+        (annex_dir / OWNER_APPROVAL_FILE).write_bytes(
+            (json.dumps(owner_doc, indent=2) + "\n").encode("utf-8")
+        )
+        owner_sha = file_sha(annex_dir / OWNER_APPROVAL_FILE)
+
+        custody_doc = {
+            "schema_version": CUSTODY_ACCEPTANCE_SCHEMA,
+            "acceptance_id": "CUST-ACC-B0089DD3-20261203-01",
+            "human_acceptance_confirmed": True,
+            "deploy_to_staging": False,
+            "custodian_identity": eff_custodian,
+            "operator_identity": operator_ident,
+            "accepted_at_utc": t_custody.isoformat(),
+            "owner_approval_sha256": owner_sha,
+            "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+            "adr_amendment_sha256": amend_sha,
+            "candidate": candidate_block,
+            "release_id": PROPOSED_RELEASE_ID,
+            "accepted_custody_mode": custody_mode,
+            "same_machine_acl_or_dpapi_is_independent_backup": False,
+            **custody_payload,
+        }
+        (annex_dir / CUSTODY_ACCEPTANCE_FILE).write_bytes(
+            (json.dumps(custody_doc, indent=2) + "\n").encode("utf-8")
+        )
+        custody_sha = file_sha(annex_dir / CUSTODY_ACCEPTANCE_FILE)
+
+        ceremony_doc = {
+            "schema_version": CEREMONY_RECEIPT_SCHEMA,
+            "ceremony_id": "CER-B0089DD3-20261203-01",
+            "executed_by_operator_identity": operator_ident,
+            "deploy_to_staging": False,
+            "owner_approval_sha256": owner_sha,
+            "custody_acceptance_sha256": custody_sha,
+            "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+            "adr_amendment_sha256": amend_sha,
+            "candidate": candidate_block,
+            "release_id": PROPOSED_RELEASE_ID,
+            "previous_release_id": None,
+            "ceremony_started_at_utc": t_ceremony_start.isoformat(),
+            "manifest_created_at_utc": m_doc["created_at_utc"],
+            "signed_at_utc": e_doc["signed_at_utc"],
+            "ceremony_completed_at_utc": t_ceremony_done.isoformat(),
+            "environment_scrubbed": True,
+            "network_isolated": True,
+            "private_key_written_to_logs_or_repo": False,
+            "plaintext_pem_deleted": False,
+            "manifest_sha256": manifest_sha,
+            "signature_sha256": sig_sha,
+            "envelope_sha256": env_sha,
+            "core_bundle_sums_sha256": core_sums_sha,
+        }
+        (annex_dir / CEREMONY_RECEIPT_FILE).write_bytes(
+            (json.dumps(ceremony_doc, indent=2) + "\n").encode("utf-8")
+        )
+        ceremony_sha = file_sha(annex_dir / CEREMONY_RECEIPT_FILE)
+
+        t1c_doc = {
+            "schema_version": T1C_VERIFICATION_SCHEMA,
+            "verification_id": "T1C-VER-B0089DD3-20261203-01",
+            "verifier_role": "T1C",
+            "verifier_identity": t1c_ident,
+            "verifier_independence_confirmed": True,
+            "verification_status": "VERIFIED_AUTHENTIC_PRE_SIGNING_AND_CEREMONY",
+            "owner_approval_authenticity_verified": True,
+            "owner_authority_verified": True,
+            "custody_acceptance_authenticity_verified": True,
+            "ceremony_provenance_verified": True,
+            "deploy_to_staging": False,
+            "t1c_pre_signing_verified_at_utc": t1c_pre.isoformat()
+            if (t1c_pre := t_t1c_pre)
+            else "",
+            "verified_at_utc": t_t1c_post.isoformat(),
+            "verified_owner_identity": owner_ident,
+            "verified_operator_identity": operator_ident,
+            "verified_custodian_identity": eff_custodian,
+            "verified_accepted_custody_mode": custody_mode,
+            "verified_adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+            "verified_adr_amendment_sha256": amend_sha,
+            "verified_owner_approval_sha256": owner_sha,
+            "verified_custody_acceptance_sha256": custody_sha,
+            "verified_ceremony_receipt_sha256": ceremony_sha,
+            "verified_raw_owner_statement_sha256": stmt_sha,
+            "verified_candidate": candidate_block,
+            "verified_release_id": PROPOSED_RELEASE_ID,
+            "verified_previous_release_id": None,
+            "verified_manifest_sha256": manifest_sha,
+            "verified_signature_sha256": sig_sha,
+            "verified_envelope_sha256": env_sha,
+            "verified_core_bundle_sums_sha256": core_sums_sha,
+        }
+        (annex_dir / T1C_VERIFICATION_FILE).write_bytes(
+            (json.dumps(t1c_doc, indent=2) + "\n").encode("utf-8")
+        )
+
+        anchors = self._recompute_annex_and_policy(
+            tooling_dir=tooling_dir,
+            annex_dir=annex_dir,
+            core_sums_sha=core_sums_sha,
+            owner_ident=owner_ident,
+            operator_ident=operator_ident,
+        )
+        return {
+            "tooling_dir": tooling_dir,
+            "bundle_dir": bundle_copy,
+            "annex_dir": annex_dir,
+            "core_sums_sha": core_sums_sha,
+            "eph_fp": eph_fp,
+            "amend_sha": amend_sha,
+            "anchors": anchors,
+            "owner_ident": owner_ident,
+            "operator_ident": operator_ident,
+            "eval_now": eval_now,
+        }
+
+    def test_bundle_staging_and_policy_metadata_invariants(self) -> None:
+        self.assertIsNone(FINAL_BUNDLE_SUMS_SHA)
+        self.assertIsNone(PINNED_GOVERNANCE_ANNEX_SUMS_SHA)
+        self.assertIsNone(PINNED_OWNER_APPROVAL_SHA256)
+        self.assertIsNone(PINNED_T1C_VERIFICATION_SHA256)
+        self.assertIsNone(PINNED_AUTHORIZED_OWNER_IDENTITY)
+        self.assertIsNone(PINNED_AUTHORIZED_OPERATOR_IDENTITY)
+
+        bundle_files = {p.name for p in DEFAULT_BUNDLE_DIR.iterdir() if p.is_file()}
+        self.assertEqual(
+            bundle_files,
+            {*PINNED_PUBLIC_INPUT_SHAS.keys(), PUBLIC_INPUTS_SUMS_FILE},
+        )
+        for signed_file in (*SIGNED_CEREMONY_FILES, FINAL_BUNDLE_SUMS_FILE):
+            self.assertNotIn(signed_file, bundle_files)
+        for annex_file in (*GOVERNANCE_ANNEX_JSON_FILES, GOVERNANCE_ANNEX_SUMS_FILE):
+            self.assertNotIn(annex_file, bundle_files)
+
+        self.assertFalse(DEFAULT_ANNEX_DIR.exists())
+
+        staging_files = {p.name for p in DEFAULT_STAGING_DIR.iterdir() if p.is_file()}
+        self.assertEqual(
+            staging_files,
+            {
+                "pre-ceremony-dossier.json",
+                "release-manifest.json",
+                OWNER_TEMPLATE_FILE,
+                CUSTODY_TEMPLATE_FILE,
+            },
+        )
+
+        pol_doc = json.loads(
+            (DEFAULT_TOOLING_DIR / "policy_metadata.json").read_text(encoding="utf-8")
+        )
+        self.assertFalse(pol_doc["deploy_to_staging"])
+        self.assertEqual(pol_doc["status"], "INPUTS_VALIDATED_NOT_SIGNED")
+        self.assertEqual(pol_doc["policy_approval_status"], "PROPOSED_NOT_APPROVED")
+        prop = pol_doc["proposed_release_metadata"]
+        self.assertEqual(prop["proposal_status"], "PROPOSED")
+        self.assertEqual(prop["release_id"], PROPOSED_RELEASE_ID)
+        self.assertEqual(prop["release_id_status"], "PROPOSED")
+        self.assertIsNone(prop["previous_release_id_manifest"])
+        self.assertEqual(prop["previous_release_id_status"], "PROPOSED")
+        self.assertFalse(prop["deploy_to_staging"])
+        basis = prop["previous_release_id_basis"]
+        self.assertEqual(basis["git_tags_count"], 0)
+        self.assertEqual(basis["github_releases_count"], 0)
+        self.assertEqual(basis["p4_release_workflow_runs_count"], 0)
+        self.assertEqual(basis["p4_production_workflow_runs_count"], 0)
+        self.assertFalse(basis["prior_signed_p4_production_candidate_exists"])
+
+    def test_public_inputs_mode_and_stage1_template_guards(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = verify_public_inputs(
+                self.source_root,
+                DEFAULT_BUNDLE_DIR,
+                root / "out",
+                environ=clean_env,
+            )
+            self.assertEqual(report["status"], "INPUTS_VALIDATED_NOT_SIGNED")
+            self.assertFalse(report["signed"])
+            self.assertFalse(report["official_signature_verified"])
+            self.assertFalse(report["deploy_to_staging"])
+            self.assertEqual(report["candidate_git_sha"], CANDIDATE_SHA)
+            self.assertEqual(report["image"], IMAGE)
+            self.assertEqual(report["image_id"], IMAGE_ID)
+            self.assertEqual(report["proposed_release_id"], PROPOSED_RELEASE_ID)
+            self.assertEqual(report["proposed_release_id_status"], "PROPOSED")
+            self.assertIsNone(report["proposed_previous_release_id"])
+            self.assertEqual(report["proposed_previous_release_id_status"], "PROPOSED")
+            self.assertEqual(report["g23_verdict"], "NO-GO")
+
+            st_rep = report["pre_ceremony_staging_precheck"]
+            self.assertEqual(
+                st_rep["status"],
+                "TEMPLATES_AND_UNSIGNED_DOSSIER_PREPARED_NOT_SIGNED",
+            )
+            self.assertEqual(st_rep["staging_phase"], STAGE_1_PHASE)
+            self.assertFalse(st_rep["deploy_to_staging"])
+            self.assertFalse(st_rep["key_access_performed"])
+            self.assertFalse(st_rep["signing_performed"])
+            self.assertFalse(st_rep["push_performed"])
+
+            # Guard 1: Pre-asserting human_acceptance_confirmed=True in template MUST FAIL
+            bad_staging = root / "bad-staging-confirmed"
+            shutil.copytree(DEFAULT_STAGING_DIR, bad_staging)
+            ct_path = bad_staging / CUSTODY_TEMPLATE_FILE
+            ct_doc = json.loads(ct_path.read_text(encoding="utf-8"))
+            ct_doc["human_acceptance_confirmed"] = True
+            ct_path.write_bytes((json.dumps(ct_doc, indent=2) + "\n").encode("utf-8"))
+            with self.assertRaisesRegex(
+                ValueError, "must NOT pre-assert human_acceptance_confirmed"
+            ):
+                verify_public_inputs(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-bad-ct",
+                    staging_dir=bad_staging,
+                    environ=clean_env,
+                )
+
+            # Guard 2: Flipping deploy_to_staging=True in dossier MUST FAIL
+            bad_deploy = root / "bad-staging-deploy"
+            shutil.copytree(DEFAULT_STAGING_DIR, bad_deploy)
+            ds_path = bad_deploy / "pre-ceremony-dossier.json"
+            ds_doc = json.loads(ds_path.read_text(encoding="utf-8"))
+            ds_doc["proposed_release_metadata"]["deploy_to_staging"] = True
+            ds_path.write_bytes((json.dumps(ds_doc, indent=2) + "\n").encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "deploy_to_staging"):
+                verify_public_inputs(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-bad-deploy",
+                    staging_dir=bad_deploy,
+                    environ=clean_env,
+                )
+
+    def test_stage2_dossier_and_dpapi_promotion_with_pem_deletion_guard(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Verify Stage 2 populated pre-ceremony validation works cleanly before signing
+            stage2_dir = root / "stage2"
+            stage2_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                DEFAULT_STAGING_DIR / "release-manifest.json",
+                stage2_dir / "release-manifest.json",
+            )
+            amend_sha = file_sha(DEFAULT_TOOLING_DIR / ADR_AMENDMENT_FILENAME)
+            tpl_owner = json.loads(
+                (DEFAULT_STAGING_DIR / OWNER_TEMPLATE_FILE).read_text(encoding="utf-8")
+            )
+            owner_doc = {
+                "schema_version": OWNER_APPROVAL_SCHEMA,
+                "approval_id": "T0-B0089DD3-OFFLINE-DECISION-01",
+                "decision": "METHOD_AND_CUSTODY_RISK_SELECTED_GATED_ON_ACCEPTANCE_AND_T1C",
+                "approval_timing": "PRE_SIGNING_APPROVAL",
+                "approved_by_role": "T0_Delegated_Project_Owner",
+                "approved_by_identity": "T0:delegated-project-owner-session",
+                "decided_at_utc": "2026-12-03T09:00:00Z",
+                "deploy_to_staging": False,
+                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+                "adr_amendment_sha256": amend_sha,
+                "candidate": tpl_owner["candidate"],
+                "release_id": PROPOSED_RELEASE_ID,
+                "previous_release_id": None,
+                "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+                "authorized_operator_identity": "duongltvp95-lang",
+                "appointed_custodian_identity": "duongltvp95-lang",
+                "accepted_custody_mode": "owner_accepted_same_machine_dpapi_custody",
+                "same_machine_acl_or_dpapi_is_independent_backup": False,
+                "same_machine_dpapi_risk_acceptance": {
+                    "single_host_profile_loss_risk_accepted": True,
+                    "host_principal": "DUONGPC\\Admin",
+                    "off_host_backup_required_for_selected_mode": False,
+                    "independent_off_host_backup_verified": False,
+                    "retain_existing_key_material": True,
+                    "authorize_delete_plaintext_release_signing_key": False,
+                    "risk_disclosure": "Single-host/profile loss risk accepted for same-user Windows DPAPI key custody.",
+                },
+                "raw_owner_statement": {
+                    "channel_or_medium": "T0 candidate-scoped offline decision",
+                    "statement_sha256": hashlib.sha256(b"t0-b0089dd3").hexdigest(),
+                },
+            }
+            (stage2_dir / OWNER_APPROVAL_FILE).write_bytes(
+                (json.dumps(owner_doc, indent=2) + "\n").encode("utf-8")
+            )
+            owner_sha = file_sha(stage2_dir / OWNER_APPROVAL_FILE)
+
+            custody_doc = {
+                "schema_version": CUSTODY_ACCEPTANCE_SCHEMA,
+                "acceptance_id": "HUMAN-B0089DD3-SIGNER-CUSTODIAN-01",
+                "human_acceptance_confirmed": True,
+                "deploy_to_staging": False,
+                "custodian_identity": "duongltvp95-lang",
+                "operator_identity": "duongltvp95-lang",
+                "accepted_at_utc": "2026-12-03T09:05:00Z",
+                "owner_approval_sha256": owner_sha,
+                "adr_amendment_document_id": ADR_AMENDMENT_DOC_ID,
+                "adr_amendment_sha256": amend_sha,
+                "candidate": tpl_owner["candidate"],
+                "release_id": PROPOSED_RELEASE_ID,
+                "accepted_custody_mode": "owner_accepted_same_machine_dpapi_custody",
+                "same_machine_acl_or_dpapi_is_independent_backup": False,
+                "same_machine_dpapi_risk_acceptance": owner_doc[
+                    "same_machine_dpapi_risk_acceptance"
+                ],
+            }
+            (stage2_dir / CUSTODY_ACCEPTANCE_FILE).write_bytes(
+                (json.dumps(custody_doc, indent=2) + "\n").encode("utf-8")
+            )
+            custody_sha = file_sha(stage2_dir / CUSTODY_ACCEPTANCE_FILE)
+
+            dossier_doc = json.loads(
+                (DEFAULT_STAGING_DIR / "pre-ceremony-dossier.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            dossier_doc["staging_phase"] = STAGE_2_PHASE
+            dossier_doc["staged_artifacts"] = {
+                "unsigned_release_manifest_file": "release-manifest.json",
+                "unsigned_release_manifest_sha256_integrity_only": file_sha(
+                    stage2_dir / "release-manifest.json"
+                ),
+                "normalized_owner_approval_file": OWNER_APPROVAL_FILE,
+                "normalized_owner_approval_sha256_integrity_only": owner_sha,
+                "normalized_custody_acceptance_file": CUSTODY_ACCEPTANCE_FILE,
+                "normalized_custody_acceptance_sha256_integrity_only": custody_sha,
+            }
+            (stage2_dir / "pre-ceremony-dossier.json").write_bytes(
+                (json.dumps(dossier_doc, indent=2) + "\n").encode("utf-8")
+            )
+
+            s2_res = validate_pre_ceremony_staging_dossier(
+                tooling_dir=DEFAULT_TOOLING_DIR,
+                staging_dir=stage2_dir,
+                expected=verify_public_inputs.__globals__["CANDIDATE_BINDING"],
+                expected_release_id=PROPOSED_RELEASE_ID,
+                expected_migration_revision=EXPECTED_MIGRATION_REVISION,
+                expected_kpi_version=EXPECTED_KPI_VERSION,
+                expected_build_url=CANDIDATE_BUILD_RUN_URL,
+            )
+            self.assertEqual(s2_res["status"], "STAGED_UNANCHORED_AWAITING_T1C")
+
+            # 2. Ephemeral DPAPI-mode ceremony passes with independent T1C anchors, blocks unauthorized PEM deletion
+            fx = self._build_ephemeral_signed_fixture(
+                root / "dpapi-ceremony",
+                owner_ident="T0:delegated-project-owner-session",
+                operator_ident="duongltvp95-lang",
+                custody_mode="owner_accepted_same_machine_dpapi_custody",
+            )
+            ok_rep = verify_official_bundle(
+                self.source_root,
+                Path(fx["bundle_dir"]),
+                root / "out-ok",
+                tooling_dir=Path(fx["tooling_dir"]),
+                annex_dir=Path(fx["annex_dir"]),
+                environ=clean_env,
+                eval_now=fx["eval_now"],
+                _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
+                _expected_public_key_fp=str(fx["eph_fp"]),
+                _governance_anchors=fx["anchors"],
+            )
+            self.assertEqual(ok_rep["status"], "PASS")
+            self.assertFalse(ok_rep["deploy_to_staging"])
+
+            cer_p = Path(fx["annex_dir"]) / CEREMONY_RECEIPT_FILE
+            cer_doc = json.loads(cer_p.read_text(encoding="utf-8"))
+            cer_doc["plaintext_pem_deleted"] = True
+            cer_p.write_bytes((json.dumps(cer_doc, indent=2) + "\n").encode("utf-8"))
+            t1c_p = Path(fx["annex_dir"]) / T1C_VERIFICATION_FILE
+            t1c_doc = json.loads(t1c_p.read_text(encoding="utf-8"))
+            t1c_doc["verified_ceremony_receipt_sha256"] = file_sha(cer_p)
+            t1c_p.write_bytes((json.dumps(t1c_doc, indent=2) + "\n").encode("utf-8"))
+            bad_pem_anchors = self._recompute_annex_and_policy(
+                tooling_dir=Path(fx["tooling_dir"]),
+                annex_dir=Path(fx["annex_dir"]),
+                core_sums_sha=str(fx["core_sums_sha"]),
+                owner_ident=str(fx["owner_ident"]),
+                operator_ident=str(fx["operator_ident"]),
+            )
+            with self.assertRaisesRegex(ValueError, "PEM deletion was not authorized"):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx["bundle_dir"]),
+                    root / "out-bad-pem",
+                    tooling_dir=Path(fx["tooling_dir"]),
+                    annex_dir=Path(fx["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx["eval_now"],
+                    _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    _governance_anchors=bad_pem_anchors,
+                )
+
+    def test_official_verifier_fails_closed_when_unsigned_or_missing_ceremony_files(
+        self,
+    ) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "FINAL_BUNDLE_SUMS_SHA is unset"):
+                verify_official_bundle(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out1",
+                    environ=clean_env,
+                )
+
+            cli_res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(_THIS_DIR / "verify_offline_signed_candidate.py"),
+                    "--source-root",
+                    str(self.source_root),
+                    "--out-dir",
+                    str(root / "out-cli"),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+                env=clean_env,
+            )
+            self.assertEqual(cli_res.returncode, 1)
+
+            fx = self._build_ephemeral_signed_fixture(root / "missing-case")
+            (Path(fx["bundle_dir"]) / "release-manifest.json.sig").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing or empty required"):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx["bundle_dir"]),
+                    root / "out2",
+                    tooling_dir=Path(fx["tooling_dir"]),
+                    annex_dir=Path(fx["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx["eval_now"],
+                    _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    _governance_anchors=fx["anchors"],
+                )
+
+    def test_placeholder_signature_and_wrong_public_key_are_rejected(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fx = self._build_ephemeral_signed_fixture(root / "pk-case")
+            bundle_copy = Path(fx["bundle_dir"])
+            tooling_dir = Path(fx["tooling_dir"])
+            annex_dir = Path(fx["annex_dir"])
+            sums_sha = str(fx["core_sums_sha"])
+            eph_fp = str(fx["eph_fp"])
+            anchors = fx["anchors"]
+            eval_now = fx["eval_now"]
+
+            with self.assertRaisesRegex(
+                ValueError, "Pinned public input official-release-signing.pub drifted"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    bundle_copy,
+                    root / "out-wrong-fp",
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
+                    environ=clean_env,
+                    eval_now=eval_now,
+                    _expected_bundle_sums_sha=sums_sha,
+                    _expected_public_key_fp=OFFICIAL_FP,
+                    _governance_anchors=anchors,
+                )
+
+            forged_bundle = root / "forged-with-real-pub"
+            shutil.copytree(bundle_copy, forged_bundle)
+            shutil.copyfile(
+                DEFAULT_BUNDLE_DIR / "official-release-signing.pub",
+                forged_bundle / "official-release-signing.pub",
+            )
+            forged_sums_sha = self._recompute_core_sums(forged_bundle)
+            with self.assertRaisesRegex(
+                ValueError, "Signed manifest envelope consistency verification failed"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    forged_bundle,
+                    root / "out-forged",
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
+                    environ=clean_env,
+                    eval_now=eval_now,
+                    _expected_bundle_sums_sha=forged_sums_sha,
+                    _expected_public_key_fp=OFFICIAL_FP,
+                    _governance_anchors=anchors,
+                )
+
+            ok_report = verify_official_bundle(
+                self.source_root,
+                bundle_copy,
+                root / "out-ok",
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
+                environ=clean_env,
+                eval_now=eval_now,
+                _expected_bundle_sums_sha=sums_sha,
+                _expected_public_key_fp=eph_fp,
+                _governance_anchors=anchors,
+            )
+            self.assertEqual(ok_report["status"], "PASS")
+            self.assertEqual(ok_report["bundle_files_verified"], 12)
+            self.assertEqual(
+                ok_report["governance_and_ceremony"]["governance_annex_files_verified"],
+                4,
+            )
+
+            bad_env = {
+                **clean_env,
+                "RELEASE_SIGNING_PUBLIC_KEY": (
+                    DEFAULT_BUNDLE_DIR / "official-release-signing.pub"
+                ).read_text(encoding="ascii"),
+            }
+            with self.assertRaisesRegex(
+                ValueError, "vars.RELEASE_SIGNING_PUBLIC_KEY fingerprint mismatch"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    bundle_copy,
+                    root / "out-var-mismatch",
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
+                    environ=bad_env,
+                    eval_now=eval_now,
+                    _expected_bundle_sums_sha=sums_sha,
+                    _expected_public_key_fp=eph_fp,
+                    _governance_anchors=anchors,
+                )
+
+            zero_sig_b64 = base64.b64encode(bytes(64)).decode("ascii")
+            (bundle_copy / "release-manifest.json.sig").write_bytes(
+                (zero_sig_b64 + "\n").encode("ascii")
+            )
+            zero_sums_sha = self._recompute_core_sums(bundle_copy)
+            with self.assertRaisesRegex(ValueError, "all-zero Ed25519 signature"):
+                verify_official_bundle(
+                    self.source_root,
+                    bundle_copy,
+                    root / "out-zero",
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
+                    environ=clean_env,
+                    eval_now=eval_now,
+                    _expected_bundle_sums_sha=zero_sums_sha,
+                    _expected_public_key_fp=eph_fp,
+                    _governance_anchors=anchors,
+                )
+
+    def test_ceremony_provenance_anti_self_anchoring_and_chronology_negatives(
+        self,
+    ) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+
+        # 1. Pending PROPOSED release_id status in official mode MUST FAIL
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_ephemeral_signed_fixture(Path(tmp))
+            anchors = self._recompute_annex_and_policy(
+                tooling_dir=Path(fx["tooling_dir"]),
+                annex_dir=Path(fx["annex_dir"]),
+                core_sums_sha=str(fx["core_sums_sha"]),
+                owner_ident=str(fx["owner_ident"]),
+                operator_ident=str(fx["operator_ident"]),
+                proposal_status="PROPOSED",
+            )
+            with self.assertRaisesRegex(ValueError, "APPROVED_AND_LOCKED"):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx["bundle_dir"]),
+                    Path(tmp) / "out",
+                    tooling_dir=Path(fx["tooling_dir"]),
+                    annex_dir=Path(fx["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx["eval_now"],
+                    _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    _governance_anchors=anchors,
+                )
+
+        # 2. Missing T1C anchor or self-recomputed Owner approval hash MUST FAIL
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_ephemeral_signed_fixture(Path(tmp))
+            annex_dir = Path(fx["annex_dir"])
+            tooling_dir = Path(fx["tooling_dir"])
+
+            unanchored = GovernanceTrustAnchors(
+                governance_annex_sums_sha256=fx["anchors"].governance_annex_sums_sha256,
+                owner_approval_sha256=fx["anchors"].owner_approval_sha256,
+                t1c_verification_sha256=None,
+                authorized_owner_identity=str(fx["owner_ident"]),
+                authorized_operator_identity=str(fx["operator_ident"]),
+            )
+            with self.assertRaisesRegex(
+                ValueError, "PINNED_T1C_VERIFICATION_SHA256 is unset"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx["bundle_dir"]),
+                    Path(tmp) / "out-unanchored",
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
+                    environ=clean_env,
+                    eval_now=fx["eval_now"],
+                    _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    _governance_anchors=unanchored,
+                )
+
+            apr_file = annex_dir / OWNER_APPROVAL_FILE
+            apr_doc = json.loads(apr_file.read_text(encoding="utf-8"))
+            apr_doc["approval_id"] = "APR-SELF-SIGNED-BY-OPERATOR"
+            apr_file.write_bytes((json.dumps(apr_doc, indent=2) + "\n").encode("utf-8"))
+            self_recomputed = self._recompute_annex_and_policy(
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
+                core_sums_sha=str(fx["core_sums_sha"]),
+                owner_ident=str(fx["owner_ident"]),
+                operator_ident=str(fx["operator_ident"]),
+            )
+            stale_pinned = GovernanceTrustAnchors(
+                governance_annex_sums_sha256=self_recomputed.governance_annex_sums_sha256,
+                owner_approval_sha256=fx["anchors"].owner_approval_sha256,
+                t1c_verification_sha256=self_recomputed.t1c_verification_sha256,
+                authorized_owner_identity=str(fx["owner_ident"]),
+                authorized_operator_identity=str(fx["operator_ident"]),
+            )
+            with self.assertRaisesRegex(
+                ValueError, "does not match pinned Owner approval anchor"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx["bundle_dir"]),
+                    Path(tmp) / "out-self-hash",
+                    tooling_dir=tooling_dir,
+                    annex_dir=annex_dir,
+                    environ=clean_env,
+                    eval_now=fx["eval_now"],
+                    _expected_bundle_sums_sha=str(fx["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    _governance_anchors=stale_pinned,
+                )
+
+        # 3. Pre-floor timestamp replay, 3-party collusion, role-only identity, duplicate JSON key -> FAIL
+        with tempfile.TemporaryDirectory() as tmp:
+            fx_replay = self._build_ephemeral_signed_fixture(Path(tmp) / "replay")
+            apr_r = Path(fx_replay["annex_dir"]) / OWNER_APPROVAL_FILE
+            apr_rd = json.loads(apr_r.read_text(encoding="utf-8"))
+            apr_rd["decided_at_utc"] = "2026-11-28T13:07:24Z"
+            apr_r.write_bytes((json.dumps(apr_rd, indent=2) + "\n").encode("utf-8"))
+            rep_anchors = self._recompute_annex_and_policy(
+                tooling_dir=Path(fx_replay["tooling_dir"]),
+                annex_dir=Path(fx_replay["annex_dir"]),
+                core_sums_sha=str(fx_replay["core_sums_sha"]),
+                owner_ident=str(fx_replay["owner_ident"]),
+                operator_ident=str(fx_replay["operator_ident"]),
+            )
+            with self.assertRaisesRegex(ValueError, "cross-candidate replay rejected"):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_replay["bundle_dir"]),
+                    Path(tmp) / "out-replay",
+                    tooling_dir=Path(fx_replay["tooling_dir"]),
+                    annex_dir=Path(fx_replay["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_replay["eval_now"],
+                    _expected_bundle_sums_sha=str(fx_replay["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx_replay["eph_fp"]),
+                    _governance_anchors=rep_anchors,
+                )
+
+            with self.assertRaisesRegex(ValueError, "3-party independence violation"):
+                fx_collude = self._build_ephemeral_signed_fixture(
+                    Path(tmp) / "collude",
+                    operator_ident="same.person@hrpartner.vn",
+                    t1c_ident="same.person@hrpartner.vn",
+                )
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_collude["bundle_dir"]),
+                    Path(tmp) / "out-collude",
+                    tooling_dir=Path(fx_collude["tooling_dir"]),
+                    annex_dir=Path(fx_collude["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_collude["eval_now"],
+                    _expected_bundle_sums_sha=str(fx_collude["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx_collude["eph_fp"]),
+                    _governance_anchors=fx_collude["anchors"],
+                )
+
+            with self.assertRaisesRegex(ValueError, "forbidden role-only"):
+                fx_role = self._build_ephemeral_signed_fixture(
+                    Path(tmp) / "role-id",
+                    owner_ident="System_Owner",
+                )
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_role["bundle_dir"]),
+                    Path(tmp) / "out-role",
+                    tooling_dir=Path(fx_role["tooling_dir"]),
+                    annex_dir=Path(fx_role["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_role["eval_now"],
+                    _expected_bundle_sums_sha=str(fx_role["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx_role["eph_fp"]),
+                    _governance_anchors=fx_role["anchors"],
+                )
+
+            fx_dup = self._build_ephemeral_signed_fixture(Path(tmp) / "dup-key")
+            apr_p = Path(fx_dup["annex_dir"]) / OWNER_APPROVAL_FILE
+            raw_txt = apr_p.read_text(encoding="utf-8").replace(
+                '"decision": "APPROVED",',
+                '"decision": "REJECTED",\n  "decision": "APPROVED",',
+                1,
+            )
+            apr_p.write_bytes(raw_txt.encode("utf-8"))
+            dup_anchors = self._recompute_annex_and_policy(
+                tooling_dir=Path(fx_dup["tooling_dir"]),
+                annex_dir=Path(fx_dup["annex_dir"]),
+                core_sums_sha=str(fx_dup["core_sums_sha"]),
+                owner_ident=str(fx_dup["owner_ident"]),
+                operator_ident=str(fx_dup["operator_ident"]),
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate JSON key"):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_dup["bundle_dir"]),
+                    Path(tmp) / "out-dup",
+                    tooling_dir=Path(fx_dup["tooling_dir"]),
+                    annex_dir=Path(fx_dup["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_dup["eval_now"],
+                    _expected_bundle_sums_sha=str(fx_dup["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx_dup["eph_fp"]),
+                    _governance_anchors=dup_anchors,
+                )
+
+        # 4. File-count drift, DPAPI disguised as off-host backup, & chronology violation -> FAIL
+        with tempfile.TemporaryDirectory() as tmp:
+            fx_cnt = self._build_ephemeral_signed_fixture(Path(tmp) / "cnt")
+            (Path(fx_cnt["bundle_dir"]) / "extra-annex.json").write_bytes(b"{}\n")
+            bad_core_sums = self._recompute_core_sums(Path(fx_cnt["bundle_dir"]))
+            with self.assertRaisesRegex(
+                ValueError, "must contain exact 12 verified files"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_cnt["bundle_dir"]),
+                    Path(tmp) / "out-13",
+                    tooling_dir=Path(fx_cnt["tooling_dir"]),
+                    annex_dir=Path(fx_cnt["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_cnt["eval_now"],
+                    _expected_bundle_sums_sha=bad_core_sums,
+                    _expected_public_key_fp=str(fx_cnt["eph_fp"]),
+                    _governance_anchors=fx_cnt["anchors"],
+                )
+
+            fx_dpapi = self._build_ephemeral_signed_fixture(Path(tmp) / "dpapi-fake")
+            apr_p2 = Path(fx_dpapi["annex_dir"]) / OWNER_APPROVAL_FILE
+            apr_d2 = json.loads(apr_p2.read_text(encoding="utf-8"))
+            apr_d2["independent_backup_evidence"]["backup_ciphertext_sha256"] = (
+                KNOWN_SAME_MACHINE_DPAPI_SHA256
+            )
+            apr_p2.write_bytes((json.dumps(apr_d2, indent=2) + "\n").encode("utf-8"))
+            dp_anchors = self._recompute_annex_and_policy(
+                tooling_dir=Path(fx_dpapi["tooling_dir"]),
+                annex_dir=Path(fx_dpapi["annex_dir"]),
+                core_sums_sha=str(fx_dpapi["core_sums_sha"]),
+                owner_ident=str(fx_dpapi["owner_ident"]),
+                operator_ident=str(fx_dpapi["operator_ident"]),
+            )
+            with self.assertRaisesRegex(
+                ValueError, "cannot claim same-machine DPAPI backup"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_dpapi["bundle_dir"]),
+                    Path(tmp) / "out-dpapi",
+                    tooling_dir=Path(fx_dpapi["tooling_dir"]),
+                    annex_dir=Path(fx_dpapi["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_dpapi["eval_now"],
+                    _expected_bundle_sums_sha=str(fx_dpapi["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx_dpapi["eph_fp"]),
+                    _governance_anchors=dp_anchors,
+                )
+
+            fx_time = self._build_ephemeral_signed_fixture(Path(tmp) / "bad-time")
+            cer_pt = Path(fx_time["annex_dir"]) / CEREMONY_RECEIPT_FILE
+            cer_dt_doc = json.loads(cer_pt.read_text(encoding="utf-8"))
+            apr_pt = Path(fx_time["annex_dir"]) / OWNER_APPROVAL_FILE
+            apr_dt_doc = json.loads(apr_pt.read_text(encoding="utf-8"))
+            bad_start = (
+                datetime.fromisoformat(apr_dt_doc["decided_at_utc"])
+                - timedelta(minutes=2)
+            ).isoformat()
+            cer_dt_doc["ceremony_started_at_utc"] = bad_start
+            cer_pt.write_bytes(
+                (json.dumps(cer_dt_doc, indent=2) + "\n").encode("utf-8")
+            )
+            t1c_pt = Path(fx_time["annex_dir"]) / T1C_VERIFICATION_FILE
+            t1c_dt_doc = json.loads(t1c_pt.read_text(encoding="utf-8"))
+            t1c_dt_doc["verified_ceremony_receipt_sha256"] = file_sha(cer_pt)
+            t1c_pt.write_bytes(
+                (json.dumps(t1c_dt_doc, indent=2) + "\n").encode("utf-8")
+            )
+            time_anchors = self._recompute_annex_and_policy(
+                tooling_dir=Path(fx_time["tooling_dir"]),
+                annex_dir=Path(fx_time["annex_dir"]),
+                core_sums_sha=str(fx_time["core_sums_sha"]),
+                owner_ident=str(fx_time["owner_ident"]),
+                operator_ident=str(fx_time["operator_ident"]),
+            )
+            with self.assertRaisesRegex(
+                ValueError, "must strictly precede ceremony_started_at_utc"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    Path(fx_time["bundle_dir"]),
+                    Path(tmp) / "out-time",
+                    tooling_dir=Path(fx_time["tooling_dir"]),
+                    annex_dir=Path(fx_time["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx_time["eval_now"],
+                    _expected_bundle_sums_sha=str(fx_time["core_sums_sha"]),
+                    _expected_public_key_fp=str(fx_time["eph_fp"]),
+                    _governance_anchors=time_anchors,
+                )
+
+    def test_wrong_source_commit_and_dirty_checkout_are_rejected(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrong_wt = root / "wrong-sha-wt"
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(REPO_ROOT),
+                    "worktree",
+                    "add",
+                    "--detach",
+                    str(wrong_wt),
+                    PARENT_MAIN_SHA,
+                ],
+                check=True,
+                capture_output=True,
+            )
+            try:
+                with self.assertRaisesRegex(ValueError, "Candidate checkout HEAD"):
+                    verify_public_inputs(
+                        wrong_wt,
+                        DEFAULT_BUNDLE_DIR,
+                        root / "out-wrong-sha",
+                        environ=clean_env,
+                    )
+            finally:
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(REPO_ROOT),
+                        "worktree",
+                        "remove",
+                        "--force",
+                        str(wrong_wt),
+                    ],
+                    check=False,
+                    capture_output=True,
+                )
+
+            dirty_wt = root / "dirty-wt"
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(REPO_ROOT),
+                    "worktree",
+                    "add",
+                    "--detach",
+                    str(dirty_wt),
+                    CANDIDATE_SHA,
+                ],
+                check=True,
+                capture_output=True,
+            )
+            try:
+                target_file = dirty_wt / "deploy/images/release-lock.json"
+                target_file.write_bytes(target_file.read_bytes() + b"\n")
+                with self.assertRaisesRegex(ValueError, "tracked modifications"):
+                    verify_public_inputs(
+                        dirty_wt,
+                        DEFAULT_BUNDLE_DIR,
+                        root / "out-dirty",
+                        environ=clean_env,
+                    )
+            finally:
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(REPO_ROOT),
+                        "worktree",
+                        "remove",
+                        "--force",
+                        str(dirty_wt),
+                    ],
+                    check=False,
+                    capture_output=True,
+                )
+
+    def test_wrong_digest_and_checksum_tampering_are_rejected(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tampered_pub = root / "pub-tampered"
+            shutil.copytree(DEFAULT_BUNDLE_DIR, tampered_pub)
+            bm = tampered_pub / "build-manifest.json"
+            bm.write_bytes(bm.read_bytes() + b" ")
+            with self.assertRaisesRegex(ValueError, "Bundle checksum mismatch"):
+                verify_public_inputs(
+                    self.source_root,
+                    tampered_pub,
+                    root / "out1",
+                    environ=clean_env,
+                )
+
+            extra_pub = root / "pub-placeholder"
+            shutil.copytree(DEFAULT_BUNDLE_DIR, extra_pub)
+            (extra_pub / "release-manifest.json.sig").write_bytes(b"placeholder\n")
+            with self.assertRaisesRegex(ValueError, "unexpected/placeholder files"):
+                verify_public_inputs(
+                    self.source_root,
+                    extra_pub,
+                    root / "out2",
+                    environ=clean_env,
+                )
+
+            fx = self._build_ephemeral_signed_fixture(root / "bad-digest")
+            bundle_copy = Path(fx["bundle_dir"])
+            manifest_file = bundle_copy / "release-manifest.json"
+            m_doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+            m_doc["image"] = "ghcr.io/nobita6986/crm-cskh@sha256:" + ("f" * 64)
+            manifest_file.write_bytes(
+                (json.dumps(m_doc, indent=2) + "\n").encode("utf-8")
+            )
+            bad_sums = self._recompute_core_sums(bundle_copy)
+            with self.assertRaisesRegex(ValueError, "Manifest image digest mismatch"):
+                verify_official_bundle(
+                    self.source_root,
+                    bundle_copy,
+                    root / "out3",
+                    tooling_dir=Path(fx["tooling_dir"]),
+                    annex_dir=Path(fx["annex_dir"]),
+                    environ=clean_env,
+                    eval_now=fx["eval_now"],
+                    _expected_bundle_sums_sha=bad_sums,
+                    _expected_public_key_fp=str(fx["eph_fp"]),
+                    _governance_anchors=fx["anchors"],
+                )
+
+    def test_forbidden_secret_env_and_private_key_in_bundle_fail_closed(self) -> None:
+        base_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for secret_var in (
+                "RELEASE_SIGNING_PRIVATE_KEY",
+                "REGISTRY_PUSH_TOKEN",
+                "REGISTRY_PULL_TOKEN",
+                "STAGING_SSH_PRIVATE_KEY",
+                "PROD_SSH_PRIVATE_KEY",
+                "SSH_AUTH_SOCK",
+            ):
+                contaminated = {**base_env, secret_var: "non-empty-secret"}
+                with self.assertRaisesRegex(ValueError, "forbidden privileged"):
+                    verify_public_inputs(
+                        self.source_root,
+                        DEFAULT_BUNDLE_DIR,
+                        root / f"out-{secret_var}",
+                        environ=contaminated,
+                    )
+                with self.assertRaisesRegex(ValueError, "forbidden privileged"):
+                    verify_official_bundle(
+                        self.source_root,
+                        DEFAULT_BUNDLE_DIR,
+                        root / f"off-{secret_var}",
+                        environ=contaminated,
+                    )
+
+            leaked_bundle = root / "leaked-bundle"
+            shutil.copytree(DEFAULT_BUNDLE_DIR, leaked_bundle)
+            marker = b"-----BEGIN " + b"PRIVATE KEY-----\nREDACTED\n"
+            (leaked_bundle / "pyjwt-METADATA.txt").write_bytes(marker)
+            sums_lines = [
+                f"{file_sha(p)}  {p.name}"
+                for p in sorted(leaked_bundle.iterdir(), key=lambda x: x.name)
+                if p.is_file() and p.name != PUBLIC_INPUTS_SUMS_FILE
+            ]
+            (leaked_bundle / PUBLIC_INPUTS_SUMS_FILE).write_bytes(
+                ("\n".join(sums_lines) + "\n").encode("ascii")
+            )
+            from verify_offline_signed_candidate import _read_and_verify_sums_file
+
+            with self.assertRaisesRegex(ValueError, "Forbidden private-key marker"):
+                _read_and_verify_sums_file(
+                    leaked_bundle,
+                    PUBLIC_INPUTS_SUMS_FILE,
+                    file_sha(leaked_bundle / PUBLIC_INPUTS_SUMS_FILE),
+                )
+
+    def test_registry_oci_manifest_config_and_label_verification(self) -> None:
+        import verify_offline_signed_candidate as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            urlopen_ok, idx_digest, cfg_digest = _make_mock_ghcr_urlopen()
+            orig_manifest, orig_id, orig_img = (
+                mod.IMAGE_MANIFEST_SHA,
+                mod.IMAGE_ID,
+                mod.IMAGE,
+            )
+            try:
+                mod.IMAGE_MANIFEST_SHA = idx_digest
+                mod.IMAGE_ID = cfg_digest
+                mod.IMAGE = f"ghcr.io/nobita6986/crm-cskh@{idx_digest}"
+                res = verify_registry(root / "reg-ok", urlopen_fn=urlopen_ok)
+                self.assertEqual(res["status"], "VERIFIED")
+                self.assertEqual(res["oci_config_digest"], cfg_digest)
+
+                wrong_cfg_urlopen, idx_w, cfg_w = _make_mock_ghcr_urlopen(
+                    wrong_manifest_config_digest="sha256:" + ("0" * 64)
+                )
+                mod.IMAGE_MANIFEST_SHA = idx_w
+                mod.IMAGE_ID = cfg_w
+                with self.assertRaisesRegex(
+                    ValueError, "Registry OCI config digest mismatch"
+                ):
+                    verify_registry(
+                        root / "reg-wrong-cfg", urlopen_fn=wrong_cfg_urlopen
+                    )
+
+                bad_urlopen, idx2, cfg2 = _make_mock_ghcr_urlopen(
+                    corrupt_config_blob=True
+                )
+                mod.IMAGE_MANIFEST_SHA = idx2
+                mod.IMAGE_ID = cfg2
+                with self.assertRaisesRegex(
+                    ValueError, "OCI config blob SHA-256 mismatch"
+                ):
+                    verify_registry(root / "reg-corrupt", urlopen_fn=bad_urlopen)
+
+                lbl_urlopen, idx3, cfg3 = _make_mock_ghcr_urlopen(
+                    config_labels_override={
+                        "org.opencontainers.image.revision": PARENT_MAIN_SHA
+                    }
+                )
+                mod.IMAGE_MANIFEST_SHA = idx3
+                mod.IMAGE_ID = cfg3
+                with self.assertRaisesRegex(
+                    ValueError, "OCI config revision label mismatch"
+                ):
+                    verify_registry(root / "reg-bad-label", urlopen_fn=lbl_urlopen)
+            finally:
+                mod.IMAGE_MANIFEST_SHA = orig_manifest
+                mod.IMAGE_ID = orig_id
+                mod.IMAGE = orig_img
+
+    def test_live_trivy_freshness_and_containerd_config_digest_guards(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+
+        base_inspect = {
+            "Id": IMAGE_MANIFEST_SHA,
+            "RepoDigests": [IMAGE],
+            "Config": {
+                "Labels": {
+                    "org.opencontainers.image.revision": CANDIDATE_SHA,
+                    "io.cskh.apps_tree_sha": APPS_TREE_SHA,
+                    "io.cskh.crm_cskh_tree_sha": CSKH_TREE_SHA,
+                }
+            },
+        }
+        prov = verify_pulled_image_provenance(
+            base_inspect, verified_oci_config_digest=IMAGE_ID
+        )
+        self.assertEqual(prov["daemon_store_mode"], "containerd")
+        self.assertEqual(prov["verified_oci_config_digest"], IMAGE_ID)
+
+        with self.assertRaisesRegex(ValueError, "OCI config digest mismatch"):
+            verify_pulled_image_provenance(
+                base_inspect, verified_oci_config_digest=IMAGE_MANIFEST_SHA
+            )
+
+        eval_now = datetime(2026, 12, 3, 9, 30, 0, tzinfo=timezone.utc)
+        omit_sentinel = object()
+
+        def seed_scan(
+            out_dir: Path,
+            *,
+            db_age_hours: float = 2.0,
+            inject_critical: bool = False,
+            trivy_image_id: str = IMAGE_ID,
+            ver_cfg_digest: object = IMAGE_ID,
+        ) -> None:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                DEFAULT_BUNDLE_DIR / "pyjwt-METADATA.txt",
+                out_dir / "pyjwt-METADATA.txt",
+            )
+            scan_dt = eval_now - timedelta(minutes=3)
+            db_dt = scan_dt - timedelta(hours=db_age_hours)
+            ver_payload: dict[str, object] = {
+                "Version": EXPECTED_TRIVY_VERSION,
+                "PinnedTrivyImage": TRIVY_IMAGE,
+                "PulledTrivyImageID": "sha256:" + ("a" * 64),
+            }
+            if ver_cfg_digest is not omit_sentinel:
+                ver_payload["VerifiedCandidateOciConfigDigest"] = ver_cfg_digest
+            (out_dir / "trivy-version.json").write_bytes(
+                (json.dumps(ver_payload) + "\n").encode("utf-8")
+            )
+            (out_dir / "trivy-db-metadata.json").write_bytes(
+                (
+                    json.dumps(
+                        {
+                            "Version": 2,
+                            "UpdatedAt": db_dt.strftime("%Y-%m-%dT%H:%M:%S.123456Z"),
+                            "NextUpdate": (db_dt + timedelta(hours=12)).strftime(
+                                "%Y-%m-%dT%H:%M:%SZ"
+                            ),
+                            "DownloadedAt": scan_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        }
+                    )
+                    + "\n"
+                ).encode("utf-8")
+            )
+            trivy_doc = json.loads(
+                (DEFAULT_BUNDLE_DIR / "trivy-image.json").read_text(encoding="utf-8")
+            )
+            trivy_doc["CreatedAt"] = scan_dt.strftime("%Y-%m-%dT%H:%M:%S.654321Z")
+            trivy_doc["ArtifactName"] = IMAGE
+            trivy_doc.setdefault("Metadata", {})["ImageID"] = trivy_image_id
+            trivy_doc["Metadata"]["RepoDigests"] = [IMAGE]
+            if inject_critical:
+                trivy_doc["Results"][0].setdefault("Vulnerabilities", []).append(
+                    {
+                        "VulnerabilityID": "CVE-2026-99999",
+                        "PkgName": "openssl",
+                        "InstalledVersion": "3.5.4-1",
+                        "FixedVersion": "3.5.4-2",
+                        "Severity": "CRITICAL",
+                    }
+                )
+            (out_dir / "trivy-image-fresh.json").write_bytes(
+                (json.dumps(trivy_doc) + "\n").encode("utf-8")
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_scan(root / "fresh", db_age_hours=2.5)
+            rep_ok = evaluate_live_trivy_freshness(
+                self.source_root,
+                root / "fresh",
+                eval_now=eval_now,
+                environ=clean_env,
+            )
+            self.assertEqual(rep_ok["status"], "PASS")
+            self.assertTrue(rep_ok["bundle_untouched"])
+
+            for idx, bad_val in enumerate(
+                (omit_sentinel, None, "", "   ", IMAGE_MANIFEST_SHA)
+            ):
+                case_dir = root / f"bad-ver-cfg-{idx}"
+                seed_scan(case_dir, db_age_hours=2.0, ver_cfg_digest=bad_val)
+                with self.assertRaisesRegex(
+                    ValueError, "VerifiedCandidateOciConfigDigest"
+                ):
+                    evaluate_live_trivy_freshness(
+                        self.source_root,
+                        case_dir,
+                        eval_now=eval_now,
+                        environ=clean_env,
+                    )
+
+            seed_scan(
+                root / "bad-meta-id",
+                db_age_hours=2.0,
+                ver_cfg_digest=IMAGE_ID,
+                trivy_image_id=IMAGE_MANIFEST_SHA,
+            )
+            with self.assertRaisesRegex(
+                ValueError, "Trivy OCI config ImageID mismatch"
+            ):
+                evaluate_live_trivy_freshness(
+                    self.source_root,
+                    root / "bad-meta-id",
+                    eval_now=eval_now,
+                    environ=clean_env,
+                )
+
+            seed_scan(root / "stale", db_age_hours=26.0)
+            rep_stale = evaluate_live_trivy_freshness(
+                self.source_root,
+                root / "stale",
+                eval_now=eval_now,
+                environ=clean_env,
+            )
+            self.assertEqual(rep_stale["status"], "FAIL")
+
+            seed_scan(root / "crit", db_age_hours=1.0, inject_critical=True)
+            rep_crit = evaluate_live_trivy_freshness(
+                self.source_root,
+                root / "crit",
+                eval_now=eval_now,
+                environ=clean_env,
+            )
+            self.assertEqual(rep_crit["status"], "FAIL")
+
+            with self.assertRaisesRegex(ValueError, "strictly separate"):
+                evaluate_live_trivy_freshness(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    eval_now=eval_now,
+                    environ=clean_env,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

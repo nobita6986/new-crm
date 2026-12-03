@@ -1,0 +1,101 @@
+{
+  "schema_version": "cskh-p4-offline-signing-prep-metadata-v2",
+  "status": "INPUTS_VALIDATED_NOT_SIGNED",
+  "policy_approval_status": "PROPOSED_NOT_APPROVED",
+  "deploy_to_staging": false,
+  "official_repository": "nobita6986/new-crm",
+  "adr_amendment_reference": {
+    "document_id": "P4-ADR-03-AMENDMENT-B0089DD3",
+    "relpath": "deploy/release/offline_signing/P4-ADR-03-AMENDMENT-B0089DD3-PROPOSAL.md",
+    "sha256": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97",
+    "links_normative_adr_relpath": "docs/p4/P4-ADR-03-ci-registry-and-promotion.md"
+  },
+  "candidate": {
+    "source_commit_sha": "cca2d911d3e4903c84052870c46dacbc333daa51",
+    "root_tree_sha": "ef2815aa7cfb7d8356642288622b4cd5b5ae991b",
+    "apps_tree_sha": "9ef72338137eea0b5842a532a230feee86e8332b",
+    "crm_cskh_tree_sha": "320a84f3d972d89d8f89336984db93790c88e01c",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:b0089dd37ebebfdb142335298304c653e80e9be43d53c0ce4fc9c6318818684e",
+    "oci_config_image_id": "sha256:ab0406865f0d3d2aa37e6c1a79cb8e28a896bd50bc1192fa1d571e8400e8bd78",
+    "key_id": "cskh-prod-ed25519-20261119",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "official_public_key_pem_sha256": "6354f031f1128495f06227e21a0afe9bdba7d33c6f42487841ba7e6b53edd308"
+  },
+  "proposed_release_metadata": {
+    "proposal_status": "PROPOSED",
+    "release_id": "crm-cskh-20261203-001",
+    "release_id_status": "PROPOSED",
+    "release_id_basis": "First formal P4 release candidate built directly on merged main SHA cca2d911d3e4903c84052870c46dacbc333daa51 on 2026-12-03 (GitHub Actions Run 47058824991).",
+    "previous_release_id_input": "",
+    "previous_release_id_manifest": null,
+    "previous_release_id_status": "PROPOSED",
+    "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
+    "initial_go_live_asserted": false,
+    "previous_release_id_basis": {
+      "repository": "nobita6986/new-crm",
+      "git_tags_count": 0,
+      "github_releases_count": 0,
+      "p4_release_workflow_runs_count": 0,
+      "p4_production_workflow_runs_count": 0,
+      "prior_signed_p4_production_candidate_exists": false,
+      "summary": "Verified 0 Git tags, 0 GitHub Releases, and 0 workflow runs of p4-release.yml / p4-production.yml on nobita6986/new-crm as of 2026-12-03; no prior production_candidate manifest has ever been signed with cskh-prod-ed25519-20261119 (the existing pre-P4 live instance is outside the signed P4 manifest chain)."
+    },
+    "deploy_to_staging": false,
+    "environment_scope": "production_candidate",
+    "migration_revision": "crm_cskh.patches.v6_0.marketing_crm_lifecycle",
+    "kpi_formula_version": "cskh-metrics-v2",
+    "build_url": "https://github.com/nobita6986/new-crm/actions/runs/47058824991",
+    "test_report_url": "https://github.com/nobita6986/new-crm/actions/runs/47058824991"
+  },
+  "bundle_state": {
+    "bundle_dir": "deploy/release/offline_signing/bundles/b0089dd3",
+    "core_files_expected_when_signed": 12,
+    "public_inputs_count": 9,
+    "public_inputs_sums_sha256": "2bc48eeeb86e6d90509ac8965ee9d048f55e7f8ab78677199eb41c4c7ea3be5a",
+    "signed_ceremony_files_present": false,
+    "final_signed_bundle_sums_sha256": null
+  },
+  "governance_annex_state": {
+    "annex_dir": "deploy/release/offline_signing/governance/b0089dd3",
+    "annex_json_files_expected_when_sealed": 4,
+    "annex_sealed": false,
+    "governance_annex_sums_sha256": null,
+    "owner_approval_sha256": null,
+    "custody_acceptance_sha256": null,
+    "ceremony_receipt_sha256": null,
+    "t1c_verification_sha256": null,
+    "authorized_owner_identity": null,
+    "authorized_operator_identity": null
+  },
+  "pre_ceremony_staging_state": {
+    "staging_dir": "deploy/release/offline_signing/pre_ceremony_staging/b0089dd3",
+    "staging_phase": "STAGE_1_PRE_SIGNING_DOSSIER_AND_TEMPLATES",
+    "staged_files_present": true,
+    "unsigned_manifest_prepared": true,
+    "owner_approval_template_prepared": true,
+    "custody_acceptance_template_prepared": true,
+    "owner_decision_issued": false,
+    "human_role_confirmation_issued": false,
+    "deploy_to_staging": false,
+    "authority_anchors_self_asserted": false,
+    "key_access_authorized_now": false,
+    "signing_authorized_now": false,
+    "awaiting_t1c_independent_verification_and_anchors": true
+  },
+  "custody_and_isolation_disclosures": {
+    "ci_mode": "verify-only (contents: read, zero signing keys, zero privileged secrets)",
+    "selected_custody_mode": null,
+    "same_machine_acl_or_dpapi_is_independent_backup": false,
+    "local_acl_signing_equals_hsm_or_registry_build": false,
+    "retain_existing_key_material": true,
+    "plaintext_pem_deletion_authorized": false,
+    "deploy_to_staging": false,
+    "missing_preconditions_before_signing": [
+      "Candidate-scoped System_Owner / T0 pre-signing decision approving P4-ADR-03-AMENDMENT-B0089DD3, proposed release_id=crm-cskh-20261203-001, previous_release_id=null, deploy_to_staging=false, custodian/signer identities, and custody mode.",
+      "Authentic human confirmation from the appointed Key Custodian / Offline Signer completing custody-and-operator-acceptance.json for cca2d911 / b0089dd3.",
+      "Independent T1C pre-signing review and issuance of out-of-band trust anchors before any key access or signing ceremony."
+    ],
+    "g04_status_changed": false,
+    "g23_verdict": "NO-GO"
+  }
+}
