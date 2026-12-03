@@ -576,7 +576,8 @@ class WorkerOverviewHostTests(unittest.TestCase):
             "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card",
             "#care-accept-staff table.mkt-staff-table tbody tr[data-staff-user]",
             "assert_v6_dom_matches_sql(",
-            "assert forbidden_bod_tok not in bod_dom_text",
+            "assert_bod_v6_payload_zero_task_and_record_leaks(",
+            "assert_bod_dom_zero_task_and_record_leaks(",
             "marketing_only_stale_verified",
             "marketing_only_initial_error_honest",
         ):
@@ -1146,6 +1147,264 @@ async function runScenario({ caps, failInitial, failMarketingInitial, fallbackMo
         self.assertEqual(v6_staff_a["active_now"], 57)
         self.assertEqual(v6_staff_a["uncontacted_now"], 46)
         self.assertEqual(v6_staff_a["dnc_excl"], 3)
+
+    def test_f_p4_wc_taskid_01_field_and_link_checks_accept_dates_counts_and_reject_task_leaks(
+        self,
+    ):
+        """F-P4-WC-TASKID-01: Phase B & Phase C verify BOD zero-leak via structured fields/links, accepting valid dates & counts."""
+        import copy
+
+        verifier_path = (
+            Path(__file__).resolve().parent / "verify_worker_care_integration.py"
+        )
+        spec_v = importlib.util.spec_from_file_location(
+            "verify_worker_care_integration", verifier_path
+        )
+        mod_v = importlib.util.module_from_spec(spec_v)
+        assert spec_v.loader is not None
+        spec_v.loader.exec_module(mod_v)
+
+        forbidden_tokens = (
+            "CRM-LEAD-",
+            "WKR-",
+            "09170010",
+            "+849170010",
+            "a1b2c3d4e5",
+            "Công nhân Đặc Biệt",
+            "Người lao động Mẫu",
+            "/cskh/work-item",
+        )
+
+        # 1. Valid BOD payload & DOM with autoincrement `sample_task_id == "3"` and matching dates/counts MUST PASS
+        valid_payload = {
+            "overview": {
+                "allow_pii": False,
+                "as_of": "2026-12-03 03:17:03",
+                "filters": {"date_from": "2026-11-04", "date_to": "2026-12-03"},
+                "summary_cards": {
+                    "active_cycles_now": {"value": 71},
+                    "uncontacted_active_cycles_now": {"value": 57},
+                    "contact_logs_in_period": {"value": 13},
+                    "tasks_overdue_now": {"value": 3},
+                },
+                "per_cskh_rows": [
+                    {
+                        "staff_user": "staff.a@mock.local",
+                        "active_cycles_now": 57,
+                        "tasks_overdue_now": 3,
+                    }
+                ],
+                "recent_contact_logs": [
+                    {
+                        "row_index": 1,
+                        "worker_code": None,
+                        "lead": None,
+                        "work_item": None,
+                        "attempt_id": None,
+                        "task_id": None,
+                        "worker_name": None,
+                        "primary_phone": None,
+                        "occurred_at": "2026-12-03 02:30:03",
+                    },
+                    {
+                        "row_index": 3,
+                        "worker_code": None,
+                        "lead": None,
+                        "work_item": None,
+                        "attempt_id": None,
+                        "task_id": None,
+                        "worker_name": None,
+                        "primary_phone": None,
+                        "occurred_at": "2026-12-03 03:00:00",
+                    },
+                ],
+            },
+            "drilldowns": {
+                "tasks_overdue_now": {
+                    "allow_pii": False,
+                    "total": 3,
+                    "items": [
+                        {
+                            "row_index": 1,
+                            "worker_code": None,
+                            "lead": None,
+                            "work_item": None,
+                            "attempt_id": None,
+                            "task_id": None,
+                            "due_date": "2026-12-02 01:03:00",
+                            "task_status": "Todo",
+                            "confirmed_workdays": 0,
+                        },
+                        {
+                            "row_index": 3,
+                            "worker_code": None,
+                            "lead": None,
+                            "work_item": None,
+                            "attempt_id": None,
+                            "task_id": None,
+                            "due_date": "2026-12-03 00:03:00",
+                            "task_status": "Todo",
+                            "confirmed_workdays": 3,
+                        },
+                    ],
+                }
+            },
+        }
+        mod_v.assert_bod_v6_payload_zero_task_and_record_leaks(
+            valid_payload,
+            sample_task_id="3",
+            forbidden_tokens=forbidden_tokens,
+        )
+
+        valid_dom_text = (
+            "Ngày lịch: 03/12/2026 · Cập nhật: 2026-12-03 10:17:03 · "
+            "Đang chăm: 71 · Lượt chăm sóc: 13 · Trễ hẹn: 3 · #1 · #2 · #3 · 3 ngày công"
+        )
+        valid_overview_html = (
+            '<div id="care-acceptance-card">'
+            '<svg viewBox="0 0 640 250"><line stroke-dasharray="3 3" x1="42" y1="205"></line></svg>'
+            '<table><tbody><tr><td class="cskh-mono">#1</td><td>3 ngày công</td></tr>'
+            '<tr><td class="cskh-mono">#3</td><td>2026-12-03</td></tr></tbody></table>'
+            '<a href="/cskh/sla-operations">Xem báo cáo SLA</a>'
+            '<a href="/cskh/progress">Xem tiến độ</a>'
+            "</div>"
+        )
+        valid_hrefs = ["/cskh", "/cskh/sla-operations", "/cskh/progress"]
+        valid_attrs = [
+            {
+                "tag": "a",
+                "attr": "href",
+                "value": "/cskh/sla-operations",
+                "isNav": True,
+            },
+            {"tag": "a", "attr": "href", "value": "/cskh/progress", "isNav": True},
+        ]
+        mod_v.assert_bod_dom_zero_task_and_record_leaks(
+            dom_text=valid_dom_text,
+            overview_html=valid_overview_html,
+            hrefs=valid_hrefs,
+            nav_and_data_attrs=valid_attrs,
+            sample_task_id="3",
+            forbidden_tokens=forbidden_tokens,
+        )
+
+        # 2. Phase B MUST detect any `task_id` / callback-task field or task route leaked to BOD
+        for field_name, leaked_val in (
+            ("task_id", "3"),
+            ("task_id", 3),
+            ("open_callback_task", "3"),
+            ("callback_task", "3"),
+            ("followup_task", "TASK-99"),
+        ):
+            bad_payload = copy.deepcopy(valid_payload)
+            bad_payload["drilldowns"]["tasks_overdue_now"]["items"][0][field_name] = (
+                leaked_val
+            )
+            with self.assertRaises(
+                AssertionError, msg=f"Missed {field_name}={leaked_val!r}"
+            ):
+                mod_v.assert_bod_v6_payload_zero_task_and_record_leaks(
+                    bad_payload,
+                    sample_task_id="3",
+                    forbidden_tokens=forbidden_tokens,
+                )
+
+        for leaked_link in (
+            "/crm/tasks/3",
+            "/crm/tasks",
+            "/app/crm-task/3",
+            "/app/todo/3",
+            "/cskh/callbacks?task_id=3",
+            "/cskh?callback_task=3",
+        ):
+            bad_link_payload = copy.deepcopy(valid_payload)
+            bad_link_payload["drilldowns"]["tasks_overdue_now"]["items"][0][
+                "action_url"
+            ] = leaked_link
+            with self.assertRaises(
+                AssertionError, msg=f"Missed payload link {leaked_link!r}"
+            ):
+                mod_v.assert_bod_v6_payload_zero_task_and_record_leaks(
+                    bad_link_payload,
+                    sample_task_id="3",
+                    forbidden_tokens=forbidden_tokens,
+                )
+
+        # 3. Phase C MUST detect any task link, query param, or data-task attribute leaked in BOD DOM
+        for bad_href in (
+            "/crm/tasks/3",
+            "/crm/tasks",
+            "http://worker-care-e2e.localhost:18080/crm/tasks/3",
+            "/app/crm-task/3",
+            "/app/todo/3",
+            "/cskh/callbacks",
+            "/cskh?task_id=3",
+        ):
+            with self.assertRaises(AssertionError, msg=f"Missed DOM href {bad_href!r}"):
+                mod_v.assert_bod_dom_zero_task_and_record_leaks(
+                    dom_text=valid_dom_text,
+                    overview_html=valid_overview_html,
+                    hrefs=[*valid_hrefs, bad_href],
+                    nav_and_data_attrs=valid_attrs,
+                    sample_task_id="3",
+                    forbidden_tokens=forbidden_tokens,
+                )
+
+        with self.assertRaises(AssertionError):
+            mod_v.assert_bod_dom_zero_task_and_record_leaks(
+                dom_text=valid_dom_text,
+                overview_html=valid_overview_html,
+                hrefs=valid_hrefs,
+                nav_and_data_attrs=[
+                    *valid_attrs,
+                    {
+                        "tag": "tr",
+                        "attr": "data-task-id",
+                        "value": "3",
+                        "isNav": False,
+                    },
+                ],
+                sample_task_id="3",
+                forbidden_tokens=forbidden_tokens,
+            )
+
+        with self.assertRaises(AssertionError):
+            mod_v.assert_bod_dom_zero_task_and_record_leaks(
+                dom_text=valid_dom_text,
+                overview_html=valid_overview_html
+                + '<tr data-task-id="3"><td>#3</td></tr>',
+                hrefs=valid_hrefs,
+                nav_and_data_attrs=valid_attrs,
+                sample_task_id="3",
+                forbidden_tokens=forbidden_tokens,
+            )
+
+        with self.assertRaises(AssertionError):
+            mod_v.assert_bod_dom_zero_task_and_record_leaks(
+                dom_text=valid_dom_text,
+                overview_html=valid_overview_html,
+                hrefs=valid_hrefs,
+                nav_and_data_attrs=[
+                    *valid_attrs,
+                    {
+                        "tag": "button",
+                        "attr": "onclick",
+                        "value": "window.location.href='/crm/tasks/3'",
+                        "isNav": True,
+                    },
+                ],
+                sample_task_id="3",
+                forbidden_tokens=forbidden_tokens,
+            )
+
+        # 4. Guardrail: short numeric tokens (`"3"`, `"0917"`) are rejected as substring probes
+        for bad_numeric_tok in ("3", "0917"):
+            with self.assertRaises(AssertionError):
+                mod_v.assert_bod_v6_payload_zero_task_and_record_leaks(
+                    valid_payload,
+                    sample_task_id="3",
+                    forbidden_tokens=(*forbidden_tokens, bad_numeric_tok),
+                )
 
 
 if __name__ == "__main__":

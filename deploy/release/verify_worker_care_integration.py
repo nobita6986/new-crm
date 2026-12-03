@@ -74,6 +74,253 @@ SUITE_MODULES: tuple[tuple[str, str], ...] = (
     ("crm_cskh.tests.test_ui_p3_pages_and_context", "junit-ui"),
 )
 
+BOD_REDACTED_TASK_FIELDS: frozenset[str] = frozenset(
+    {
+        "task_id",
+        "open_callback_task",
+        "callback_task",
+        "followup_task",
+        "cskh_completed_attempt",
+        "task",
+        "crm_task",
+        "todo",
+        "todo_id",
+    }
+)
+
+BOD_REDACTED_RECORD_ID_FIELDS: frozenset[str] = frozenset(
+    {
+        "worker_code",
+        "lead",
+        "lead_id",
+        "work_item",
+        "work_item_id",
+        "attempt_id",
+        "worker_name",
+        "display_name",
+        "primary_phone",
+        "national_phone",
+        "mobile_no",
+        "phone",
+        *BOD_REDACTED_TASK_FIELDS,
+    }
+)
+
+BOD_FORBIDDEN_DOM_DATA_ATTRS: tuple[str, ...] = (
+    "data-task-id",
+    "data-task",
+    "data-callback-task",
+    "data-followup-task",
+    "data-open-callback-task",
+    "data-todo-id",
+    "data-work-item",
+    "data-work-item-id",
+    "data-lead",
+    "data-lead-id",
+    "data-attempt-id",
+    "data-worker-code",
+)
+
+BOD_FORBIDDEN_HREF_PREFIXES: tuple[str, ...] = (
+    "/cskh/callbacks",
+    "/cskh/my-customers",
+    "/cskh/work-item",
+    "/crm",
+    "/app/crm-task",
+    "/app/todo",
+    "/desk",
+)
+
+BOD_FORBIDDEN_TASK_LINK_RE = re.compile(
+    r"(?i)(?:"
+    r"/crm/tasks(?:/|\?|#|$|[\"'&\s])"
+    r"|/app/(?:crm-task|todo)(?:/|\?|#|$|[\"'&\s])"
+    r"|/cskh/(?:callbacks|my-customers|work-item)(?:/|\?|#|$|[\"'&\s])"
+    r"|(?:[?&]|&amp;)(?:task_id|callback_task|followup_task|open_callback_task|todo_id|work_item|work_item_id|lead|lead_id|worker_code|attempt_id)="
+    r"|\bdoctype=(?:crm(?:\+|%20|\s+)task|todo)\b"
+    r"|\bdata-(?:task-id|task|callback-task|followup-task|open-callback-task|todo-id|work-item|work-item-id|lead|lead-id|attempt-id|worker-code)\s*="
+    r")"
+)
+
+BOD_DOM_AUDIT_JS = """
+() => {
+  const root = document.querySelector('#care-overview') || document.body;
+  const hrefs = Array.from(document.querySelectorAll('a[href], area[href]'))
+    .map(el => el.getAttribute('href') || '');
+  const dataAttrs = [
+    'data-task-id',
+    'data-task',
+    'data-callback-task',
+    'data-followup-task',
+    'data-open-callback-task',
+    'data-todo-id',
+    'data-work-item',
+    'data-work-item-id',
+    'data-lead',
+    'data-lead-id',
+    'data-attempt-id',
+    'data-worker-code',
+  ];
+  const navAttrs = ['href', 'data-href', 'data-url', 'data-route', 'formaction', 'onclick'];
+  const navAndDataAttrs = [];
+  for (const el of Array.from(root.querySelectorAll('*'))) {
+    for (const attr of dataAttrs) {
+      if (el.hasAttribute(attr)) {
+        navAndDataAttrs.push({
+          tag: el.tagName.toLowerCase(),
+          attr,
+          value: el.getAttribute(attr) || '',
+          isNav: false,
+        });
+      }
+    }
+    for (const navAttr of navAttrs) {
+      const val = el.getAttribute(navAttr);
+      if (val !== null && val !== '') {
+        navAndDataAttrs.push({
+          tag: el.tagName.toLowerCase(),
+          attr: navAttr,
+          value: val,
+          isNav: true,
+        });
+      }
+    }
+  }
+  return { hrefs, navAndDataAttrs };
+}
+"""
+
+
+def _assert_non_numeric_bod_tokens(
+    forbidden_tokens: tuple[str, ...] | list[str],
+) -> list[str]:
+    cleaned: list[str] = []
+    for raw_tok in forbidden_tokens:
+        tok = str(raw_tok)
+        assert tok != "", "Forbidden BOD token must not be empty"
+        assert not (tok.isdigit() and len(tok) < 8), (
+            f"Short numeric token {tok!r} collides with valid dates/counts; "
+            "verify record/task IDs via structured fields and links instead"
+        )
+        cleaned.append(tok)
+    return cleaned
+
+
+def _assert_url_free_of_bod_record_links(raw_url: str, *, context: str) -> None:
+    val = str(raw_url or "").strip()
+    if not val:
+        return
+    parsed = urllib.parse.urlsplit(val)
+    norm_path = parsed.path or ""
+    for prefix in BOD_FORBIDDEN_HREF_PREFIXES:
+        assert not val.startswith(prefix) and not norm_path.startswith(prefix), (
+            f"{context} leaked forbidden route {val!r} (matched {prefix!r})"
+        )
+    match = BOD_FORBIDDEN_TASK_LINK_RE.search(val)
+    assert match is None, (
+        f"{context} leaked forbidden task/record link {val!r} (matched {match.group(0)!r})"
+    )
+    if parsed.query:
+        q_keys = set(urllib.parse.parse_qs(parsed.query, keep_blank_values=True))
+        leaked_q = sorted(q_keys & BOD_REDACTED_RECORD_ID_FIELDS)
+        assert not leaked_q, (
+            f"{context} leaked record/task query parameters {leaked_q} in {val!r}"
+        )
+
+
+def assert_bod_v6_payload_zero_task_and_record_leaks(
+    payload_bundle: object,
+    *,
+    sample_task_id: str,
+    forbidden_tokens: tuple[str, ...] | list[str],
+) -> None:
+    """F-P4-WC-TASKID-01 (Phase B): Verify BOD server payloads via structured fields & links."""
+    task_id_str = str(sample_task_id or "").strip()
+    assert task_id_str != "", "sample_task_id must be non-empty"
+    tokens = _assert_non_numeric_bod_tokens(forbidden_tokens)
+
+    def _walk(node: object, path: str) -> None:
+        if isinstance(node, dict):
+            if "allow_pii" in node:
+                assert node["allow_pii"] is False, (
+                    f"BOD payload allow_pii must be False at {path}: {node['allow_pii']!r}"
+                )
+            for key, val in node.items():
+                key_s = str(key)
+                child_path = f"{path}.{key_s}"
+                if key_s in BOD_REDACTED_RECORD_ID_FIELDS:
+                    assert val is None, (
+                        f"BOD v6 server payload leaked field {child_path}={val!r} "
+                        f"(sample_task_id={task_id_str!r})"
+                    )
+                key_match = BOD_FORBIDDEN_TASK_LINK_RE.search(key_s)
+                assert key_match is None, (
+                    f"BOD v6 server payload leaked task/record link key {child_path}"
+                )
+                _walk(val, child_path)
+        elif isinstance(node, (list, tuple)):
+            for idx, item in enumerate(node):
+                _walk(item, f"{path}[{idx}]")
+        elif isinstance(node, str):
+            match = BOD_FORBIDDEN_TASK_LINK_RE.search(node)
+            assert match is None, (
+                f"BOD v6 server payload leaked task/record link at {path}: {node!r}"
+            )
+            if node.startswith(("/", "http://", "https://")) or "?" in node:
+                _assert_url_free_of_bod_record_links(
+                    node, context=f"BOD v6 server payload ({path})"
+                )
+
+    _walk(payload_bundle, "$")
+
+    bod_v6_dump = json.dumps(payload_bundle, ensure_ascii=False)
+    for bod_forbidden in tokens:
+        assert bod_forbidden not in bod_v6_dump, (
+            f"BOD v6 server payload leaked {bod_forbidden!r}"
+        )
+
+
+def assert_bod_dom_zero_task_and_record_leaks(
+    *,
+    dom_text: str,
+    overview_html: str,
+    hrefs: list[str] | tuple[str, ...],
+    nav_and_data_attrs: list[dict[str, object]] | tuple[dict[str, object], ...] = (),
+    sample_task_id: str,
+    forbidden_tokens: tuple[str, ...] | list[str],
+) -> None:
+    """F-P4-WC-TASKID-01 (Phase C): Verify BOD DOM via links/data-attributes & non-numeric tokens."""
+    task_id_str = str(sample_task_id or "").strip()
+    assert task_id_str != "", "sample_task_id must be non-empty"
+    tokens = _assert_non_numeric_bod_tokens(forbidden_tokens)
+
+    for href in hrefs:
+        _assert_url_free_of_bod_record_links(str(href or ""), context="BOD DOM a[href]")
+
+    forbidden_data_attr_set = frozenset(BOD_FORBIDDEN_DOM_DATA_ATTRS)
+    for entry in nav_and_data_attrs:
+        attr_name = str(entry.get("attr") or "").lower()
+        attr_val = str(entry.get("value") or "")
+        tag_name = str(entry.get("tag") or "element")
+        if attr_name in forbidden_data_attr_set or not entry.get("isNav", True):
+            raise AssertionError(
+                f"BOD DOM leaked forbidden record/task attribute <{tag_name} {attr_name}={attr_val!r}> "
+                f"(sample_task_id={task_id_str!r})"
+            )
+        _assert_url_free_of_bod_record_links(
+            attr_val, context=f"BOD DOM <{tag_name} {attr_name}>"
+        )
+
+    for label, surface in (("BOD DOM text", dom_text), ("BOD DOM HTML", overview_html)):
+        link_match = BOD_FORBIDDEN_TASK_LINK_RE.search(surface)
+        assert link_match is None, (
+            f"{label} leaked task/record link or attribute {link_match.group(0)!r}"
+        )
+        for forbidden_bod_tok in tokens:
+            assert forbidden_bod_tok not in surface, (
+                f"{label} leaked {forbidden_bod_tok!r}"
+            )
+
 
 def run_cmd(
     args: list[str],
@@ -3246,11 +3493,10 @@ def run_playwright_browser_e2e(
                     bod_drill_first_cols,
                 )
 
-            bod_dom_text = bod_page.locator("body").inner_text()
-            bod_overview_html = bod_page.locator("#care-overview").inner_html()
-            for forbidden_bod_tok in (
+            bod_forbidden_dom_tokens = (
                 primary_phone,
-                "0917",
+                "09170010",
+                "+849170010",
                 primary_lead_id,
                 seeded_wcode_lead_id,
                 seeded_wcode_val,
@@ -3262,25 +3508,52 @@ def run_playwright_browser_e2e(
                 seeded_wcode_wi_id,
                 null_wcode_wi_id,
                 sample_attempt_id,
-                sample_overdue_task_id,
                 "Công nhân Đặc Biệt",
                 "Người lao động Mẫu",
                 "/cskh/work-item",
-            ):
-                assert forbidden_bod_tok not in bod_dom_text, (
-                    f"BOD DOM text leaked {forbidden_bod_tok!r}"
-                )
-                assert forbidden_bod_tok not in bod_overview_html, (
-                    f"BOD DOM HTML leaked {forbidden_bod_tok!r}"
-                )
-            bod_hrefs = bod_page.evaluate(
-                "() => Array.from(document.querySelectorAll('#care-overview a[href]')).map(a => a.getAttribute('href'))"
             )
-            for href in bod_hrefs:
-                assert not href.startswith("/cskh/callbacks"), href
-                assert not href.startswith("/cskh/my-customers"), href
-                assert not href.startswith("/cskh/work-item"), href
-                assert not href.startswith("/crm"), href
+            bod_dom_audit_logs = bod_page.evaluate(BOD_DOM_AUDIT_JS)
+            assert_bod_dom_zero_task_and_record_leaks(
+                dom_text=bod_page.locator("body").inner_text(),
+                overview_html=bod_page.locator("#care-overview").inner_html(),
+                hrefs=bod_dom_audit_logs["hrefs"],
+                nav_and_data_attrs=bod_dom_audit_logs["navAndDataAttrs"],
+                sample_task_id=sample_overdue_task_id,
+                forbidden_tokens=bod_forbidden_dom_tokens,
+            )
+
+            # Switch BOD drilldown directly to `tasks_overdue_now` (`Trễ hẹn gọi lại`) and verify
+            # anonymous `#1, #2, ...` rows plus zero task_id attributes/links in live DOM (F-P4-WC-TASKID-01)
+            bod_page.locator(
+                "#mkt-drilldown-card .mkt-drill-pill", has_text="Trễ hẹn gọi lại"
+            ).click()
+            bod_page.locator(
+                "#mkt-drilldown-card .mkt-drill-pill.is-active",
+                has_text="Trễ hẹn gọi lại",
+            ).wait_for(state="visible", timeout=15000)
+            bod_page.locator("#mkt-drilldown-card tbody tr").first.wait_for(
+                state="visible", timeout=15000
+            )
+            bod_overdue_first_cols = bod_page.evaluate(
+                """() => Array.from(document.querySelectorAll('#mkt-drilldown-card tbody tr'))
+                  .map(tr => (tr.querySelector('td')?.textContent || '').trim())"""
+            )
+            assert len(bod_overdue_first_cols) >= 2, bod_overdue_first_cols
+            for idx_pos, first_cell in enumerate(bod_overdue_first_cols, start=1):
+                assert first_cell == f"#{idx_pos}", (
+                    idx_pos,
+                    first_cell,
+                    bod_overdue_first_cols,
+                )
+            bod_dom_audit_overdue = bod_page.evaluate(BOD_DOM_AUDIT_JS)
+            assert_bod_dom_zero_task_and_record_leaks(
+                dom_text=bod_page.locator("body").inner_text(),
+                overview_html=bod_page.locator("#care-overview").inner_html(),
+                hrefs=bod_dom_audit_overdue["hrefs"],
+                nav_and_data_attrs=bod_dom_audit_overdue["navAndDataAttrs"],
+                sample_task_id=sample_overdue_task_id,
+                forbidden_tokens=bod_forbidden_dom_tokens,
+            )
             snap(
                 bod_page,
                 "08-frappe-real-desktop-bod-overview.png",
@@ -3708,31 +3981,29 @@ def run_phase_b_and_c_reconcile_and_browser(
                 assert bod_item.get("worker_name") is None, bod_item
                 assert bod_item.get("primary_phone") is None, bod_item
 
-            bod_v6_dump = json.dumps(
+            assert_bod_v6_payload_zero_task_and_record_leaks(
                 {"overview": bod_v6_ov, "drilldowns": bod_drill_payloads},
-                ensure_ascii=False,
+                sample_task_id=sample_overdue_task_id,
+                forbidden_tokens=(
+                    "CRM-LEAD-",
+                    "WKR-",
+                    seeded_wcode_lead_id,
+                    seeded_wcode_val,
+                    seeded_wcode_wi_id,
+                    null_wcode_lead_id,
+                    null_wcode_fallback,
+                    null_wcode_wi_id,
+                    str(seeded["primary_lead_id"]),
+                    str(seeded["primary_work_item_id"]),
+                    str(seeded["primary_phone"]),
+                    sample_attempt_id,
+                    "09170010",
+                    "+849170010",
+                    "Công nhân Đặc Biệt",
+                    "Người lao động Mẫu",
+                    "/cskh/work-item",
+                ),
             )
-            for bod_forbidden in (
-                "CRM-LEAD-",
-                "WKR-",
-                seeded_wcode_lead_id,
-                seeded_wcode_val,
-                seeded_wcode_wi_id,
-                null_wcode_lead_id,
-                null_wcode_fallback,
-                null_wcode_wi_id,
-                str(seeded["primary_lead_id"]),
-                str(seeded["primary_work_item_id"]),
-                str(seeded["primary_phone"]),
-                sample_attempt_id,
-                sample_overdue_task_id,
-                "0917",
-                "Công nhân Đặc Biệt",
-                "Người lao động Mẫu",
-            ):
-                assert bod_forbidden not in bod_v6_dump, (
-                    f"BOD v6 server payload leaked {bod_forbidden!r}"
-                )
 
             # BOD search-oracle probe by hidden IDs must return 0 matches
             for probe_q in (
