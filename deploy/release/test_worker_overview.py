@@ -575,9 +575,10 @@ class WorkerOverviewHostTests(unittest.TestCase):
             "#care-acceptance-card",
             "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card",
             "#care-accept-staff table.mkt-staff-table tbody tr[data-staff-user]",
-            "assert primary_phone not in bod_dom_text",
-            "assert primary_lead_id not in bod_dom_text",
-            'assert "Công nhân Đặc Biệt" not in bod_dom_text',
+            "assert_v6_dom_matches_sql(",
+            "assert forbidden_bod_tok not in bod_dom_text",
+            "marketing_only_stale_verified",
+            "marketing_only_initial_error_honest",
         ):
             self.assertIn(required_tok, verify_py)
 
@@ -638,6 +639,7 @@ function makeNode(tag, attrs = {}) {
       return child;
     },
     remove() {},
+    scrollIntoView() {},
     addEventListener(ev, fn) {
       (this.listeners[ev] = this.listeners[ev] || []).push(fn);
     },
@@ -655,7 +657,7 @@ function makeNode(tag, attrs = {}) {
   return node;
 }
 
-async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodCheck }) {
+async function runScenario({ caps, failInitial, failMarketingInitial, fallbackModeInitial, summaryCards, perStaffRows, bodCheck }) {
   const byId = {};
   const addEl = (tag, id, hidden = false) => {
     const n = makeNode(tag, { id, hidden });
@@ -698,6 +700,9 @@ async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodC
   bottom.appendChild(addEl('p', 'care-sla', false));
 
   let failMode = Boolean(failInitial);
+  let failMarketingPrimary = Boolean(failMarketingInitial);
+  let failMarketingFallback = fallbackModeInitial || false;
+  let workerOverview200Count = 0;
   const cskh = {
     capabilities: () => caps,
     t: (s) => s,
@@ -728,6 +733,7 @@ async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodC
         throw err;
       }
       if (ep === 'crm_cskh.api.worker_overview.get_overview') {
+        workerOverview200Count += 1;
         return {
           scope: caps.bod || caps.admin ? 'all' : (caps.leader ? 'team' : 'self'),
           as_of: '2026-12-02T23:00:00+07:00',
@@ -741,15 +747,56 @@ async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodC
         };
       }
       if (ep === 'crm_cskh.api.marketing_crm.get_cskh_overview') {
+        if (failMarketingPrimary) {
+          const err = new Error('Simulated marketing primary outage');
+          err.status = 500;
+          throw err;
+        }
         return {
           allow_pii: Boolean(caps.pii),
-          summary_cards: summaryCards,
+          summary_cards: Object.fromEntries(Object.entries(summaryCards).map(([k, v]) => [k, { value: v }])),
           cycle_conversion: { total_cycles_opened: summaryCards.cycles_opened_in_period, placed_count: 0, cycles_reached_gt7d: 0, still_in_progress_cycles: summaryCards.active_cycles_now },
           per_cskh_rows: perStaffRows,
           by_source_rows: [{ source_group: 'facebook_ads', cycles_opened: 10, interviews_scheduled: 0, placements: 0, milestones_gt7d: 0 }],
           upcoming_interviews: [],
           workday_monitoring_list: [],
-          recent_contact_logs: bodCheck ? [{ worker_code: 'WKR-ANON-01', worker_name: null, primary_phone: null, attempt_note: null, attributed_user: 'staff.a@mock.local', worker_stage: 'consulting' }] : [],
+          recent_contact_logs: bodCheck
+            ? [
+                { row_index: 1, worker_code: null, lead: null, work_item: null, attempt_id: null, worker_name: null, primary_phone: null, attempt_note: null, attributed_user: 'staff.a@mock.local', worker_stage: 'consulting' },
+                { row_index: 2, worker_code: null, lead: null, work_item: null, attempt_id: null, worker_name: null, primary_phone: null, attempt_note: null, attributed_user: 'staff.a@mock.local', worker_stage: 'new_contact' },
+              ]
+            : [],
+        };
+      }
+      if (ep === 'crm_cskh.api.worker_marketing_ui.marketing_overview') {
+        if (failMarketingFallback === 'throw') {
+          const err = new Error('Simulated marketing fallback outage');
+          err.status = 500;
+          throw err;
+        }
+        if (failMarketingFallback === 'invalid') {
+          return {};
+        }
+        return {
+          allow_pii: Boolean(caps.pii),
+          current_stock: { active_cycles: summaryCards.active_cycles_now, uncontacted_cycles: summaryCards.uncontacted_active_cycles_now, due_overdue_tasks: summaryCards.tasks_overdue_now || 0 },
+          in_period: { cycles_opened_in_period: summaryCards.cycles_opened_in_period, distinct_workers_contacted: summaryCards.distinct_workers_contacted_in_period || 0, recorded_attempts: summaryCards.contact_logs_in_period || 0 },
+          cohort_retention: { total_placed_n: 0 },
+          per_staff: (perStaffRows || []).map(r => ({ user: r.staff_user, full_name: r.staff_name || r.staff_user, active_cycles: r.active_cycles_now, uncontacted_cycles: r.uncontacted_active_cycles_now || 0, cycles_opened: r.cycles_opened_in_period || 0, recorded_attempts: r.contact_logs_in_period || 0 })),
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_marketing_drilldown') {
+        return {
+          allow_pii: Boolean(caps.pii),
+          total: 2,
+          page: 1,
+          page_size: 20,
+          items: bodCheck
+            ? [
+                { row_index: 1, worker_code: null, lead: null, work_item: null, attempt_id: null, worker_stage: 'consulting', cycle_source_group: 'facebook_ads', confirmed_workdays: 0 },
+                { row_index: 2, worker_code: null, lead: null, work_item: null, attempt_id: null, worker_stage: 'new_contact', cycle_source_group: 'tiktok_ads', confirmed_workdays: 0 },
+              ]
+            : [],
         };
       }
       if (ep === 'crm_cskh.api.marketing_crm.get_placement_cohort_report') {
@@ -789,74 +836,137 @@ async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodC
     Array,
   });
   await new Promise(r => setTimeout(r, 30));
-  return { byId, root, setFail: (v) => { failMode = v; } };
+  return {
+    byId,
+    root,
+    getWorkerOverview200Count: () => workerOverview200Count,
+    setFail: (v) => { failMode = v; },
+    setMarketingFail: (p, fb) => { failMarketingPrimary = p; failMarketingFallback = fb; },
+  };
 }
 
 (async () => {
-  // 1. Staff desktop + refresh stale retention
+  // 1. Staff desktop (DNC-filtered v6 numbers: 57 active, 46 uncontacted) + Marketing-only refresh failure + Full refresh failure
   const st = await runScenario({
     caps: { pii: true, staff: true },
     failInitial: false,
-    summaryCards: { active_cycles_now: 60, uncontacted_active_cycles_now: 49, cycles_opened_in_period: 60, distinct_workers_contacted_in_period: 11, contact_logs_in_period: 11, tasks_overdue_now: 2 },
-    perStaffRows: [{ staff_user: 'staff.a@mock.local', staff_name: 'Staff A', active_cycles_now: 60, uncontacted_active_cycles_now: 49, cycles_opened_in_period: 60, contact_logs_in_period: 11, tasks_overdue_now: 2 }],
+    summaryCards: { active_cycles_now: 57, uncontacted_active_cycles_now: 46, cycles_opened_in_period: 60, distinct_workers_contacted_in_period: 11, contact_logs_in_period: 11, tasks_overdue_now: 2 },
+    perStaffRows: [{ staff_user: 'staff.a@mock.local', staff_name: 'Staff A', active_cycles_now: 57, uncontacted_active_cycles_now: 46, cycles_opened_in_period: 60, contact_logs_in_period: 11, tasks_overdue_now: 2 }],
   });
   const kpiCards = st.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
   const staffTrs = st.byId['care-accept-staff'].findAll(n => n.getAttribute('data-staff-user') !== null);
   const prevSummaryText = st.byId['care-accept-summary'].innerText;
+  const prevStaffText = st.byId['care-accept-staff'].innerText;
+
+  // 1a. Marketing-only refresh failure (Worker Overview returns 200, primary throws 500, fallback returns invalid `{}`)
+  const woBeforeMktFail = st.getWorkerOverview200Count();
+  st.setMarketingFail(true, 'invalid');
+  await st.byId['care-refresh'].click();
+  await new Promise(r => setTimeout(r, 20));
+  const mktOnlyRefreshWo200 = st.getWorkerOverview200Count() === woBeforeMktFail + 1;
+  const mktOnlyStaleAttr = st.byId['care-data'].getAttribute('data-stale');
+  const mktOnlyStatusClass = st.byId['care-status'].className;
+  const mktOnlyRetained = (
+    st.byId['care-accept-summary'].innerText === prevSummaryText &&
+    st.byId['care-accept-staff'].innerText === prevStaffText &&
+    prevSummaryText.includes('Đang chăm: 57') &&
+    prevSummaryText.includes('Tồn mới: 46')
+  );
+
+  // Recover cleanly, then test full outage refresh
+  st.setMarketingFail(false, false);
+  await st.byId['care-refresh'].click();
+  await new Promise(r => setTimeout(r, 20));
   st.setFail(true);
   await st.byId['care-refresh'].click();
   await new Promise(r => setTimeout(r, 20));
 
-  // 2. Initial load failure (zero fake 0 cards)
+  // 2. Initial load failure: both full outage AND Marketing-only outage (Worker Overview returns 200)
   const initErr = await runScenario({
     caps: { pii: true, staff: true },
     failInitial: true,
-    summaryCards: { active_cycles_now: 60 },
+    summaryCards: { active_cycles_now: 57 },
     perStaffRows: [],
   });
   const initErrCards = initErr.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
 
-  // 3. Leader scope (Team A: staff.a + staff.b, no staff.c, legacy bottlenecks hidden)
+  const mktOnlyInitErr = await runScenario({
+    caps: { pii: true, staff: true },
+    failInitial: false,
+    failMarketingInitial: true,
+    fallbackModeInitial: 'throw',
+    summaryCards: { active_cycles_now: 57 },
+    perStaffRows: [],
+  });
+  const mktOnlyInitCards = mktOnlyInitErr.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
+
+  // 2b. Primary Marketing fails, but fallback `worker_marketing_ui.marketing_overview` returns valid data -> succeeds!
+  const fbOk = await runScenario({
+    caps: { pii: true, staff: true },
+    failInitial: false,
+    failMarketingInitial: true,
+    fallbackModeInitial: false,
+    summaryCards: { active_cycles_now: 57, uncontacted_active_cycles_now: 46, cycles_opened_in_period: 60, distinct_workers_contacted_in_period: 11, contact_logs_in_period: 11, tasks_overdue_now: 2 },
+    perStaffRows: [{ staff_user: 'staff.a@mock.local', staff_name: 'Staff A', active_cycles_now: 57, uncontacted_active_cycles_now: 46, cycles_opened_in_period: 60 }],
+  });
+
+  // 3. Leader scope (Team A: staff.a + staff.b, no staff.c, legacy bottlenecks hidden, DNC-filtered 66)
   const ld = await runScenario({
     caps: { pii: true, leader: true },
     failInitial: false,
-    summaryCards: { active_cycles_now: 69, uncontacted_active_cycles_now: 56, cycles_opened_in_period: 69, distinct_workers_contacted_in_period: 13, contact_logs_in_period: 13, tasks_overdue_now: 2 },
+    summaryCards: { active_cycles_now: 66, uncontacted_active_cycles_now: 52, cycles_opened_in_period: 69, distinct_workers_contacted_in_period: 13, contact_logs_in_period: 13, tasks_overdue_now: 2 },
     perStaffRows: [
-      { staff_user: 'staff.a@mock.local', active_cycles_now: 60 },
+      { staff_user: 'staff.a@mock.local', active_cycles_now: 57 },
       { staff_user: 'staff.b@mock.local', active_cycles_now: 9 },
     ],
   });
   const ldUsers = ld.byId['care-accept-staff'].findAll(n => n.getAttribute('data-staff-user') !== null).map(n => n.getAttribute('data-staff-user'));
 
-  // 4. BOD 0-PII banner & legacy hidden
+  // 4. BOD 0-PII banner, redacted null worker_code/work_item/lead, drilldown anonymous `#1, #2`
   const bod = await runScenario({
     caps: { pii: false, bod: true },
     failInitial: false,
     bodCheck: true,
-    summaryCards: { active_cycles_now: 74, uncontacted_active_cycles_now: 61, cycles_opened_in_period: 74, distinct_workers_contacted_in_period: 13, contact_logs_in_period: 13, tasks_overdue_now: 2 },
+    summaryCards: { active_cycles_now: 71, uncontacted_active_cycles_now: 57, cycles_opened_in_period: 74, distinct_workers_contacted_in_period: 13, contact_logs_in_period: 13, tasks_overdue_now: 2 },
     perStaffRows: [
-      { staff_user: 'staff.a@mock.local', active_cycles_now: 60 },
+      { staff_user: 'staff.a@mock.local', active_cycles_now: 57 },
       { staff_user: 'staff.b@mock.local', active_cycles_now: 9 },
       { staff_user: 'staff.c@mock.local', active_cycles_now: 5 },
     ],
   });
+  const bodCards = bod.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
+  await bodCards[1].click();
+  await new Promise(r => setTimeout(r, 20));
+  const bodDrillRows = bod.byId['mkt-drilldown-card'].findAll(n => n.tagName === 'TR');
+  const bodFullText = bod.root.innerText;
 
   console.log(JSON.stringify({
     staffKpiCount: kpiCards.length,
     staffUsers: staffTrs.map(n => n.getAttribute('data-staff-user')),
     staffLegacyMetricsHidden: st.byId['care-metrics'].hidden,
     staffLegacyBottlenecksHidden: st.byId['care-bottlenecks-card'].hidden,
+    mktOnlyRefreshWo200,
+    mktOnlyStaleAttr,
+    mktOnlyStatusClass,
+    mktOnlyRetained,
     staleAttr: st.byId['care-data'].getAttribute('data-stale'),
     staleStatusClass: st.byId['care-status'].className,
-    staleRetainedSummary: st.byId['care-accept-summary'].innerText === prevSummaryText && prevSummaryText.includes('Đang chăm: 60'),
+    staleRetainedSummary: st.byId['care-accept-summary'].innerText === prevSummaryText && prevSummaryText.includes('Đang chăm: 57'),
     initErrDataHidden: initErr.byId['care-data'].hidden,
     initErrKpiCount: initErrCards.length,
     initErrStatusClass: initErr.byId['care-status'].className,
+    mktOnlyInitWo200: mktOnlyInitErr.getWorkerOverview200Count() === 1,
+    mktOnlyInitDataHidden: mktOnlyInitErr.byId['care-data'].hidden,
+    mktOnlyInitKpiCount: mktOnlyInitCards.length,
+    mktOnlyInitStatusClass: mktOnlyInitErr.byId['care-status'].className,
+    fbOkVisible: !fbOk.byId['care-data'].hidden && fbOk.byId['care-accept-summary'].innerText.includes('Đang chăm: 57'),
     leaderUsers: ldUsers,
     leaderLegacyBottlenecksHidden: ld.byId['care-bottlenecks-card'].hidden,
-    leaderSummaryHas69: ld.byId['care-accept-summary'].innerText.includes('Đang chăm: 69'),
+    leaderSummaryHas66: ld.byId['care-accept-summary'].innerText.includes('Đang chăm: 66'),
     bodBannerVisible: !bod.byId['care-bod-banner'].hidden,
-    bodSummaryHas74: bod.byId['care-accept-summary'].innerText.includes('Đang chăm: 74'),
+    bodSummaryHas71: bod.byId['care-accept-summary'].innerText.includes('Đang chăm: 71'),
+    bodDrillHasAnonIndices: bodDrillRows.length === 3 && bod.byId['mkt-drilldown-card'].innerText.includes('#1') && bod.byId['mkt-drilldown-card'].innerText.includes('#2'),
+    bodZeroWkrOrLeadIds: !bodFullText.includes('WKR-') && !bodFullText.includes('CRM-LEAD-') && !bodFullText.includes('WI-'),
   }));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -872,19 +982,170 @@ async function runScenario({ caps, failInitial, summaryCards, perStaffRows, bodC
         self.assertEqual(res["staffUsers"], ["staff.a@mock.local"])
         self.assertTrue(res["staffLegacyMetricsHidden"])
         self.assertTrue(res["staffLegacyBottlenecksHidden"])
+        self.assertTrue(res["mktOnlyRefreshWo200"])
+        self.assertEqual(res["mktOnlyStaleAttr"], "1")
+        self.assertIn("is-error", res["mktOnlyStatusClass"])
+        self.assertTrue(res["mktOnlyRetained"])
         self.assertEqual(res["staleAttr"], "1")
         self.assertIn("is-error", res["staleStatusClass"])
         self.assertTrue(res["staleRetainedSummary"])
         self.assertTrue(res["initErrDataHidden"])
         self.assertEqual(res["initErrKpiCount"], 0)
         self.assertIn("is-error", res["initErrStatusClass"])
+        self.assertTrue(res["mktOnlyInitWo200"])
+        self.assertTrue(res["mktOnlyInitDataHidden"])
+        self.assertEqual(res["mktOnlyInitKpiCount"], 0)
+        self.assertIn("is-error", res["mktOnlyInitStatusClass"])
+        self.assertTrue(res["fbOkVisible"])
         self.assertEqual(
             res["leaderUsers"], ["staff.a@mock.local", "staff.b@mock.local"]
         )
         self.assertTrue(res["leaderLegacyBottlenecksHidden"])
-        self.assertTrue(res["leaderSummaryHas69"])
+        self.assertTrue(res["leaderSummaryHas66"])
         self.assertTrue(res["bodBannerVisible"])
-        self.assertTrue(res["bodSummaryHas74"])
+        self.assertTrue(res["bodSummaryHas71"])
+        self.assertTrue(res["bodDrillHasAnonIndices"])
+        self.assertTrue(res["bodZeroWkrOrLeadIds"])
+
+    def test_v6_sql_reconcile_script_separates_dnc_from_raw_phase_b_counts(self):
+        """F-P4-WC-DOM-02: Execute `V6_SQL_RECONCILE_PY` query logic on DNC fixture and verify exact separation from Phase B raw counts."""
+        verifier_path = (
+            Path(__file__).resolve().parent / "verify_worker_care_integration.py"
+        )
+        spec_v = importlib.util.spec_from_file_location(
+            "verify_worker_care_integration", verifier_path
+        )
+        mod_v = importlib.util.module_from_spec(spec_v)
+        assert spec_v.loader is not None
+        spec_v.loader.exec_module(mod_v)
+        self.assertIn(
+            "COALESCE(l.cskh_do_not_contact, 0) = 0", mod_v.V6_SQL_RECONCILE_PY
+        )
+        self.assertIn("dnc_excluded_active_cycles", mod_v.V6_SQL_RECONCILE_PY)
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE `tabCRM Lead` (
+                name TEXT PRIMARY KEY,
+                cskh_do_not_contact INT DEFAULT 0
+            );
+            CREATE TABLE `tabCSKH Work Item` (
+                name TEXT PRIMARY KEY,
+                lead TEXT NOT NULL,
+                status TEXT NOT NULL,
+                assigned_to TEXT,
+                assigned_at TEXT,
+                owner_at_close TEXT,
+                closed_by TEXT,
+                creation TEXT,
+                attempt_count INT DEFAULT 0
+            );
+            CREATE TABLE `tabCSKH Contact Attempt` (
+                name TEXT PRIMARY KEY,
+                work_item TEXT NOT NULL,
+                performed_by TEXT,
+                occurred_at TEXT,
+                contact_attempt_snapshot INT DEFAULT 1,
+                connected_snapshot INT DEFAULT 0
+            );
+            CREATE TABLE `tabCRM Task` (
+                name TEXT PRIMARY KEY,
+                cskh_work_item TEXT,
+                cskh_is_followup INT DEFAULT 1,
+                assigned_to TEXT,
+                status TEXT,
+                due_date TEXT
+            );
+        """)
+        # Seed 55 Leads for staff.a (Leads 1 and 26 are DNC; Lead 1 has 2 active WIs -> 3 DNC active unattempted WIs)
+        for idx in range(1, 56):
+            lid = f"CRM-LEAD-2026-{idx:05d}"
+            dnc = 1 if idx in (1, 26) else 0
+            conn.execute("INSERT INTO `tabCRM Lead` VALUES (?, ?)", (lid, dnc))
+            att_cnt = 1 if 11 <= idx <= 21 else 0
+            # Reassign WI #7 (idx == 7) to staff.b
+            owner = "staff.b@mock.local" if idx == 7 else "staff.a@mock.local"
+            conn.execute(
+                "INSERT INTO `tabCSKH Work Item` VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    f"WI-A1-{idx:02d}",
+                    lid,
+                    "assigned",
+                    owner,
+                    "2026-12-01 09:00:00",
+                    None,
+                    None,
+                    "2026-12-01 09:00:00",
+                    att_cnt,
+                ),
+            )
+            if idx <= 6:
+                conn.execute(
+                    "INSERT INTO `tabCSKH Work Item` VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        f"WI-A2-{idx:02d}",
+                        lid,
+                        "assigned",
+                        "staff.a@mock.local",
+                        "2026-12-01 09:00:00",
+                        None,
+                        None,
+                        "2026-12-01 09:00:00",
+                        0,
+                    ),
+                )
+        for idx in range(1, 9):
+            lid = f"CRM-LEAD-B-{idx:02d}"
+            conn.execute("INSERT INTO `tabCRM Lead` VALUES (?, 0)", (lid,))
+            conn.execute(
+                "INSERT INTO `tabCSKH Work Item` VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    f"WI-B1-{idx:02d}",
+                    lid,
+                    "assigned",
+                    "staff.b@mock.local",
+                    "2026-12-01 09:00:00",
+                    None,
+                    None,
+                    "2026-12-01 09:00:00",
+                    1 if idx == 1 else 0,
+                ),
+            )
+        for idx in range(1, 6):
+            lid = f"CRM-LEAD-C-{idx:02d}"
+            conn.execute("INSERT INTO `tabCRM Lead` VALUES (?, 0)", (lid,))
+            conn.execute(
+                "INSERT INTO `tabCSKH Work Item` VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    f"WI-C1-{idx:02d}",
+                    lid,
+                    "assigned",
+                    "staff.c@mock.local",
+                    "2026-12-01 09:00:00",
+                    None,
+                    None,
+                    "2026-12-01 09:00:00",
+                    0,
+                ),
+            )
+
+        raw_staff_a = conn.execute(
+            "SELECT COUNT(*) AS active, SUM(CASE WHEN attempt_count = 0 THEN 1 ELSE 0 END) AS unattempted FROM `tabCSKH Work Item` WHERE assigned_to = 'staff.a@mock.local'"
+        ).fetchone()
+        v6_staff_a = conn.execute(
+            """SELECT SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 0 THEN 1 ELSE 0 END) AS active_now,
+                      SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 0 AND COALESCE(wi.attempt_count, 0) = 0 THEN 1 ELSE 0 END) AS uncontacted_now,
+                      SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 1 THEN 1 ELSE 0 END) AS dnc_excl
+               FROM `tabCSKH Work Item` wi
+               LEFT JOIN `tabCRM Lead` l ON l.name = wi.lead
+               WHERE wi.assigned_to = 'staff.a@mock.local'"""
+        ).fetchone()
+        self.assertEqual(raw_staff_a["active"], 60)
+        self.assertEqual(raw_staff_a["unattempted"], 49)
+        self.assertEqual(v6_staff_a["active_now"], 57)
+        self.assertEqual(v6_staff_a["uncontacted_now"], 46)
+        self.assertEqual(v6_staff_a["dnc_excl"], 3)
 
 
 if __name__ == "__main__":

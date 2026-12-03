@@ -1320,14 +1320,16 @@ try:
 
     frappe.set_user("staff.a@mock.local")
     # 4 connected attempts (without follow-up)
+    conn_attempt_ids = []
     for wi_conn in staff_a_wis[10:14]:
-        wf_api.record_attempt(
+        res_conn = wf_api.record_attempt(
             work_item=wi_conn,
             channel="phone_call",
             outcome_code="connected_interested",
             note="[DỮ LIỆU GIẢ LẬP] Người lao động quan tâm đơn hàng lắp ráp điện tử",
             idempotency_key=f"seed-conn-{wi_conn}",
         )
+        conn_attempt_ids.append(res_conn["attempt_id"])
 
     # 3 attempted-unconnected with callbacks due today (2 future today + 1 earlier today/overdue)
     for idx, wi_td in enumerate(staff_a_wis[14:16]):
@@ -1343,6 +1345,7 @@ try:
 
     # 2 overdue callbacks (yesterday)
     frappe.set_user("Administrator")
+    overdue_task_ids = []
     for idx, wi_od in enumerate(staff_a_wis[16:18]):
         frappe.set_user("staff.a@mock.local")
         res_od = wf_api.record_attempt(
@@ -1356,6 +1359,7 @@ try:
         )
         frappe.set_user("Administrator")
         frappe.db.set_value("CRM Task", res_od["callback_task"], "due_date", str(yesterday_naive), update_modified=False)
+        overdue_task_ids.append(res_od["callback_task"])
 
     # 1 open callback tomorrow
     frappe.set_user("staff.a@mock.local")
@@ -1552,6 +1556,29 @@ try:
     pinned_lead_view = lv.name
     pinned_deal_view = dv.name
 
+    # F-P4-WC-DOM-03 fixture coverage: exercise BOTH Leads WITH explicit `cskh_worker_code`
+    # AND Leads WITHOUT `cskh_worker_code` (`NULL`, triggering fallback `WKR-{lead_id}`).
+    seeded_wcode_lead_id = staff_a_leads[10][0]
+    seeded_wcode_val = f"WKR-SEED-{seeded_wcode_lead_id}"
+    null_wcode_lead_id = staff_a_leads[11][0]
+    if frappe.db.has_column("CRM Lead", "cskh_worker_code"):
+        for explicit_lid in (staff_a_leads[2][0], seeded_wcode_lead_id):
+            frappe.db.set_value(
+                "CRM Lead",
+                explicit_lid,
+                "cskh_worker_code",
+                f"WKR-SEED-{explicit_lid}",
+                update_modified=False,
+            )
+        for null_lid in (primary_lead_id, null_wcode_lead_id):
+            frappe.db.set_value(
+                "CRM Lead",
+                null_lid,
+                "cskh_worker_code",
+                None,
+                update_modified=False,
+            )
+
     frappe.db.commit()
     frappe.clear_cache()
     print(json.dumps({
@@ -1561,6 +1588,14 @@ try:
         "primary_work_item_id": primary_wi_id,
         "reassign_work_item_id": staff_a_wis[6],
         "staff_b_sample_wi_id": staff_b_wis[0],
+        "seeded_worker_code_lead_id": seeded_wcode_lead_id,
+        "seeded_worker_code_value": seeded_wcode_val,
+        "seeded_worker_code_wi_id": staff_a_wis[10],
+        "null_worker_code_lead_id": null_wcode_lead_id,
+        "null_worker_code_fallback": f"WKR-{null_wcode_lead_id}",
+        "null_worker_code_wi_id": staff_a_wis[11],
+        "sample_attempt_id": conn_attempt_ids[0],
+        "sample_overdue_task_id": overdue_task_ids[0],
         "organization_id": org_doc.name,
         "contact_id": contact_doc.name,
         "legacy_deal_id": legacy_deal.name,
@@ -1706,6 +1741,220 @@ finally:
 """
 
 
+V6_SQL_RECONCILE_PY = r"""
+import json, os, sys
+from datetime import date, datetime, time as dtime, timedelta
+from zoneinfo import ZoneInfo
+import frappe
+from frappe.utils import get_datetime, now_datetime
+
+req = json.loads(sys.stdin.read())
+site = req["site_name"]
+os.chdir("/home/frappe/frappe-bench/sites")
+frappe.init(site=site, sites_path=".")
+frappe.connect()
+try:
+    ict = ZoneInfo("Asia/Ho_Chi_Minh")
+    now_val = now_datetime()
+    aware = get_datetime(now_val)
+    if aware.tzinfo is None:
+        aware = aware.replace(tzinfo=ict)
+    else:
+        aware = aware.astimezone(ict)
+    today_d = aware.date()
+    d_from = date.fromisoformat(req["date_from"]) if req.get("date_from") else (today_d - timedelta(days=29))
+    d_to = date.fromisoformat(req["date_to"]) if req.get("date_to") else today_d
+    p_start = datetime.combine(d_from, dtime.min).strftime("%Y-%m-%d %H:%M:%S")
+    p_end = datetime.combine(d_to + timedelta(days=1), dtime.min).strftime("%Y-%m-%d %H:%M:%S")
+    d_from_s = d_from.isoformat()
+    d_to_s = d_to.isoformat()
+    as_of_s = now_val.strftime("%Y-%m-%d %H:%M:%S")
+
+    def query_v6_expected(users: list[str] | None, is_all: bool = False) -> dict[str, int]:
+        u_tuple = () if is_all else tuple(users or [])
+        u_ph = "" if is_all else ", ".join(["%s"] * len(u_tuple))
+
+        # 1. Active & uncontacted cycles in v6 strictly exclude DNC (`coalesce(l.cskh_do_not_contact, 0) = 0`)
+        wi_owner_sql = "" if is_all else f" AND COALESCE(wi.assigned_to, '') IN ({u_ph})"
+        stock_row = frappe.db.sql(
+            f'''SELECT
+                    SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 0 THEN 1 ELSE 0 END) AS active_cycles_now,
+                    SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 0 AND COALESCE(wi.attempt_count, 0) = 0 THEN 1 ELSE 0 END) AS uncontacted_active_cycles_now,
+                    SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 1 THEN 1 ELSE 0 END) AS dnc_excluded_active_cycles,
+                    SUM(CASE WHEN COALESCE(l.cskh_do_not_contact, 0) = 1 AND COALESCE(wi.attempt_count, 0) = 0 THEN 1 ELSE 0 END) AS dnc_excluded_uncontacted_cycles
+                FROM `tabCSKH Work Item` wi
+                LEFT JOIN `tabCRM Lead` l ON l.name = wi.lead
+                WHERE wi.status IN ('queued', 'assigned', 'in_progress', 'on_hold'){wi_owner_sql}''',
+            u_tuple,
+            as_dict=True,
+        )[0]
+
+        # 2. Cycles opened in period
+        hist_owner_expr = "COALESCE(NULLIF(wi.assigned_to, ''), NULLIF(wi.owner_at_close, ''), NULLIF(wi.closed_by, ''), '')"
+        hist_owner_sql = "" if is_all else f" AND {hist_owner_expr} IN ({u_ph})"
+        cycles_opened = int(
+            frappe.db.sql(
+                f'''SELECT COUNT(*)
+                    FROM `tabCSKH Work Item` wi
+                    WHERE ((wi.assigned_at IS NOT NULL AND wi.assigned_at >= %s AND wi.assigned_at < %s)
+                           OR (wi.assigned_at IS NULL AND wi.creation >= %s AND wi.creation < %s)){hist_owner_sql}''',
+                (p_start, p_end, p_start, p_end, *u_tuple),
+            )[0][0]
+            or 0
+        )
+
+        # 3. Contact attempts & distinct contacted workers in period
+        att_owner_sql = "" if is_all else f" AND COALESCE(att.performed_by, '') IN ({u_ph})"
+        void_sql = (
+            " AND NOT EXISTS (SELECT 1 FROM `tabCSKH Attempt Correction` ac_v "
+            "WHERE ac_v.attempt = att.name AND ac_v.action = 'void' AND ac_v.status = 'approved')"
+            if frappe.db.table_exists("CSKH Attempt Correction")
+            else ""
+        )
+        att_row = frappe.db.sql(
+            f'''SELECT COUNT(*) AS contact_logs_in_period,
+                       SUM(CASE WHEN COALESCE(att.connected_snapshot, 0) = 1 THEN 1 ELSE 0 END) AS connected_logs_in_period,
+                       COUNT(DISTINCT wi.lead) AS distinct_workers_contacted_in_period
+                FROM `tabCSKH Contact Attempt` att
+                INNER JOIN `tabCSKH Work Item` wi ON wi.name = att.work_item
+                WHERE COALESCE(att.contact_attempt_snapshot, 1) = 1
+                  AND att.occurred_at >= %s AND att.occurred_at < %s{void_sql}{att_owner_sql}''',
+            (p_start, p_end, *u_tuple),
+            as_dict=True,
+        )[0]
+
+        # 4. Overdue follow-up tasks now (excludes DNC)
+        task_owner_expr = "COALESCE(NULLIF(t.assigned_to, ''), NULLIF(wi.assigned_to, ''), '')"
+        task_owner_sql = "" if is_all else f" AND {task_owner_expr} IN ({u_ph})"
+        tasks_overdue_now = int(
+            frappe.db.sql(
+                f'''SELECT COUNT(*)
+                    FROM `tabCRM Task` t
+                    INNER JOIN `tabCSKH Work Item` wi ON wi.name = t.cskh_work_item
+                    LEFT JOIN `tabCRM Lead` l ON l.name = wi.lead
+                    WHERE COALESCE(t.cskh_is_followup, 0) = 1
+                      AND t.due_date IS NOT NULL
+                      AND t.status IN ('Backlog', 'Todo', 'In Progress')
+                      AND COALESCE(l.cskh_do_not_contact, 0) = 0
+                      AND t.due_date < %s{task_owner_sql}''',
+                (as_of_s, *u_tuple),
+            )[0][0]
+            or 0
+        )
+
+        # 5. Interviews, joinings, placements & >=8d milestones in period
+        iv_sched = 0
+        if frappe.db.table_exists("CSKH Interview Appointment"):
+            iv_owner_expr = "COALESCE(NULLIF(iv.owner_user, ''), NULLIF(wi.assigned_to, ''), '')"
+            iv_owner_sql = "" if is_all else f" AND {iv_owner_expr} IN ({u_ph})"
+            iv_sched = int(
+                frappe.db.sql(
+                    f'''SELECT COUNT(*)
+                        FROM `tabCSKH Interview Appointment` iv
+                        INNER JOIN `tabCSKH Work Item` wi ON wi.name = iv.work_item
+                        WHERE COALESCE(iv.status, '') != 'canceled'
+                          AND iv.scheduled_at >= %s AND iv.scheduled_at < %s{iv_owner_sql}''',
+                    (p_start, p_end, *u_tuple),
+                )[0][0]
+                or 0
+            )
+
+        join_sched = 0
+        if frappe.db.table_exists("CSKH Joining Appointment"):
+            ja_owner_expr = "COALESCE(NULLIF(ja.owner_user, ''), NULLIF(wi.assigned_to, ''), '')"
+            ja_owner_sql = "" if is_all else f" AND {ja_owner_expr} IN ({u_ph})"
+            join_sched = int(
+                frappe.db.sql(
+                    f'''SELECT COUNT(*)
+                        FROM `tabCSKH Joining Appointment` ja
+                        INNER JOIN `tabCSKH Work Item` wi ON wi.name = ja.work_item
+                        WHERE COALESCE(ja.status, '') != 'canceled'
+                          AND ja.expected_start_date >= %s AND ja.expected_start_date <= %s{ja_owner_sql}''',
+                    (d_from_s, d_to_s, *u_tuple),
+                )[0][0]
+                or 0
+            )
+
+        new_placements = 0
+        resigned_before = 0
+        if frappe.db.table_exists("CSKH Placement"):
+            plc_owner_sql = "" if is_all else f" AND COALESCE(p.owner_at_placement, '') IN ({u_ph})"
+            new_placements = int(
+                frappe.db.sql(
+                    f'''SELECT COUNT(*)
+                        FROM `tabCSKH Placement` p
+                        INNER JOIN `tabCSKH Work Item` wi ON wi.name = p.work_item
+                        WHERE p.actual_start_date >= %s AND p.actual_start_date <= %s{plc_owner_sql}''',
+                    (d_from_s, d_to_s, *u_tuple),
+                )[0][0]
+                or 0
+            )
+            resigned_before = int(
+                frappe.db.sql(
+                    f'''SELECT COUNT(*)
+                        FROM `tabCSKH Placement` p
+                        INNER JOIN `tabCSKH Work Item` wi ON wi.name = p.work_item
+                        WHERE COALESCE(p.closure_type, '') = 'resigned_before_milestone'
+                          AND p.resigned_date >= %s AND p.resigned_date <= %s{plc_owner_sql}''',
+                    (d_from_s, d_to_s, *u_tuple),
+                )[0][0]
+                or 0
+            )
+
+        milestones_confirmed = 0
+        if frappe.db.table_exists("CSKH Milestone Event") and frappe.db.table_exists("CSKH Placement"):
+            ms_owner_expr = "COALESCE(NULLIF(ms.credited_owner, ''), NULLIF(p.owner_at_placement, ''), '')"
+            ms_owner_sql = "" if is_all else f" AND {ms_owner_expr} IN ({u_ph})"
+            milestones_confirmed = int(
+                frappe.db.sql(
+                    f'''SELECT COUNT(*)
+                        FROM `tabCSKH Milestone Event` ms
+                        INNER JOIN `tabCSKH Placement` p ON p.name = ms.placement
+                        WHERE ms.status = 'effective'
+                          AND ms.confirmed_at >= %s AND ms.confirmed_at < %s{ms_owner_sql}''',
+                    (p_start, p_end, *u_tuple),
+                )[0][0]
+                or 0
+            )
+
+        return {
+            "active_cycles_now": int(stock_row["active_cycles_now"] or 0),
+            "uncontacted_active_cycles_now": int(stock_row["uncontacted_active_cycles_now"] or 0),
+            "dnc_excluded_active_cycles": int(stock_row["dnc_excluded_active_cycles"] or 0),
+            "dnc_excluded_uncontacted_cycles": int(stock_row["dnc_excluded_uncontacted_cycles"] or 0),
+            "cycles_opened_in_period": cycles_opened,
+            "distinct_workers_contacted_in_period": int(att_row["distinct_workers_contacted_in_period"] or 0),
+            "contact_logs_in_period": int(att_row["contact_logs_in_period"] or 0),
+            "connected_logs_in_period": int(att_row["connected_logs_in_period"] or 0),
+            "tasks_overdue_now": tasks_overdue_now,
+            "interviews_scheduled_in_period": iv_sched,
+            "joining_appointments_in_period": join_sched,
+            "new_placements_in_period": new_placements,
+            "milestones_confirmed_in_period": milestones_confirmed,
+            "resigned_before_milestone_in_period": resigned_before,
+        }
+
+    print(json.dumps({
+        "date_from": d_from_s,
+        "date_to": d_to_s,
+        "scopes": {
+            "staff_a": query_v6_expected(["staff.a@mock.local"]),
+            "staff_b": query_v6_expected(["staff.b@mock.local"]),
+            "staff_c": query_v6_expected(["staff.c@mock.local"]),
+            "leader_a": query_v6_expected(["leader.a@mock.local", "staff.a@mock.local", "staff.b@mock.local"]),
+            "all": query_v6_expected(None, is_all=True),
+        },
+        "per_staff": {
+            "staff.a@mock.local": query_v6_expected(["staff.a@mock.local"]),
+            "staff.b@mock.local": query_v6_expected(["staff.b@mock.local"]),
+            "staff.c@mock.local": query_v6_expected(["staff.c@mock.local"]),
+        },
+    }))
+finally:
+    frappe.destroy()
+"""
+
+
 TZ_PROBE_PY = r"""
 import json, os, sys
 from datetime import datetime
@@ -1845,6 +2094,7 @@ def run_playwright_browser_e2e(
     actor_pw: str,
     seeded: dict[str, object],
     screenshots_dir: Path,
+    query_v6_sql_fn,
 ) -> dict[str, object]:
     """Executes real Playwright Chromium verification against the compiled Frappe + Vue bundle."""
     from playwright.sync_api import sync_playwright
@@ -1857,6 +2107,14 @@ def run_playwright_browser_e2e(
     contact_id = str(seeded["contact_id"])
     legacy_deal_id = str(seeded["legacy_deal_id"])
     primary_phone = str(seeded["primary_phone"])
+    seeded_wcode_lead_id = str(seeded["seeded_worker_code_lead_id"])
+    seeded_wcode_val = str(seeded["seeded_worker_code_value"])
+    seeded_wcode_wi_id = str(seeded["seeded_worker_code_wi_id"])
+    null_wcode_lead_id = str(seeded["null_worker_code_lead_id"])
+    null_wcode_fallback = str(seeded["null_worker_code_fallback"])
+    null_wcode_wi_id = str(seeded["null_worker_code_wi_id"])
+    sample_attempt_id = str(seeded["sample_attempt_id"])
+    sample_overdue_task_id = str(seeded["sample_overdue_task_id"])
 
     captured_shots: list[dict[str, str]] = []
     uncaught_page_errors: list[str] = []
@@ -1931,8 +2189,13 @@ def run_playwright_browser_e2e(
               ).map(tr => ({
                 user: tr.getAttribute('data-staff-user') || '',
                 text: (tr.innerText || '').replace(/\\s+/g, ' ').trim(),
+                cellButtons: Array.from(tr.querySelectorAll('td')).map(td =>
+                  Array.from(td.querySelectorAll('button')).map(b => (b.textContent || '').trim())
+                ),
               }));
               return {
+                dateFrom: document.getElementById('mkt-date-from')?.value || '',
+                dateTo: document.getElementById('mkt-date-to')?.value || '',
                 cards,
                 staffTableVisible: Boolean(staffBox && !staffBox.hidden && staffBox.offsetParent !== null),
                 staffUsers: staffRows.map(r => r.user),
@@ -1951,6 +2214,103 @@ def run_playwright_browser_e2e(
         assert snap_state["bottomFeedCardsCount"] == 3, snap_state
         return snap_state
 
+    def assert_v6_dom_matches_sql(
+        dom_snap: dict[str, object],
+        v6_sql: dict[str, object],
+        scope_key: str,
+        expected_staff_users: list[str],
+        role_tag: str,
+    ) -> None:
+        assert dom_snap["staffUsers"] == expected_staff_users, (
+            role_tag,
+            dom_snap["staffUsers"],
+            expected_staff_users,
+        )
+        exp = v6_sql["scopes"][scope_key]  # type: ignore[index]
+        cards = dom_snap["cards"]  # type: ignore[assignment]
+        assert cards[0]["val"] == str(exp["distinct_workers_contacted_in_period"]), (
+            role_tag,
+            cards[0],
+            exp,
+        )
+        assert cards[0]["denom"] == f"/ {exp['cycles_opened_in_period']}", (
+            role_tag,
+            cards[0],
+            exp,
+        )
+        assert f"Tồn mới: {exp['uncontacted_active_cycles_now']}" in cards[0]["foot"], (
+            role_tag,
+            cards[0],
+            exp,
+        )
+        assert cards[1]["val"] == str(exp["contact_logs_in_period"]), (
+            role_tag,
+            cards[1],
+            exp,
+        )
+        assert f"Đang chăm: {exp['active_cycles_now']}" in cards[1]["foot"], (
+            role_tag,
+            cards[1],
+            exp,
+        )
+        assert f"Trễ hẹn: {exp['tasks_overdue_now']}" in cards[1]["foot"], (
+            role_tag,
+            cards[1],
+            exp,
+        )
+        assert cards[2]["val"] == str(exp["interviews_scheduled_in_period"]), (
+            role_tag,
+            cards[2],
+            exp,
+        )
+        assert cards[3]["val"] == str(exp["new_placements_in_period"]), (
+            role_tag,
+            cards[3],
+            exp,
+        )
+        assert cards[4]["val"] == str(exp["milestones_confirmed_in_period"]), (
+            role_tag,
+            cards[4],
+            exp,
+        )
+        assert cards[5]["val"] == str(exp["resigned_before_milestone_in_period"]), (
+            role_tag,
+            cards[5],
+            exp,
+        )
+
+        per_staff_sql = v6_sql["per_staff"]  # type: ignore[index]
+        for row in dom_snap["staffRows"]:  # type: ignore[index]
+            u = row["user"]
+            p_exp = per_staff_sql[u]
+            btns = row["cellButtons"]
+            assert btns[1] == [
+                str(p_exp["cycles_opened_in_period"]),
+                f"Tồn: {p_exp['active_cycles_now']}",
+            ], (role_tag, u, btns[1], p_exp)
+            assert btns[2] == [str(p_exp["distinct_workers_contacted_in_period"])], (
+                role_tag,
+                u,
+                btns[2],
+                p_exp,
+            )
+            assert btns[3] == [str(p_exp["uncontacted_active_cycles_now"])], (
+                role_tag,
+                u,
+                btns[3],
+                p_exp,
+            )
+            assert btns[4] == [
+                f"{p_exp['contact_logs_in_period']} lượt",
+                f"Kết nối: {p_exp['connected_logs_in_period']}",
+            ], (role_tag, u, btns[4], p_exp)
+            expected_overdue_btn = (
+                f"⚠️ {p_exp['tasks_overdue_now']} trễ"
+                if p_exp["tasks_overdue_now"] > 0
+                else "0"
+            )
+            assert btns[5][0] == expected_overdue_btn, (role_tag, u, btns[5], p_exp)
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             headless=True,
@@ -1968,11 +2328,34 @@ def run_playwright_browser_e2e(
                 staff_ctx, "staff.a@mock.local"
             )
             staff_v6 = wait_for_v6_dashboard_ready(staff_page)
-            assert staff_v6["staffUsers"] == ["staff.a@mock.local"], staff_v6
-            assert "Tồn mới: 49" in staff_v6["cards"][0]["foot"], staff_v6["cards"][0]
-            assert staff_v6["cards"][1]["val"] == "11", staff_v6["cards"][1]
-            assert "Đang chăm: 60" in staff_v6["cards"][1]["foot"], staff_v6["cards"][1]
-            assert "Trễ hẹn:" in staff_v6["cards"][1]["foot"], staff_v6["cards"][1]
+            v6_sql_pre_browser = query_v6_sql_fn(
+                str(staff_v6["dateFrom"]), str(staff_v6["dateTo"])
+            )
+            # F-P4-WC-DOM-02: Verify DNC exclusion (3 DNC active unattempted cycles excluded on staff.a)
+            assert (
+                v6_sql_pre_browser["scopes"]["staff_a"]["dnc_excluded_active_cycles"]
+                == 3
+            ), v6_sql_pre_browser["scopes"]["staff_a"]
+            assert (
+                v6_sql_pre_browser["scopes"]["staff_a"][
+                    "dnc_excluded_uncontacted_cycles"
+                ]
+                == 3
+            ), v6_sql_pre_browser["scopes"]["staff_a"]
+            assert (
+                v6_sql_pre_browser["scopes"]["staff_a"]["active_cycles_now"] == 57
+                and v6_sql_pre_browser["scopes"]["staff_a"][
+                    "uncontacted_active_cycles_now"
+                ]
+                == 46
+            ), v6_sql_pre_browser["scopes"]["staff_a"]
+            assert_v6_dom_matches_sql(
+                staff_v6,
+                v6_sql_pre_browser,
+                "staff_a",
+                ["staff.a@mock.local"],
+                "staff_desktop",
+            )
 
             overview_text = staff_page.locator("#care-overview").inner_text()
             assert "₫" not in overview_text and "$" not in overview_text, overview_text
@@ -1987,12 +2370,16 @@ def run_playwright_browser_e2e(
                 "DỮ LIỆU GIẢ LẬP — TÍCH HỢP FRAPPE THỰC (Nhân viên Marketing · Desktop 1440x900)",
             )
 
-            # Stale snapshot check on refresh failure (retains previous v6 numbers + data-stale=1)
             prev_summary_text = staff_page.locator("#care-accept-summary").inner_text()
             prev_staff_table_text = staff_page.locator(
                 "#care-accept-staff"
             ).inner_text()
-            assert "Đang chăm: 60" in prev_summary_text, prev_summary_text
+            exp_staff_active_now = v6_sql_pre_browser["scopes"]["staff_a"][
+                "active_cycles_now"
+            ]
+            assert f"Đang chăm: {exp_staff_active_now}" in prev_summary_text, (
+                prev_summary_text
+            )
 
             def _fail_overview(route):
                 route.fulfill(
@@ -2006,6 +2393,103 @@ def run_playwright_browser_e2e(
                     ),
                 )
 
+            def _invalid_marketing_fallback(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"message": {}}),
+                )
+
+            # (A) Marketing-only API failure while `worker_overview.get_overview` still returns real HTTP 200:
+            # 1) Refresh must retain previous v6 numbers + mark `data-stale="1"` + show `is-error`
+            mkt_refresh_wo_statuses: list[int] = []
+
+            def _track_wo_refresh(resp) -> None:
+                if "crm_cskh.api.worker_overview.get_overview" in resp.url:
+                    mkt_refresh_wo_statuses.append(resp.status)
+
+            staff_page.on("response", _track_wo_refresh)
+            staff_page.route(
+                "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*",
+                _fail_overview,
+            )
+            staff_page.route(
+                "**/api/method/crm_cskh.api.worker_marketing_ui.marketing_overview*",
+                _invalid_marketing_fallback,
+            )
+            staff_page.locator("#care-refresh").click()
+            staff_page.wait_for_function(
+                "() => document.getElementById('care-data')?.getAttribute('data-stale') === '1' && document.getElementById('care-overview')?.getAttribute('aria-busy') === 'false'",
+                timeout=10000,
+            )
+            staff_page.remove_listener("response", _track_wo_refresh)
+            marketing_only_stale_verified = (
+                200 in mkt_refresh_wo_statuses
+                and staff_page.locator("#care-data").is_visible()
+                and staff_page.locator("#care-acceptance-card").is_visible()
+                and staff_page.locator(
+                    "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card"
+                ).count()
+                == 6
+                and staff_page.locator("#care-accept-summary").inner_text()
+                == prev_summary_text
+                and staff_page.locator("#care-accept-staff").inner_text()
+                == prev_staff_table_text
+                and staff_page.locator("#care-data").get_attribute("data-stale") == "1"
+                and "is-error"
+                in (staff_page.locator("#care-status").get_attribute("class") or "")
+            )
+            assert marketing_only_stale_verified, mkt_refresh_wo_statuses
+
+            # 2) Initial load on fresh tab when only Marketing APIs fail (Worker Overview returns 200):
+            #    must report `is-error` and NEVER show fake `0` cards
+            mkt_init_wo_statuses: list[int] = []
+            mkt_err_page = staff_ctx.new_page()
+            mkt_err_page.on(
+                "response",
+                lambda r: mkt_init_wo_statuses.append(r.status)
+                if "crm_cskh.api.worker_overview.get_overview" in r.url
+                else None,
+            )
+            mkt_err_page.route(
+                "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*",
+                _fail_overview,
+            )
+            mkt_err_page.route(
+                "**/api/method/crm_cskh.api.worker_marketing_ui.marketing_overview*",
+                _fail_overview,
+            )
+            mkt_err_page.goto(
+                f"{base_url}/cskh", wait_until="domcontentloaded", timeout=20000
+            )
+            mkt_err_page.wait_for_function(
+                "() => (document.getElementById('care-status')?.className || '').includes('is-error') && document.getElementById('care-overview')?.getAttribute('aria-busy') === 'false'",
+                timeout=10000,
+            )
+            marketing_only_initial_error_honest = (
+                200 in mkt_init_wo_statuses
+                and mkt_err_page.locator("#care-data").is_hidden()
+                and mkt_err_page.locator("#care-acceptance-card").is_hidden()
+                and mkt_err_page.locator("#care-accept-summary .mkt-kpi-card").count()
+                == 0
+                and mkt_err_page.locator("#care-metrics .care-metric").count() == 0
+            )
+            assert marketing_only_initial_error_honest, mkt_init_wo_statuses
+            mkt_err_page.close()
+
+            staff_page.unroute(
+                "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*"
+            )
+            staff_page.unroute(
+                "**/api/method/crm_cskh.api.worker_marketing_ui.marketing_overview*"
+            )
+            staff_page.locator("#care-refresh").click()
+            staff_page.wait_for_function(
+                "() => !document.getElementById('care-data')?.hasAttribute('data-stale') && document.getElementById('care-overview')?.getAttribute('aria-busy') === 'false'",
+                timeout=10000,
+            )
+
+            # (B) Full overview outage check on refresh & initial load
             staff_page.route(
                 "**/api/method/crm_cskh.api.worker_overview.get_overview*",
                 _fail_overview,
@@ -2067,6 +2551,23 @@ def run_playwright_browser_e2e(
             staff_page.unroute(
                 "**/api/method/crm_cskh.api.marketing_crm.get_cskh_overview*"
             )
+            staff_page.locator("#care-refresh").click()
+            staff_page.wait_for_function(
+                "() => !document.getElementById('care-data')?.hasAttribute('data-stale') && document.getElementById('care-overview')?.getAttribute('aria-busy') === 'false'",
+                timeout=10000,
+            )
+
+            # Authorized Staff drilldown DOM check: preserves full PII & record workspace links
+            staff_page.locator(
+                "#care-accept-summary #mkt-top-6-cards .mkt-kpi-card"
+            ).nth(1).click()
+            staff_page.locator("#mkt-drilldown-card tbody tr").first.wait_for(
+                state="visible", timeout=15000
+            )
+            staff_drill_html = staff_page.locator("#mkt-drilldown-card").inner_html()
+            assert "Người lao động Mẫu" in staff_drill_html, staff_drill_html
+            assert "0917" in staff_drill_html, staff_drill_html
+            assert "/cskh/work-item?id=" in staff_drill_html, staff_drill_html
 
             # Old sales URLs redirect to /cskh
             redirected_sales_urls: dict[str, str] = {}
@@ -2469,6 +2970,30 @@ def run_playwright_browser_e2e(
             )
             staff_ctx.close()
 
+            # Re-query independent v6 MariaDB SQL snapshot AFTER browser attempt on `primary_wi_id`
+            v6_sql_post_attempt = query_v6_sql_fn(
+                str(staff_v6["dateFrom"]), str(staff_v6["dateTo"])
+            )
+            assert (
+                v6_sql_post_attempt["scopes"]["staff_a"][
+                    "uncontacted_active_cycles_now"
+                ]
+                == v6_sql_pre_browser["scopes"]["staff_a"][
+                    "uncontacted_active_cycles_now"
+                ]
+                - 1
+            ), (
+                v6_sql_pre_browser["scopes"]["staff_a"],
+                v6_sql_post_attempt["scopes"]["staff_a"],
+            )
+            assert (
+                v6_sql_post_attempt["scopes"]["staff_a"]["contact_logs_in_period"]
+                == v6_sql_pre_browser["scopes"]["staff_a"]["contact_logs_in_period"] + 1
+            ), (
+                v6_sql_pre_browser["scopes"]["staff_a"],
+                v6_sql_post_attempt["scopes"]["staff_a"],
+            )
+
             # =================================================================
             # 2. STAFF MOBILE (390x844): Overview + Mobile Lead Detail (no Convert) + Mobile Sidebar
             # =================================================================
@@ -2480,10 +3005,13 @@ def run_playwright_browser_e2e(
             )
             mob_page, mob_landing = login_via_browser(mob_ctx, "staff.a@mock.local")
             mob_v6 = wait_for_v6_dashboard_ready(mob_page)
-            assert mob_v6["staffUsers"] == ["staff.a@mock.local"], mob_v6
-            assert "Tồn mới: 48" in mob_v6["cards"][0]["foot"], mob_v6["cards"][0]
-            assert mob_v6["cards"][1]["val"] == "12", mob_v6["cards"][1]
-            assert "Đang chăm: 60" in mob_v6["cards"][1]["foot"], mob_v6["cards"][1]
+            assert_v6_dom_matches_sql(
+                mob_v6,
+                v6_sql_post_attempt,
+                "staff_a",
+                ["staff.a@mock.local"],
+                "staff_mobile_post_attempt",
+            )
             mob_overflow = mob_page.evaluate(
                 "() => document.documentElement.scrollWidth <= window.innerWidth + 2"
             )
@@ -2525,17 +3053,14 @@ def run_playwright_browser_e2e(
             )
             leader_v6 = wait_for_v6_dashboard_ready(leader_page)
             assert leader_page.locator("#care-bottlenecks-card").is_hidden()
-            assert leader_v6["staffUsers"] == [
-                "staff.a@mock.local",
-                "staff.b@mock.local",
-            ], leader_v6
             assert "staff.c@mock.local" not in leader_v6["staffUsers"], leader_v6
-            assert "Tồn mới: 56" in leader_v6["cards"][0]["foot"], leader_v6["cards"][0]
-            assert leader_v6["cards"][1]["val"] == "13", leader_v6["cards"][1]
-            assert "Đang chăm: 69" in leader_v6["cards"][1]["foot"], leader_v6["cards"][
-                1
-            ]
-            assert "Trễ hẹn:" in leader_v6["cards"][1]["foot"], leader_v6["cards"][1]
+            assert_v6_dom_matches_sql(
+                leader_v6,
+                v6_sql_post_attempt,
+                "leader_a",
+                ["staff.a@mock.local", "staff.b@mock.local"],
+                "leader_desktop",
+            )
             snap(
                 leader_page,
                 "07-frappe-real-desktop-leader-overview.png",
@@ -2553,12 +3078,13 @@ def run_playwright_browser_e2e(
                 admin_ctx, "crm.admin@mock.local"
             )
             admin_v6 = wait_for_v6_dashboard_ready(admin_page)
-            assert admin_v6["staffUsers"] == [
-                "staff.a@mock.local",
-                "staff.b@mock.local",
-                "staff.c@mock.local",
-            ], admin_v6
-            assert "Đang chăm: 74" in admin_v6["cards"][1]["foot"], admin_v6["cards"][1]
+            assert_v6_dom_matches_sql(
+                admin_v6,
+                v6_sql_post_attempt,
+                "all",
+                ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
+                "crm_admin_desktop",
+            )
             # Pure CSKH CRM Admin (without Sales User / System Manager) gets 403 from Frappe CRM
             # on /crm/* and cskh_sidebar preserves non-200 error pages without false redirect.
             adm_deal_resp = admin_page.goto(
@@ -2684,7 +3210,7 @@ def run_playwright_browser_e2e(
             sys_ctx.close()
 
             # =================================================================
-            # 5. BOD DESKTOP (1440x900): Zero-PII Banner, Zero PII in DOM, Sales Redirects
+            # 5. BOD DESKTOP (1440x900): Zero-PII Banner, Zero PII/IDs in DOM & Drilldown, Sales Redirects
             # =================================================================
             bod_ctx = browser.new_context(
                 viewport={"width": 1440, "height": 900}, locale="vi-VN"
@@ -2692,22 +3218,68 @@ def run_playwright_browser_e2e(
             bod_page, bod_landing = login_via_browser(bod_ctx, "bod.viewer@mock.local")
             bod_v6 = wait_for_v6_dashboard_ready(bod_page)
             assert bod_page.locator("#care-bod-banner").is_visible()
-            assert "Đang chăm: 74" in bod_v6["cards"][1]["foot"], bod_v6["cards"][1]
-            assert bod_v6["staffUsers"] == [
-                "staff.a@mock.local",
-                "staff.b@mock.local",
-                "staff.c@mock.local",
-            ], bod_v6
+            assert_v6_dom_matches_sql(
+                bod_v6,
+                v6_sql_post_attempt,
+                "all",
+                ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
+                "bod_desktop",
+            )
+
+            # Open drilldown on Card 1 (`contact_logs_in_period`, containing BOTH stored-worker_code
+            # and null-worker_code Leads) to verify BOD DOM renders anonymous `#1, #2, ...` and 0 IDs/PII
+            bod_page.locator("#care-accept-summary #mkt-top-6-cards .mkt-kpi-card").nth(
+                1
+            ).click()
+            bod_page.locator("#mkt-drilldown-card tbody tr").first.wait_for(
+                state="visible", timeout=15000
+            )
+            bod_drill_first_cols = bod_page.evaluate(
+                """() => Array.from(document.querySelectorAll('#mkt-drilldown-card tbody tr'))
+                  .map(tr => (tr.querySelector('td')?.textContent || '').trim())"""
+            )
+            assert len(bod_drill_first_cols) >= 2, bod_drill_first_cols
+            for idx_pos, first_cell in enumerate(bod_drill_first_cols, start=1):
+                assert first_cell == f"#{idx_pos}", (
+                    idx_pos,
+                    first_cell,
+                    bod_drill_first_cols,
+                )
+
             bod_dom_text = bod_page.locator("body").inner_text()
-            assert primary_phone not in bod_dom_text
-            assert primary_lead_id not in bod_dom_text
-            assert "Công nhân Đặc Biệt" not in bod_dom_text
+            bod_overview_html = bod_page.locator("#care-overview").inner_html()
+            for forbidden_bod_tok in (
+                primary_phone,
+                "0917",
+                primary_lead_id,
+                seeded_wcode_lead_id,
+                seeded_wcode_val,
+                null_wcode_lead_id,
+                null_wcode_fallback,
+                "CRM-LEAD-",
+                "WKR-",
+                primary_wi_id,
+                seeded_wcode_wi_id,
+                null_wcode_wi_id,
+                sample_attempt_id,
+                sample_overdue_task_id,
+                "Công nhân Đặc Biệt",
+                "Người lao động Mẫu",
+                "/cskh/work-item",
+            ):
+                assert forbidden_bod_tok not in bod_dom_text, (
+                    f"BOD DOM text leaked {forbidden_bod_tok!r}"
+                )
+                assert forbidden_bod_tok not in bod_overview_html, (
+                    f"BOD DOM HTML leaked {forbidden_bod_tok!r}"
+                )
             bod_hrefs = bod_page.evaluate(
                 "() => Array.from(document.querySelectorAll('#care-overview a[href]')).map(a => a.getAttribute('href'))"
             )
             for href in bod_hrefs:
                 assert not href.startswith("/cskh/callbacks"), href
                 assert not href.startswith("/cskh/my-customers"), href
+                assert not href.startswith("/cskh/work-item"), href
                 assert not href.startswith("/crm"), href
             snap(
                 bod_page,
@@ -2748,6 +3320,10 @@ def run_playwright_browser_e2e(
                 "admin_desktop": admin_v6,
                 "bod_desktop": bod_v6,
             },
+            "v6_sql_reconciliation_browser": {
+                "pre_browser_attempt": v6_sql_pre_browser,
+                "post_browser_attempt": v6_sql_post_attempt,
+            },
             "redirected_sales_urls": redirected_sales_urls,
             "sidebar_audit": sidebar_audit,
             "apps_switcher": apps_switcher,
@@ -2755,8 +3331,11 @@ def run_playwright_browser_e2e(
             "contact_tabs_audit": contact_tabs_audit,
             "organization_tabs_audit": org_tabs_audit,
             "lead_save_result": lead_save_res,
+            "marketing_only_stale_snapshot_verified": marketing_only_stale_verified,
+            "marketing_only_initial_error_verified": marketing_only_initial_error_honest,
             "stale_snapshot_verified": stale_verified,
             "initial_error_zero_fake_metrics_verified": initial_error_honest,
+            "bod_drilldown_anonymous_indices": bod_drill_first_cols,
             "settings_dashboard_hidden": settings_dashboard_hidden,
             "uncaught_page_errors": uncaught_page_errors,
             "screenshots": captured_shots,
@@ -2854,7 +3433,7 @@ def run_phase_b_and_c_reconcile_and_browser(
             )
             wait_for_ping(port, site_name, timeout_sec=90)
 
-            # Query raw MariaDB expected metrics
+            # Query raw MariaDB expected metrics (Phase B `worker_overview.get_overview` raw counts)
             sql_res = run_cmd(
                 [
                     *compose_base,
@@ -2870,9 +3449,133 @@ def run_phase_b_and_c_reconcile_and_browser(
             )
             sql_expected = json.loads(sql_res.stdout.strip().splitlines()[-1])
 
+            def query_v6_sql_snapshot(
+                date_from: str | None = None, date_to: str | None = None
+            ) -> dict[str, object]:
+                v6_in: dict[str, object] = {"site_name": site_name}
+                if date_from:
+                    v6_in["date_from"] = date_from
+                if date_to:
+                    v6_in["date_to"] = date_to
+                v6_res = run_cmd(
+                    [
+                        *compose_base,
+                        "exec",
+                        "-T",
+                        "backend",
+                        "/home/frappe/frappe-bench/env/bin/python",
+                        "-c",
+                        V6_SQL_RECONCILE_PY,
+                    ],
+                    env=compose_env,
+                    input_text=json.dumps(v6_in),
+                )
+                return json.loads(v6_res.stdout.strip().splitlines()[-1])
+
+            v6_sql_before_reassign = query_v6_sql_snapshot()
+            v6_d_from = str(v6_sql_before_reassign["date_from"])
+            v6_d_to = str(v6_sql_before_reassign["date_to"])
+
+            def assert_v6_api_matches_sql(
+                v6_api_msg: dict[str, object],
+                v6_sql_doc: dict[str, object],
+                scope_key: str,
+                expected_staff_users: list[str],
+                label: str,
+            ) -> None:
+                exp_s = v6_sql_doc["scopes"][scope_key]  # type: ignore[index]
+                cards = v6_api_msg["summary_cards"]  # type: ignore[index]
+                for metric_k in (
+                    "active_cycles_now",
+                    "uncontacted_active_cycles_now",
+                    "cycles_opened_in_period",
+                    "distinct_workers_contacted_in_period",
+                    "contact_logs_in_period",
+                    "connected_logs_in_period",
+                    "tasks_overdue_now",
+                    "interviews_scheduled_in_period",
+                    "joining_appointments_in_period",
+                    "new_placements_in_period",
+                    "milestones_confirmed_in_period",
+                    "resigned_before_milestone_in_period",
+                ):
+                    got_v = int(cards[metric_k]["value"])
+                    exp_v = int(exp_s[metric_k])
+                    assert got_v == exp_v, (
+                        f"v6 API mismatch [{label}] {metric_k}: api={got_v} != sql={exp_v}"
+                    )
+                rows_by_u = {
+                    str(r["staff_user"]): r
+                    for r in (v6_api_msg.get("per_cskh_rows") or [])  # type: ignore[union-attr]
+                }
+                assert sorted(rows_by_u.keys()) == sorted(expected_staff_users), (
+                    label,
+                    sorted(rows_by_u.keys()),
+                    expected_staff_users,
+                )
+                per_staff_sql = v6_sql_doc["per_staff"]  # type: ignore[index]
+                for su in expected_staff_users:
+                    r_got = rows_by_u[su]
+                    r_exp = per_staff_sql[su]
+                    for staff_mk in (
+                        "active_cycles_now",
+                        "uncontacted_active_cycles_now",
+                        "cycles_opened_in_period",
+                        "distinct_workers_contacted_in_period",
+                        "contact_logs_in_period",
+                        "connected_logs_in_period",
+                        "tasks_overdue_now",
+                    ):
+                        assert int(r_got[staff_mk]) == int(r_exp[staff_mk]), (
+                            f"v6 per_cskh mismatch [{label}:{su}] {staff_mk}: api={r_got[staff_mk]} != sql={r_exp[staff_mk]}"
+                        )
+
+            # Explicitly verify separation between Phase B raw counts and v6 DNC-filtered KPI counts
+            for cmp_key, exp_dnc_excl in (
+                ("staff_a", 3),
+                ("staff_b", 0),
+                ("leader_a", 3),
+                ("all", 3),
+            ):
+                raw_act = int(sql_expected[cmp_key]["workload"]["active"])
+                v6_act = int(
+                    v6_sql_before_reassign["scopes"][cmp_key]["active_cycles_now"]  # type: ignore[index]
+                )
+                dnc_act = int(
+                    v6_sql_before_reassign["scopes"][cmp_key][  # type: ignore[index]
+                        "dnc_excluded_active_cycles"
+                    ]
+                )
+                raw_unatt = int(sql_expected[cmp_key]["workload"]["unattempted"])
+                v6_unatt = int(
+                    v6_sql_before_reassign["scopes"][cmp_key][  # type: ignore[index]
+                        "uncontacted_active_cycles_now"
+                    ]
+                )
+                dnc_unatt = int(
+                    v6_sql_before_reassign["scopes"][cmp_key][  # type: ignore[index]
+                        "dnc_excluded_uncontacted_cycles"
+                    ]
+                )
+                assert dnc_act == exp_dnc_excl and dnc_unatt == exp_dnc_excl, (
+                    cmp_key,
+                    dnc_act,
+                    dnc_unatt,
+                    exp_dnc_excl,
+                )
+                assert raw_act - v6_act == dnc_act, (cmp_key, raw_act, v6_act, dnc_act)
+                assert raw_unatt - v6_unatt == dnc_unatt, (
+                    cmp_key,
+                    raw_unatt,
+                    v6_unatt,
+                    dnc_unatt,
+                )
+
             base_http = f"http://127.0.0.1:{port}"
             sessions: dict[str, HttpActorSession] = {}
             api_overviews: dict[str, dict[str, object]] = {}
+            v6_api_overviews_before: dict[str, dict[str, object]] = {}
+            v6_qs = urllib.parse.urlencode({"date_from": v6_d_from, "date_to": v6_d_to})
             for role_key, email in (
                 ("staff_a", "staff.a@mock.local"),
                 ("staff_b", "staff.b@mock.local"),
@@ -2888,6 +3591,170 @@ def run_phase_b_and_c_reconcile_and_browser(
                 )
                 assert st_ov == 200, (role_key, st_ov, body_ov)
                 api_overviews[role_key] = body_ov["message"]  # type: ignore[assignment]
+
+                st_v6, body_v6 = s.get_json(
+                    f"/api/method/crm_cskh.api.marketing_crm.get_cskh_overview?{v6_qs}"
+                )
+                assert st_v6 == 200, (role_key, st_v6, body_v6)
+                v6_api_overviews_before[role_key] = body_v6["message"]  # type: ignore[assignment]
+
+            for actor_key, v6_scope_k, exp_staff_list in (
+                ("staff_a", "staff_a", ["staff.a@mock.local"]),
+                ("staff_b", "staff_b", ["staff.b@mock.local"]),
+                ("leader_a", "leader_a", ["staff.a@mock.local", "staff.b@mock.local"]),
+                (
+                    "crm_admin",
+                    "all",
+                    ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
+                ),
+                (
+                    "bod",
+                    "all",
+                    ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
+                ),
+            ):
+                assert_v6_api_matches_sql(
+                    v6_api_overviews_before[actor_key],
+                    v6_sql_before_reassign,
+                    v6_scope_k,
+                    exp_staff_list,
+                    f"before_reassign:{actor_key}",
+                )
+
+            # F-P4-WC-DOM-03 server-side payload verification:
+            # 1) Authorized non-BOD (`staff_a` & `crm_admin`) retain full access to both stored `worker_code`
+            #    and fallback `WKR-{lead_id}` + `lead` + `work_item` + `attempt_id` + `task_id`
+            seeded_wcode_lead_id = str(seeded["seeded_worker_code_lead_id"])
+            seeded_wcode_val = str(seeded["seeded_worker_code_value"])
+            seeded_wcode_wi_id = str(seeded["seeded_worker_code_wi_id"])
+            null_wcode_lead_id = str(seeded["null_worker_code_lead_id"])
+            null_wcode_fallback = str(seeded["null_worker_code_fallback"])
+            null_wcode_wi_id = str(seeded["null_worker_code_wi_id"])
+            sample_attempt_id = str(seeded["sample_attempt_id"])
+            sample_overdue_task_id = str(seeded["sample_overdue_task_id"])
+
+            for auth_role in ("staff_a", "crm_admin"):
+                st_dd_logs, b_dd_logs = sessions[auth_role].get_json(
+                    "/api/method/crm_cskh.api.marketing_crm.get_marketing_drilldown?"
+                    + urllib.parse.urlencode(
+                        {
+                            "metric_key": "contact_logs_in_period",
+                            "date_from": v6_d_from,
+                            "date_to": v6_d_to,
+                            "page_size": 100,
+                        }
+                    )
+                )
+                assert st_dd_logs == 200 and b_dd_logs["message"]["allow_pii"] is True
+                by_wi = {
+                    str(it.get("work_item")): it for it in b_dd_logs["message"]["items"]
+                }
+                assert by_wi[seeded_wcode_wi_id]["worker_code"] == seeded_wcode_val
+                assert by_wi[seeded_wcode_wi_id]["lead"] == seeded_wcode_lead_id
+                assert bool(by_wi[seeded_wcode_wi_id]["attempt_id"])
+                assert bool(by_wi[seeded_wcode_wi_id]["worker_name"])
+                assert bool(by_wi[seeded_wcode_wi_id]["primary_phone"])
+                assert by_wi[null_wcode_wi_id]["worker_code"] == null_wcode_fallback
+                assert by_wi[null_wcode_wi_id]["lead"] == null_wcode_lead_id
+                assert bool(by_wi[null_wcode_wi_id]["attempt_id"])
+                assert bool(by_wi[null_wcode_wi_id]["worker_name"])
+                assert bool(by_wi[null_wcode_wi_id]["primary_phone"])
+
+            # 2) BOD (`bod.viewer@mock.local`) server response strips raw Lead IDs, stored & fallback
+            #    `worker_code`, and operational record IDs (`work_item`, `attempt_id`, `task_id`) while preserving totals
+            bod_v6_ov = v6_api_overviews_before["bod"]
+            assert bod_v6_ov["allow_pii"] is False and bod_v6_ov["actor_scope"] == "bod"
+            bod_drill_payloads: dict[str, dict[str, object]] = {}
+            for mkey_check in (
+                "active_cycles_now",
+                "contact_logs_in_period",
+                "tasks_overdue_now",
+            ):
+                st_bdd, b_bdd = sessions["bod"].get_json(
+                    "/api/method/crm_cskh.api.marketing_crm.get_marketing_drilldown?"
+                    + urllib.parse.urlencode(
+                        {
+                            "metric_key": mkey_check,
+                            "date_from": v6_d_from,
+                            "date_to": v6_d_to,
+                            "page_size": 100,
+                        }
+                    )
+                )
+                assert st_bdd == 200, (mkey_check, st_bdd, b_bdd)
+                msg_bdd = b_bdd["message"]
+                assert msg_bdd["allow_pii"] is False
+                assert int(msg_bdd["total"]) == int(
+                    v6_sql_before_reassign["scopes"]["all"][mkey_check]  # type: ignore[index]
+                )
+                assert len(msg_bdd["items"]) >= 2, (mkey_check, msg_bdd)
+                bod_drill_payloads[mkey_check] = msg_bdd
+
+            all_bod_serialized_rows = [
+                *(bod_v6_ov.get("upcoming_interviews") or []),  # type: ignore[misc]
+                *(bod_v6_ov.get("workday_monitoring_list") or []),  # type: ignore[misc]
+                *(bod_v6_ov.get("recent_contact_logs") or []),  # type: ignore[misc]
+                *bod_drill_payloads["active_cycles_now"]["items"],  # type: ignore[misc]
+                *bod_drill_payloads["contact_logs_in_period"]["items"],  # type: ignore[misc]
+                *bod_drill_payloads["tasks_overdue_now"]["items"],  # type: ignore[misc]
+            ]
+            assert len(bod_v6_ov.get("recent_contact_logs") or []) >= 2  # type: ignore[arg-type]
+            for bod_item in all_bod_serialized_rows:
+                assert bod_item.get("worker_code") is None, bod_item
+                assert bod_item.get("lead") is None, bod_item
+                assert bod_item.get("work_item") is None, bod_item
+                assert bod_item.get("attempt_id") is None, bod_item
+                assert bod_item.get("task_id") is None, bod_item
+                assert bod_item.get("worker_name") is None, bod_item
+                assert bod_item.get("primary_phone") is None, bod_item
+
+            bod_v6_dump = json.dumps(
+                {"overview": bod_v6_ov, "drilldowns": bod_drill_payloads},
+                ensure_ascii=False,
+            )
+            for bod_forbidden in (
+                "CRM-LEAD-",
+                "WKR-",
+                seeded_wcode_lead_id,
+                seeded_wcode_val,
+                seeded_wcode_wi_id,
+                null_wcode_lead_id,
+                null_wcode_fallback,
+                null_wcode_wi_id,
+                str(seeded["primary_lead_id"]),
+                str(seeded["primary_work_item_id"]),
+                str(seeded["primary_phone"]),
+                sample_attempt_id,
+                sample_overdue_task_id,
+                "0917",
+                "Công nhân Đặc Biệt",
+                "Người lao động Mẫu",
+            ):
+                assert bod_forbidden not in bod_v6_dump, (
+                    f"BOD v6 server payload leaked {bod_forbidden!r}"
+                )
+
+            # BOD search-oracle probe by hidden IDs must return 0 matches
+            for probe_q in (
+                seeded_wcode_val,
+                null_wcode_lead_id,
+                str(seeded["primary_work_item_id"]),
+            ):
+                st_pr, b_pr = sessions["bod"].get_json(
+                    "/api/method/crm_cskh.api.marketing_crm.get_marketing_drilldown?"
+                    + urllib.parse.urlencode(
+                        {
+                            "metric_key": "active_cycles_now",
+                            "date_from": v6_d_from,
+                            "date_to": v6_d_to,
+                            "search": probe_q,
+                        }
+                    )
+                )
+                assert st_pr == 200 and int(b_pr["message"]["total"]) == 0, (
+                    probe_q,
+                    b_pr,
+                )
 
             # Assert >50 full-dataset counts & distinct workers < Work Items & exact SQL match
             assert api_overviews["staff_a"]["workload"]["active"] == 61, api_overviews[
@@ -3007,6 +3874,35 @@ def run_phase_b_and_c_reconcile_and_browser(
                 tz_boundary
             )
 
+            # Re-reconcile v6 MariaDB SQL vs API after reassign + TZ probe across all roles
+            v6_sql_after_reassign = query_v6_sql_snapshot(v6_d_from, v6_d_to)
+            for actor_key, v6_scope_k, exp_staff_list in (
+                ("staff_a", "staff_a", ["staff.a@mock.local"]),
+                ("staff_b", "staff_b", ["staff.b@mock.local"]),
+                ("leader_a", "leader_a", ["staff.a@mock.local", "staff.b@mock.local"]),
+                (
+                    "crm_admin",
+                    "all",
+                    ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
+                ),
+                (
+                    "bod",
+                    "all",
+                    ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
+                ),
+            ):
+                st_v6_post, body_v6_post = sessions[actor_key].get_json(
+                    f"/api/method/crm_cskh.api.marketing_crm.get_cskh_overview?{v6_qs}"
+                )
+                assert st_v6_post == 200, (actor_key, st_v6_post, body_v6_post)
+                assert_v6_api_matches_sql(
+                    body_v6_post["message"],
+                    v6_sql_after_reassign,
+                    v6_scope_k,
+                    exp_staff_list,
+                    f"after_reassign:{actor_key}",
+                )
+
             reconciliation_report = {
                 "status": "PASS",
                 "synthetic_dataset": {
@@ -3017,6 +3913,7 @@ def run_phase_b_and_c_reconcile_and_browser(
                     "leader_a_team_work_items": 69,
                     "company_total_work_items": 74,
                     "company_distinct_workers": 68,
+                    "dnc_active_unattempted_work_items": 3,
                 },
                 "sql_vs_api_exact_match": {
                     "staff_a": True,
@@ -3025,10 +3922,24 @@ def run_phase_b_and_c_reconcile_and_browser(
                     "crm_admin": True,
                     "bod_zero_pii": True,
                 },
+                "v6_marketing_sql_vs_api_exact_match": {
+                    "before_reassign": v6_sql_before_reassign,
+                    "after_reassign": v6_sql_after_reassign,
+                    "bod_server_record_id_redaction_verified": True,
+                },
                 "post_reassign_counts": {
                     "staff_a_active": post_a_ov["message"]["workload"]["active"],  # type: ignore[index]
                     "staff_b_active": post_b_ov["message"]["workload"]["active"],  # type: ignore[index]
                     "leader_a_active": post_l_ov["message"]["workload"]["active"],  # type: ignore[index]
+                    "v6_staff_a_active_non_dnc": v6_sql_after_reassign["scopes"][  # type: ignore[index]
+                        "staff_a"
+                    ]["active_cycles_now"],
+                    "v6_leader_a_active_non_dnc": v6_sql_after_reassign["scopes"][  # type: ignore[index]
+                        "leader_a"
+                    ]["active_cycles_now"],
+                    "v6_company_active_non_dnc": v6_sql_after_reassign["scopes"][  # type: ignore[index]
+                        "all"
+                    ]["active_cycles_now"],
                 },
                 "timezone_boundary_2330_ict_vs_tokyo": tz_boundary,
                 "api_snapshots_before_reassign": api_overviews,
@@ -3045,6 +3956,7 @@ def run_phase_b_and_c_reconcile_and_browser(
                 actor_pw=actor_pw,
                 seeded=seeded,
                 screenshots_dir=out_dir / "screenshots",
+                query_v6_sql_fn=query_v6_sql_snapshot,
             )
 
             # Confirm browser-created attempt & Lead field update persisted in MariaDB
