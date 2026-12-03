@@ -186,6 +186,11 @@ class _InMemoryFrappeEnv:
 				"cskh_id_card_status",
 				"cskh_worker_tags",
 				"cskh_zalo_phone",
+				"cskh_worker_code",
+				"cskh_raw_phone_initial",
+				"cskh_initial_source_group",
+				"cskh_initial_source_detail",
+				"cskh_lifecycle_state",
 			},
 			"CSKH Campaign": {
 				"name",
@@ -304,6 +309,19 @@ class _InMemoryFrappeEnv:
 		class _FakeDoc(frappe._dict):
 			def insert(self, ignore_permissions=False):
 				dt = self["doctype"]
+				if dt == "CRM Lead" and self.get("cskh_lifecycle_state") is not None:
+					allowed_lifecycle = {
+						"",
+						"idle_pool",
+						"active_care",
+						"working",
+						"resigned",
+						"do_not_contact",
+					}
+					if str(self.get("cskh_lifecycle_state")) not in allowed_lifecycle:
+						raise frappe.ValidationError(
+							f"Invalid CRM Lead cskh_lifecycle_state: {self.get('cskh_lifecycle_state')!r}"
+						)
 				if dt == "CSKH Identity Index":
 					key_val = self.get("phone_e164") or self.get("normalized_phone") or self.get("phone")
 					for ex in env.tables[dt].values():
@@ -758,6 +776,10 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 		self.assertEqual(res_a["status"], "claimed")
 		self.assertEqual(res_a["national_phone"], "0912345678")
 		self.assertEqual(res_a["assigned_to"], "mkt.a@kcn.vn")
+		self.assertEqual(
+			self.env.tables["CRM Lead"][res_a["lead"]]["cskh_lifecycle_state"],
+			"active_care",
+		)
 
 		# Verify ToDo anchor `CSKH assignment (<work_item>)` is preserved
 		todos = list(self.env.tables["ToDo"].values())

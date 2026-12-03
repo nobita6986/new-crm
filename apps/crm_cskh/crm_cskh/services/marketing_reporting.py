@@ -624,18 +624,21 @@ def _append_redaction_safe_search_sql(
 	plc_fc = _col("CSKH Placement", plc_alias, "receiving_company", "''") if has_plc_join else "''"
 	plc_iz = _col("CSKH Placement", plc_alias, "industrial_zone", "''") if has_plc_join else "''"
 
-	or_parts = [
-		f"lower(coalesce(nullif({w_code_col}, ''), 'WKR-' || `{lead_alias}`.`name`)) like %s"
-		if False
-		else f"lower(coalesce({w_code_col}, '')) like %s",
-		f"lower(coalesce(`{lead_alias}`.`name`, '')) like %s",
-		f"lower(coalesce(`{wi_alias}`.`name`, '')) like %s",
-		f"lower(coalesce(nullif({plc_fc}, ''), {wi_fc}, '')) like %s",
-		f"lower(coalesce(nullif({plc_iz}, ''), {wi_iz}, '')) like %s",
-	]
-	sub_params: list[object] = [like_q, like_q.replace("wkr-", ""), like_q, like_q, like_q]
-
-	if spec.allow_pii and spec.role_profile != "bod":
+	if not spec.allow_pii or spec.role_profile == "bod":
+		or_parts = [
+			f"lower(coalesce(nullif({plc_fc}, ''), {wi_fc}, '')) like %s",
+			f"lower(coalesce(nullif({plc_iz}, ''), {wi_iz}, '')) like %s",
+		]
+		sub_params: list[object] = [like_q, like_q]
+	else:
+		or_parts = [
+			f"lower(coalesce({w_code_col}, '')) like %s",
+			f"lower(coalesce(`{lead_alias}`.`name`, '')) like %s",
+			f"lower(coalesce(`{wi_alias}`.`name`, '')) like %s",
+			f"lower(coalesce(nullif({plc_fc}, ''), {wi_fc}, '')) like %s",
+			f"lower(coalesce(nullif({plc_iz}, ''), {wi_iz}, '')) like %s",
+		]
+		sub_params = [like_q, like_q.replace("wkr-", ""), like_q, like_q, like_q]
 		pii_pred, pii_params = _sql_live_pii_visible_pred(spec, wi_alias=wi_alias)
 		or_parts.append(
 			f"({pii_pred} and ("
@@ -1507,11 +1510,14 @@ def _can_actor_see_live_pii_from_joined_row(row: dict[str, object], spec: Market
 def _serialize_joined_sql_row(
 	row: dict[str, object], spec: MarketingFilterSpec, *, row_index: int | None = None
 ) -> dict[str, object]:
+	bod_redacted = bool(not spec.allow_pii or spec.role_profile == "bod")
 	show_pii = _can_actor_see_live_pii_from_joined_row(row, spec)
 	lead_id = str(row.get("lead_id") or row.get("wi_lead") or "")
-	worker_code = str(row.get("lead_worker_code") or (f"WKR-{lead_id}" if lead_id else ""))
+	worker_code = (
+		None if bod_redacted else str(row.get("lead_worker_code") or (f"WKR-{lead_id}" if lead_id else ""))
+	)
 
-	if not spec.allow_pii or spec.role_profile == "bod":
+	if bod_redacted:
 		worker_name = None
 		primary_phone = None
 		pii_redacted = True
@@ -1550,8 +1556,8 @@ def _serialize_joined_sql_row(
 
 	payload: dict[str, object] = {
 		"worker_code": worker_code,
-		"lead": None if (not spec.allow_pii or pii_redacted) else lead_id,
-		"work_item": str(row.get("wi_name") or ""),
+		"lead": None if (bod_redacted or pii_redacted) else lead_id,
+		"work_item": None if bod_redacted else str(row.get("wi_name") or ""),
 		"cycle_number": cint(row.get("wi_cycle_number") or 1),
 		"worker_name": worker_name,
 		"full_name": worker_name,
@@ -1603,28 +1609,26 @@ def _serialize_joined_sql_row(
 	if row_index is not None:
 		payload["row_index"] = row_index
 	if row.get("extra_attempt_id"):
-		payload["attempt_id"] = str(row["extra_attempt_id"])
+		payload["attempt_id"] = None if bod_redacted else str(row["extra_attempt_id"])
 		payload["occurred_at"] = str(row.get("extra_occurred_at") or "")
 		payload["outcome_code"] = str(row.get("extra_outcome_code") or "")
 		payload["channel"] = str(row.get("extra_channel") or "")
 		payload["attempt_note"] = (
-			None if (not spec.allow_pii or pii_redacted) else str(row.get("extra_attempt_note") or "")
+			None if (bod_redacted or pii_redacted) else str(row.get("extra_attempt_note") or "")
 		)
 	if row.get("extra_interview_date"):
 		payload["interview_date"] = str(row.get("extra_interview_date") or "")[:10]
 		payload["interview_scheduled_at"] = str(row.get("extra_interview_date") or "")
 		payload["interview_status"] = str(row.get("extra_interview_status") or "")
 	if row.get("extra_task_id"):
-		payload["task_id"] = str(row["extra_task_id"])
+		payload["task_id"] = None if bod_redacted else str(row["extra_task_id"])
 		payload["due_date"] = str(row.get("extra_due_date") or "")
 		if row.get("extra_task_status") is not None:
 			payload["task_status"] = str(row.get("extra_task_status") or "")
 	return payload
 
 
-def _query_plan_page(
-	plan: _MetricSqlPlan, spec: MarketingFilterSpec, *, limit: int, offset: int
-) -> list[dict[str, object]]:
+def _query_plan_raw_rows(plan: _MetricSqlPlan, *, limit: int, offset: int) -> list[dict[str, object]]:
 	if not plan.available or limit <= 0:
 		return []
 	sel_sql = _constituent_select_columns_sql(plan)
@@ -1639,9 +1643,15 @@ def _query_plan_page(
 		(*tuple(plan.params), limit, offset),
 		as_dict=True,
 	)
+	return list(raw_rows or [])
+
+
+def _query_plan_page(
+	plan: _MetricSqlPlan, spec: MarketingFilterSpec, *, limit: int, offset: int
+) -> list[dict[str, object]]:
+	raw_rows = _query_plan_raw_rows(plan, limit=limit, offset=offset)
 	return [
-		_serialize_joined_sql_row(r, spec, row_index=offset + idx)
-		for idx, r in enumerate(raw_rows or [], start=1)
+		_serialize_joined_sql_row(r, spec, row_index=offset + idx) for idx, r in enumerate(raw_rows, start=1)
 	]
 
 
@@ -3252,15 +3262,17 @@ def get_cskh_overview(
 	upcoming_interviews = _query_plan_page(
 		preview_plans["interviews_scheduled_in_period"], spec, limit=12, offset=0
 	)
-	mon_due_rows = _query_plan_page(preview_plans["verification_due_now"], spec, limit=10, offset=0)
-	mon_act_rows = _query_plan_page(preview_plans["monitoring_milestone_now"], spec, limit=10, offset=0)
+	mon_due_raw = _query_plan_raw_rows(preview_plans["verification_due_now"], limit=10, offset=0)
+	mon_act_raw = _query_plan_raw_rows(preview_plans["monitoring_milestone_now"], limit=10, offset=0)
 	seen_mon_wi: set[str] = set()
 	workday_monitoring_list: list[dict[str, object]] = []
-	for mr in [*mon_due_rows, *mon_act_rows]:
-		wi_k = str(mr.get("work_item") or "")
+	for raw_mr in [*mon_due_raw, *mon_act_raw]:
+		wi_k = str(raw_mr.get("wi_name") or "")
 		if wi_k and wi_k not in seen_mon_wi:
 			seen_mon_wi.add(wi_k)
-			workday_monitoring_list.append(mr)
+			workday_monitoring_list.append(
+				_serialize_joined_sql_row(raw_mr, spec, row_index=len(workday_monitoring_list) + 1)
+			)
 			if len(workday_monitoring_list) >= 12:
 				break
 	recent_contact_logs = _query_plan_page(preview_plans["contact_logs_in_period"], spec, limit=12, offset=0)
@@ -3809,8 +3821,8 @@ def export_marketing_excel(
 			for item_chunk in _iter_plan_batches(plan, spec, batch_size=eff_batch_sz):
 				yield [
 					[
-						item["worker_code"],
-						item["work_item"],
+						item["worker_code"] or "",
+						item["work_item"] or "",
 						item["cycle_number"],
 						item["worker_name"] or "",
 						item["primary_phone"] or "",

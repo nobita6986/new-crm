@@ -8,11 +8,430 @@ import frappe
 from frappe.utils import add_to_date, now_datetime
 
 from crm_cskh.api import ownership as ownership_api
+from crm_cskh.api import worker_intake as worker_intake_api
 from crm_cskh.api import worker_overview as overview_api
 from crm_cskh.api import workflow as workflow_api
-from crm_cskh.services import runtime_cache, worker_overview
-from crm_cskh.services.errors import Forbidden
+from crm_cskh.p2_models import set_lead_dnc_fields
+from crm_cskh.services import identity as identity_service
+from crm_cskh.services import ownership, read_model, runtime_cache, worker_overview
+from crm_cskh.services.errors import Conflict, DoNotContact, Forbidden
+from crm_cskh.services.phone_identity import normalize_vn_phone
 from crm_cskh.tests.p2_base import P2TestCase
+
+
+def assert_f_pilot_s1_01_worker_intake_orm_regression(tc: P2TestCase) -> None:
+	"""Real Frappe/MariaDB ORM regression for `F-PILOT-S1-01` (`worker_intake.add_worker` & `bulk_add_workers`).
+
+	Verifies against live MariaDB + Frappe `Document.insert()` / `_validate_selects()` (zero ORM mocks):
+	  1. `CRM Lead-cskh_lifecycle_state` exists as a `Select` field allowing `active_care` and rejecting
+	     `in_care` with a genuine `frappe.ValidationError` on `Document.insert()`.
+	  2. A pure `Sales User` calling `crm_cskh.api.worker_intake.add_worker` for a brand-new phone in an
+	     `Active` campaign creates `CRM Lead` (`cskh_lifecycle_state == 'active_care'`), `CSKH Identity Index`,
+	     `CSKH Work Item` (`status == 'assigned'`, `source_type == 'self_sourced'`), `CSKH Active Claim`,
+	     `CSKH Assignment History`, `CSKH Worker Phone`, `ToDo`, and `DocShare`.
+	  3. Preserves RBAC (`Sales User` own read vs foreign `Sales User` / `BOD` / `Guest` / spoofed `actor`),
+	     phone-protection rules (`already_owned_by_me`, colleague `ALREADY_ASSIGNED` with `0` PII leak,
+	     `DoNotContact`), `bulk_add_workers`, and historical closed Work Item / Assignment History integrity
+	     when reclaiming an `idle_pool` lead into `active_care`.
+	"""
+	frappe.set_user("Administrator")
+	created_leads: list[str] = []
+	created_wis: list[str] = []
+	created_camps: list[str] = []
+	created_phones: list[str] = []
+
+	try:
+		# 1. Prove Frappe/MariaDB ORM `Select` validation is LIVE (NOT mocked or bypassed)
+		lead_meta = frappe.get_meta("CRM Lead")
+		lifecycle_df = lead_meta.get_field("cskh_lifecycle_state")
+		tc.assertIsNotNone(lifecycle_df, "CRM Lead-cskh_lifecycle_state Custom Field must exist in MariaDB")
+		tc.assertEqual(lifecycle_df.fieldtype, "Select")
+		valid_opts = set((lifecycle_df.options or "").split("\n"))
+		tc.assertIn("active_care", valid_opts)
+		tc.assertNotIn("in_care", valid_opts)
+
+		probe_phone = tc.next_phone()
+		sp_bad = f"sp_pilot_s1_bad_{frappe.generate_hash(length=6)}"
+		frappe.db.savepoint(sp_bad)
+		try:
+			with tc.assertRaises(frappe.ValidationError):
+				frappe.get_doc(
+					{
+						"doctype": "CRM Lead",
+						"first_name": "[DỮ LIỆU GIẢ LẬP] Probe Invalid Lifecycle",
+						"lead_name": "[DỮ LIỆU GIẢ LẬP] Probe Invalid Lifecycle",
+						"mobile_no": normalize_vn_phone(probe_phone),
+						"status": "New",
+						"cskh_lifecycle_state": "in_care",
+					}
+				).insert(ignore_permissions=True)
+		finally:
+			frappe.db.rollback(save_point=sp_bad)
+
+		# 2. Pure `Sales User` (`staff_a`, non-admin) adds brand-new phone into Active campaign via whitelisted API
+		staff_a_roles = set(frappe.get_roles(tc.staff_a))
+		tc.assertIn("Sales User", staff_a_roles)
+		tc.assertNotIn("CSKH CRM Admin", staff_a_roles)
+		tc.assertNotIn("System Manager", staff_a_roles)
+
+		camp_code = f"PILOT-S1-{frappe.generate_hash(length=8)}"
+		camp_doc = frappe.get_doc(
+			{
+				"doctype": "CSKH Campaign",
+				"code": camp_code,
+				"title": "[DỮ LIỆU GIẢ LẬP] Chiến dịch KCN Pilot S1",
+				"status": "Active",
+				"team_scope": tc.team_a,
+				"factory_name": "[DỮ LIỆU GIẢ LẬP] NM Luxshare Quang Châu",
+				"industrial_zone": "KCN Quang Châu",
+				"target_workdays": 8,
+				"allow_self_sourced": 1,
+			}
+		).insert(ignore_permissions=True)
+		camp_id = str(camp_doc.name)
+		created_camps.append(camp_id)
+
+		phone_1 = tc.next_phone()
+		canon_1 = normalize_vn_phone(phone_1)
+		created_phones.append(canon_1)
+
+		frappe.set_user(tc.staff_a)
+		camp_list = worker_intake_api.campaigns()
+		tc.assertIn(camp_id, {c["campaign"] for c in camp_list["items"]})
+		pre_chk = worker_intake_api.check_phone(phone=phone_1)
+		tc.assertEqual(pre_chk["status"], "available")
+		tc.assertTrue(pre_chk["can_claim"])
+
+		res = worker_intake_api.add_worker(
+			phone=phone_1,
+			full_name="[DỮ LIỆU GIẢ LẬP] Nguyễn Văn Pilot",
+			campaign=camp_id,
+			acquisition_channel="Facebook KCN",
+			birth_year=1998,
+			gender="Nam",
+			current_area="Việt Yên, Bắc Giang",
+			id_card_status="Có CCCD gốc",
+			worker_tags="Đi làm ngay",
+			request_id=tc.unique_key("pilot-s1-add1"),
+		)
+		lead_1 = str(res["lead"])
+		wi_1 = str(res["work_item"])
+		created_leads.append(lead_1)
+		created_wis.append(wi_1)
+
+		tc.assertEqual(res["status"], "claimed")
+		tc.assertTrue(res["created_lead"])
+		tc.assertEqual(res["assigned_to"], tc.staff_a)
+		tc.assertEqual(res["campaign"], camp_id)
+		tc.assertEqual(res["normalized_phone"], canon_1)
+		tc.assertEqual(res["target_workdays"], 8)
+		tc.assertEqual(res["worker_stage"], "new_contact")
+
+		# Verify persisted MariaDB rows & full Frappe ORM `.validate()` on both `CRM Lead` and `CSKH Work Item`
+		frappe.set_user("Administrator")
+		lead_doc = frappe.get_doc("CRM Lead", lead_1)
+		lead_doc.validate()
+		tc.assertEqual(lead_doc.cskh_lifecycle_state, "active_care")
+
+		sql_lead = frappe.db.sql(
+			"""
+			SELECT cskh_lifecycle_state, lead_owner, cskh_initial_source_group,
+			       cskh_initial_source_detail, cskh_worker_code, cskh_gender, cskh_id_card_status
+			FROM `tabCRM Lead`
+			WHERE name = %s
+			""",
+			(lead_1,),
+			as_dict=True,
+		)[0]
+		tc.assertEqual(sql_lead["cskh_lifecycle_state"], "active_care")
+		tc.assertEqual(sql_lead["lead_owner"], tc.staff_a)
+		tc.assertEqual(sql_lead["cskh_initial_source_group"], "self_sourced")
+		tc.assertEqual(sql_lead["cskh_initial_source_detail"], "Facebook KCN")
+		tc.assertEqual(sql_lead["cskh_worker_code"], f"WKR-{lead_1}")
+		tc.assertEqual(sql_lead["cskh_gender"], "Nam")
+		tc.assertEqual(sql_lead["cskh_id_card_status"], "Có CCCD gốc")
+
+		wi_doc = frappe.get_doc("CSKH Work Item", wi_1)
+		wi_doc.validate()
+		tc.assertEqual(wi_doc.status, "assigned")
+		tc.assertEqual(wi_doc.assigned_to, tc.staff_a)
+		tc.assertEqual(wi_doc.campaign, camp_id)
+		tc.assertEqual(wi_doc.lead, lead_1)
+		tc.assertEqual(wi_doc.source_type, "self_sourced")
+		tc.assertEqual(int(wi_doc.target_workdays or 0), 8)
+		tc.assertEqual(wi_doc.worker_stage, "new_contact")
+
+		tc.assertEqual(
+			frappe.db.get_value("CSKH Identity Index", {"normalized_phone": canon_1}, "canonical_lead"),
+			lead_1,
+		)
+		tc.assertEqual(frappe.db.get_value("CSKH Active Claim", {"lead": lead_1}, "work_item"), wi_1)
+		hist_1 = frappe.db.get_all(
+			"CSKH Assignment History",
+			filters={"work_item": wi_1},
+			fields=["name", "action", "to_user", "ownership_end"],
+		)
+		tc.assertEqual(len(hist_1), 1)
+		tc.assertEqual(hist_1[0]["action"], "assign")
+		tc.assertEqual(hist_1[0]["to_user"], tc.staff_a)
+		tc.assertIsNone(hist_1[0]["ownership_end"])
+		tc.assertTrue(
+			frappe.db.exists(
+				"CSKH Worker Phone",
+				{"lead": lead_1, "normalized_phone": canon_1, "phone_role": "primary"},
+			)
+		)
+		tc.assertTrue(
+			frappe.db.exists(
+				"ToDo",
+				{
+					"reference_type": "CRM Lead",
+					"reference_name": lead_1,
+					"allocated_to": tc.staff_a,
+					"status": "Open",
+				},
+			)
+		)
+		tc.assertTrue(
+			frappe.db.exists(
+				"DocShare",
+				{"share_doctype": "CRM Lead", "share_name": lead_1, "user": tc.staff_a, "read": 1},
+			)
+		)
+
+		# 3. Permissions, phone-protection rules, DNC, historical data preservation, and bulk_add_workers
+		tc.assertTrue(frappe.has_permission("CRM Lead", "read", lead_1, user=tc.staff_a))
+		tc.assertFalse(frappe.has_permission("CRM Lead", "read", lead_1, user=tc.staff_c))
+		detail_a = read_model.get_work_item_detail(wi_1, actor=tc.staff_a)
+		tc.assertEqual(detail_a["work_item"]["name"], wi_1)
+		with tc.assertRaises(Forbidden):
+			read_model.get_work_item_detail(wi_1, actor=tc.staff_c)
+
+		# Same owner re-adding canonical `+84...` variant -> `already_owned_by_me`, no duplicate Lead/WI
+		frappe.set_user(tc.staff_a)
+		dup_me = worker_intake_api.add_worker(
+			phone=canon_1,
+			campaign=camp_id,
+			request_id=tc.unique_key("pilot-s1-dupme"),
+		)
+		tc.assertEqual(dup_me["status"], "already_owned_by_me")
+		tc.assertFalse(dup_me["created_lead"])
+		tc.assertEqual(dup_me["work_item"], wi_1)
+		tc.assertEqual(frappe.db.get_value("CRM Lead", lead_1, "cskh_lifecycle_state"), "active_care")
+
+		# Colleague `staff_b` -> `protected_other` (0 PII leaked) and `Conflict(ALREADY_ASSIGNED)`
+		frappe.set_user(tc.staff_b)
+		chk_other = worker_intake_api.check_phone(phone=phone_1)
+		tc.assertEqual(chk_other["status"], "protected_other")
+		tc.assertFalse(chk_other["can_claim"])
+		chk_dump = json.dumps(chk_other, ensure_ascii=False)
+		for secret_val in ("Nguyễn Văn Pilot", lead_1, wi_1, tc.staff_a):
+			tc.assertNotIn(secret_val, chk_dump)
+
+		with tc.assertRaises(Conflict) as ctx_conf:
+			worker_intake_api.add_worker(
+				phone=phone_1,
+				full_name="[DỮ LIỆU GIẢ LẬP] Thử Trùng Bảo Hộ",
+				campaign=camp_id,
+				request_id=tc.unique_key("pilot-s1-colleague"),
+			)
+		tc.assertEqual(ctx_conf.exception.code, "ALREADY_ASSIGNED")
+
+		# Unauthorized roles (`BOD`, `Guest`) and spoofed `actor` parameter fail closed (`Forbidden`)
+		frappe.set_user(tc.bod_user)
+		with tc.assertRaises(Forbidden):
+			worker_intake_api.add_worker(phone=tc.next_phone(), campaign=camp_id)
+		frappe.set_user("Guest")
+		with tc.assertRaises(Forbidden):
+			worker_intake_api.add_worker(phone=tc.next_phone(), campaign=camp_id)
+		frappe.set_user(tc.staff_a)
+		with tc.assertRaises(Forbidden):
+			worker_intake_api.add_worker(phone=tc.next_phone(), campaign=camp_id, actor=tc.staff_b)
+
+		# DNC lead blocked (`DoNotContact`) without mutating DNC lifecycle state
+		frappe.set_user("Administrator")
+		phone_dnc = tc.next_phone()
+		canon_dnc = normalize_vn_phone(phone_dnc)
+		created_phones.append(canon_dnc)
+		lead_dnc_doc = frappe.get_doc(
+			{
+				"doctype": "CRM Lead",
+				"first_name": "[DỮ LIỆU GIẢ LẬP] Lao Động DNC",
+				"lead_name": "[DỮ LIỆU GIẢ LẬP] Lao Động DNC",
+				"mobile_no": canon_dnc,
+				"status": "New",
+				"cskh_lifecycle_state": "do_not_contact",
+			}
+		).insert(ignore_permissions=True)
+		lead_dnc = str(lead_dnc_doc.name)
+		created_leads.append(lead_dnc)
+		set_lead_dnc_fields(
+			lead_dnc,
+			{"cskh_do_not_contact": 1, "cskh_dnc_reason": "Yêu cầu không liên hệ"},
+			update_modified=False,
+		)
+		identity_service.claim_canonical_identity(canon_dnc, lead_dnc)
+
+		frappe.set_user(tc.staff_a)
+		with tc.assertRaises(DoNotContact):
+			worker_intake_api.add_worker(phone=phone_dnc, campaign=camp_id)
+		tc.assertEqual(frappe.db.get_value("CRM Lead", lead_dnc, "cskh_lifecycle_state"), "do_not_contact")
+		tc.assertEqual(frappe.db.count("CSKH Work Item", {"lead": lead_dnc}), 0)
+
+		# Reclaiming an `idle_pool` lead preserves closed historical Work Item & Assignment History
+		# while transitioning `CRM Lead.cskh_lifecycle_state` -> `active_care`
+		phone_hist = tc.next_phone()
+		canon_hist = normalize_vn_phone(phone_hist)
+		created_phones.append(canon_hist)
+		frappe.set_user(tc.staff_a)
+		res_hist = worker_intake_api.add_worker(
+			phone=phone_hist,
+			full_name="[DỮ LIỆU GIẢ LẬP] Công Nhân Lịch Sử",
+			campaign=camp_id,
+			acquisition_channel="Zalo KCN",
+			request_id=tc.unique_key("pilot-s1-hist1"),
+		)
+		lead_hist = str(res_hist["lead"])
+		wi_hist = str(res_hist["work_item"])
+		created_leads.append(lead_hist)
+		created_wis.append(wi_hist)
+
+		frappe.set_user("Administrator")
+		closed_ts = now_datetime()
+		ownership._close_open_interval(wi_hist, closed_ts)
+		frappe.db.delete("CSKH Active Claim", {"lead": lead_hist})
+		frappe.db.set_value(
+			"CSKH Work Item",
+			wi_hist,
+			{
+				"status": "closed",
+				"assigned_to": None,
+				"owner_at_close": tc.staff_a,
+				"closed_at": closed_ts,
+				"closed_by": tc.staff_a,
+				"completion_reason": "Kết thúc đợt chăm sóc 1",
+				"active_lead_lock": None,
+			},
+			update_modified=False,
+		)
+		frappe.db.set_value("CRM Lead", lead_hist, "cskh_lifecycle_state", "idle_pool", update_modified=False)
+		hist_snapshot_before = frappe.db.get_value(
+			"CSKH Work Item",
+			wi_hist,
+			["status", "owner_at_close", "completion_reason", "cycle_number"],
+			as_dict=True,
+		)
+		hist_assign_before = frappe.db.get_all(
+			"CSKH Assignment History",
+			filters={"work_item": wi_hist},
+			fields=["name", "action", "to_user", "ownership_end"],
+		)
+		tc.assertEqual(len(hist_assign_before), 1)
+		tc.assertIsNotNone(hist_assign_before[0]["ownership_end"])
+
+		frappe.set_user(tc.staff_b)
+		reclaim = worker_intake_api.add_worker(
+			phone=phone_hist,
+			full_name="[DỮ LIỆU GIẢ LẬP] Công Nhân Lịch Sử",
+			campaign=camp_id,
+			acquisition_channel="Giới thiệu công nhân",
+			request_id=tc.unique_key("pilot-s1-reclaim"),
+		)
+		wi_reclaim = str(reclaim["work_item"])
+		created_wis.append(wi_reclaim)
+		tc.assertEqual(reclaim["status"], "claimed")
+		tc.assertFalse(reclaim["created_lead"])
+		tc.assertEqual(reclaim["lead"], lead_hist)
+		tc.assertNotEqual(wi_reclaim, wi_hist)
+		tc.assertEqual(reclaim["assigned_to"], tc.staff_b)
+
+		frappe.set_user("Administrator")
+		tc.assertEqual(frappe.db.get_value("CRM Lead", lead_hist, "cskh_lifecycle_state"), "active_care")
+		tc.assertEqual(int(frappe.db.get_value("CSKH Work Item", wi_reclaim, "cycle_number") or 0), 2)
+		tc.assertEqual(frappe.db.get_value("CSKH Work Item", wi_reclaim, "previous_work_item"), wi_hist)
+		hist_snapshot_after = frappe.db.get_value(
+			"CSKH Work Item",
+			wi_hist,
+			["status", "owner_at_close", "completion_reason", "cycle_number"],
+			as_dict=True,
+		)
+		hist_assign_after = frappe.db.get_all(
+			"CSKH Assignment History",
+			filters={"work_item": wi_hist},
+			fields=["name", "action", "to_user", "ownership_end"],
+		)
+		tc.assertEqual(hist_snapshot_after, hist_snapshot_before)
+		tc.assertEqual(hist_assign_after, hist_assign_before)
+
+		# Bulk paste (`bulk_add_workers`) as `Sales User` persists `cskh_lifecycle_state == 'active_care'`
+		phone_bulk = tc.next_phone()
+		canon_bulk = normalize_vn_phone(phone_bulk)
+		created_phones.append(canon_bulk)
+		frappe.set_user(tc.staff_a)
+		bulk_res = worker_intake_api.bulk_add_workers(
+			lines_text=f"{phone_bulk} | [DỮ LIỆU GIẢ LẬP] Trần Thị Bulk | 1999 | Ca ngày\n{phone_hist} | Trùng B",
+			campaign=camp_id,
+			acquisition_channel="TikTok KCN",
+			request_id=tc.unique_key("pilot-s1-bulk"),
+		)
+		tc.assertEqual(bulk_res["counts"]["claimed"], 1)
+		tc.assertEqual(bulk_res["counts"]["protected_other"], 1)
+		wi_bulk = str(bulk_res["results"][0]["work_item"])
+		created_wis.append(wi_bulk)
+		frappe.set_user("Administrator")
+		lead_bulk = str(frappe.db.get_value("CSKH Work Item", wi_bulk, "lead"))
+		created_leads.append(lead_bulk)
+		lead_bulk_doc = frappe.get_doc("CRM Lead", lead_bulk)
+		lead_bulk_doc.validate()
+		tc.assertEqual(lead_bulk_doc.cskh_lifecycle_state, "active_care")
+	finally:
+		frappe.set_user("Administrator")
+		if created_wis:
+			for child_dt in (
+				"CSKH SLA Obligation",
+				"CSKH Contact Attempt",
+				"CSKH Assignment History",
+			):
+				if frappe.db.table_exists(child_dt):
+					frappe.db.sql(
+						f"DELETE FROM `tab{child_dt}` WHERE work_item IN %s",
+						(tuple(created_wis),),
+					)
+			frappe.db.sql("DELETE FROM `tabCSKH Work Item` WHERE name IN %s", (tuple(created_wis),))
+		if created_leads:
+			for lead_child_dt in ("CSKH Active Claim", "CSKH Worker Phone", "CSKH Work Item"):
+				if frappe.db.table_exists(lead_child_dt):
+					frappe.db.sql(
+						f"DELETE FROM `tab{lead_child_dt}` WHERE lead IN %s",
+						(tuple(created_leads),),
+					)
+			frappe.db.sql(
+				"DELETE FROM `tabToDo` WHERE reference_type = 'CRM Lead' AND reference_name IN %s",
+				(tuple(created_leads),),
+			)
+			frappe.db.sql(
+				"DELETE FROM `tabDocShare` WHERE share_doctype = 'CRM Lead' AND share_name IN %s",
+				(tuple(created_leads),),
+			)
+			frappe.db.sql(
+				"DELETE FROM `tabCSKH Identity Index` WHERE canonical_lead IN %s",
+				(tuple(created_leads),),
+			)
+			frappe.db.sql("DELETE FROM `tabCRM Lead` WHERE name IN %s", (tuple(created_leads),))
+		if created_phones and frappe.db.table_exists("CSKH Identity Index"):
+			frappe.db.sql(
+				"DELETE FROM `tabCSKH Identity Index` WHERE normalized_phone IN %s",
+				(tuple(created_phones),),
+			)
+		if created_camps:
+			if frappe.db.table_exists("CSKH Dirty Scope"):
+				frappe.db.sql(
+					"DELETE FROM `tabCSKH Dirty Scope` WHERE campaign IN %s",
+					(tuple(created_camps),),
+				)
+			frappe.db.sql("DELETE FROM `tabCSKH Campaign` WHERE name IN %s", (tuple(created_camps),))
+		frappe.db.commit()
+		runtime_cache.clear_all_local_caches()
 
 
 class TestWorkerCareOverview(P2TestCase):
@@ -367,3 +786,7 @@ class TestWorkerCareOverview(P2TestCase):
 				)
 				frappe.db.set_value("User", self.staff_a, "time_zone", "", update_modified=False)
 				runtime_cache.clear_all_local_caches()
+
+	def test_f_pilot_s1_01_sales_user_add_worker_orm_validates_active_care_lifecycle(self):
+		"""F-PILOT-S1-01: Sales User add_worker persists valid `active_care` lifecycle via live MariaDB ORM."""
+		assert_f_pilot_s1_01_worker_intake_orm_regression(self)

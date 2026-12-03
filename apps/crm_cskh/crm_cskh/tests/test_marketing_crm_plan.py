@@ -377,14 +377,16 @@ class _SqliteFrappeHarness:
 		self._seed_base_records()
 
 	_JSON_COLS_CACHE: dict[str, list[str]] | None = None
+	_CF_SELECT_CACHE: dict[tuple[str, str], set[str]] | None = None
 
 	def _refresh_schema_cache(self) -> None:
 		# Sync every real DocType JSON & custom_field.json column into SQLite so schema drift is impossible!
 		import glob
 
-		if _SqliteFrappeHarness._JSON_COLS_CACHE is None:
+		if _SqliteFrappeHarness._JSON_COLS_CACHE is None or _SqliteFrappeHarness._CF_SELECT_CACHE is None:
 			doctype_glob = os.path.join(_APP_ROOT, "crm_cskh", "crm_cskh", "doctype", "*", "*.json")
 			parsed_cols: dict[str, list[str]] = {}
+			parsed_selects: dict[tuple[str, str], set[str]] = {}
 			for jpath in glob.glob(doctype_glob):
 				with open(jpath, encoding="utf-8") as fh:
 					data = json.load(fh)
@@ -405,7 +407,10 @@ class _SqliteFrappeHarness:
 					fname = cf.get("fieldname")
 					if dt_name and fname:
 						parsed_cols.setdefault(dt_name, []).append(fname)
+						if cf.get("fieldtype") == "Select" and cf.get("options") is not None:
+							parsed_selects[(dt_name, fname)] = set(str(cf["options"]).split("\n"))
 			_SqliteFrappeHarness._JSON_COLS_CACHE = parsed_cols
+			_SqliteFrappeHarness._CF_SELECT_CACHE = parsed_selects
 		json_cols_by_dt = _SqliteFrappeHarness._JSON_COLS_CACHE
 
 		self._cols_cache.clear()
@@ -688,7 +693,21 @@ class _SqliteFrappeHarness:
 			def get_doc_before_save(self):
 				return getattr(self, "_doc_before_save", None)
 
+			def _validate_custom_selects(self):
+				dt_name = self.get("doctype")
+				if not dt_name or not _SqliteFrappeHarness._CF_SELECT_CACHE:
+					return
+				for (sel_dt, fname), allowed in _SqliteFrappeHarness._CF_SELECT_CACHE.items():
+					if sel_dt != dt_name:
+						continue
+					val = self.get(fname)
+					if val is not None and str(val) not in allowed:
+						raise frappe.ValidationError(
+							f"{dt_name}.{fname}: giá trị Select không hợp lệ {val!r} (cho phép: {sorted(allowed)})"
+						)
+
 			def _run_model_validate(self):
+				self._validate_custom_selects()
 				if not harness.validate_models:
 					return
 				dt_name = self.get("doctype")
@@ -733,6 +752,7 @@ class _SqliteFrappeHarness:
 				return self
 
 			def insert(self, ignore_permissions: bool = False, ignore_links: bool = False):
+				self._validate_custom_selects()
 				return self.db_insert()
 
 			def save(self, ignore_permissions: bool = False):
@@ -5333,6 +5353,372 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		self.assertIsNone(self.h.get_value("CSKH Work Item", wi_normal, "open_callback_task"))
 		self.assertEqual(self.h.get_value("CSKH Work Item", wi_fu, "open_callback_task"), fu_task_id)
 		_assert_filter_membership("after_transfer_care_cycle")
+
+	def test_f_pilot_s1_01_sales_user_add_worker_validates_active_care_select(self) -> None:
+		from crm_cskh.api import worker_intake as intake_api
+
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc(
+				{
+					"doctype": "CRM Lead",
+					"first_name": "Probe Invalid",
+					"lead_name": "Probe Invalid",
+					"mobile_no": "+84919000111",
+					"cskh_lifecycle_state": "in_care",
+				}
+			).insert(ignore_permissions=True)
+
+		frappe.session.user = "staff.a@crm.vn"
+		res = intake_api.add_worker(
+			phone="0919888777",
+			full_name="Nguyễn Văn Pilot S1",
+			campaign="CAMP-KCN-01",
+			acquisition_channel="Facebook KCN",
+			birth_year=1998,
+			gender="Nam",
+			id_card_status="Có CCCD gốc",
+			request_id="pilot-s1-unit-1",
+		)
+		self.assertEqual(res["status"], "claimed")
+		self.assertTrue(res["created_lead"])
+		self.assertEqual(
+			self.h.get_value("CRM Lead", res["lead"], "cskh_lifecycle_state"),
+			"active_care",
+		)
+		self.assertEqual(
+			self.h.get_value("CSKH Work Item", res["work_item"], "assigned_to"), "staff.a@crm.vn"
+		)
+
+	def test_f_p4_wc_dom_02_and_03_dnc_kpi_reconciliation_and_bod_record_id_redaction(self) -> None:
+		"""F-P4-WC-DOM-02 & F-P4-WC-DOM-03: Verify DNC exclusion in v6 KPIs vs raw counts, and server-side BOD redaction of Lead ID, stored/fallback worker_code, and operational record IDs across all shared serializers."""
+		from crm_cskh.api import marketing_crm as mkt_rpc
+		from crm_cskh.services import contact_attempt, followup, marketing_placement, marketing_reporting
+
+		self.h.now = datetime(2026, 11, 20, 10, 0, 0)
+		camp = "CAMP-KCN-01"
+
+		# 1. Lead WITH explicit `cskh_worker_code`
+		self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-DOM03-WCODE",
+				"first_name": "Phạm Văn Có Mã",
+				"lead_name": "Phạm Văn Có Mã",
+				"mobile_no": "0978111001",
+				"cskh_worker_code": "WKR-CUSTOM-888",
+				"cskh_initial_source_group": "facebook_ads",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-DOM03-WCODE",
+				"campaign": camp,
+				"lead": "LEAD-DOM03-WCODE",
+				"status": "in_progress",
+				"assigned_to": "staff.a@crm.vn",
+				"assigned_at": "2026-11-05 09:00:00",
+				"cycle_number": 1,
+				"cycle_source_group": "facebook_ads",
+			}
+		).insert()
+
+		# 2. Lead WITHOUT `cskh_worker_code` (`None` -> fallback `WKR-LEAD-DOM03-NOWCODE` for non-BOD)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-DOM03-NOWCODE",
+				"first_name": "Trần Thị Chưa Mã",
+				"lead_name": "Trần Thị Chưa Mã",
+				"mobile_no": "0978111002",
+				"cskh_worker_code": None,
+				"cskh_initial_source_group": "tiktok_ads",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-DOM03-NOWCODE",
+				"campaign": camp,
+				"lead": "LEAD-DOM03-NOWCODE",
+				"status": "assigned",
+				"assigned_to": "staff.a@crm.vn",
+				"assigned_at": "2026-11-06 09:00:00",
+				"cycle_number": 1,
+				"cycle_source_group": "tiktok_ads",
+			}
+		).insert()
+
+		# 3. DNC Lead with 1 uncontacted active cycle (`cskh_do_not_contact = 1`) -> excluded from v6 active & uncontacted
+		self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"name": "LEAD-DOM02-DNC",
+				"first_name": "Lê Văn Từ Chối",
+				"lead_name": "Lê Văn Từ Chối",
+				"mobile_no": "0978111003",
+				"cskh_do_not_contact": 1,
+				"cskh_initial_source_group": "facebook_ads",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"name": "WI-DOM02-DNC",
+				"campaign": camp,
+				"lead": "LEAD-DOM02-DNC",
+				"status": "assigned",
+				"assigned_to": "staff.a@crm.vn",
+				"assigned_at": "2026-11-07 09:00:00",
+				"attempt_count": 0,
+				"cycle_number": 1,
+				"cycle_source_group": "facebook_ads",
+			}
+		).insert()
+
+		for wi_hist, start_ts in (
+			("WI-DOM03-WCODE", "2026-11-05 09:00:00"),
+			("WI-DOM03-NOWCODE", "2026-11-06 09:00:00"),
+		):
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment History",
+					"work_item": wi_hist,
+					"action": "assign",
+					"to_user": "staff.a@crm.vn",
+					"actor": "admin@crm.vn",
+					"event_at": start_ts,
+					"ownership_start": start_ts,
+					"ownership_end": None,
+					"event_id": f"ev-{wi_hist}",
+				}
+			).insert()
+
+		# Record contact attempts on BOTH `WI-DOM03-WCODE` and `WI-DOM03-NOWCODE`, plus overdue task, interview & placement
+		att_1 = contact_attempt.record_attempt(
+			work_item="WI-DOM03-WCODE",
+			channel="phone_call",
+			outcome_code="working_elsewhere",
+			note="Ghi chú nội bộ có mã hồ sơ",
+			idempotency_key="dom03-att-1",
+			actor="staff.a@crm.vn",
+		)
+		att_2 = contact_attempt.record_attempt(
+			work_item="WI-DOM03-NOWCODE",
+			channel="phone_call",
+			outcome_code="no_answer",
+			note="Ghi chú nội bộ chưa có mã hồ sơ",
+			followup_due_at="2026-11-21 09:00:00",
+			followup_title="Gọi lại xác nhận",
+			idempotency_key="dom03-att-2",
+			actor="staff.a@crm.vn",
+		)
+		overdue_task_id = str(att_2["callback_task"])
+		self.h.set_value(
+			"CRM Task", overdue_task_id, "due_date", "2026-11-18 09:00:00", update_modified=False
+		)
+		self.assertIsNotNone(followup)
+
+		iv_res = marketing_placement.schedule_interview(
+			work_item="WI-DOM03-WCODE",
+			scheduled_at="2026-11-19 08:30:00",
+			receiving_company="Canon Bắc Ninh",
+			industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		marketing_placement.record_interview_outcome(
+			appointment_id=iv_res["appointment_id"],
+			status="passed",
+			attended_at="2026-11-19 10:00:00",
+			reason="Đạt phỏng vấn",
+			actor="staff.a@crm.vn",
+		)
+		plc_res = marketing_placement.confirm_actual_placement(
+			work_item="WI-DOM03-WCODE",
+			actual_start_date="2026-11-10",
+			receiving_company="Canon Bắc Ninh",
+			industrial_zone="KCN Quế Võ",
+			worked_day_one=True,
+			day_one_source_type="worker_self_report",
+			day_one_basis_note="Đi làm ngày đầu",
+			actor="staff.a@crm.vn",
+		)
+		self.assertTrue(plc_res["placement_id"])
+
+		# --- F-P4-WC-DOM-02: Independent SQL check (raw active = 3, DNC = 1 -> v6 active_cycles_now = 2, uncontacted = 0) ---
+		raw_active_sql = int(
+			self.h.conn.execute(
+				"SELECT COUNT(*) FROM `tabCSKH Work Item` WHERE status IN ('queued','assigned','in_progress','on_hold')"
+			).fetchone()[0]
+		)
+		v6_active_sql = int(
+			self.h.conn.execute(
+				"""SELECT COUNT(*) FROM `tabCSKH Work Item` wi
+				   LEFT JOIN `tabCRM Lead` l ON l.name = wi.lead
+				   WHERE wi.status IN ('queued','assigned','in_progress','on_hold')
+				     AND COALESCE(l.cskh_do_not_contact, 0) = 0"""
+			).fetchone()[0]
+		)
+		v6_uncontacted_sql = int(
+			self.h.conn.execute(
+				"""SELECT COUNT(*) FROM `tabCSKH Work Item` wi
+				   LEFT JOIN `tabCRM Lead` l ON l.name = wi.lead
+				   WHERE wi.status IN ('queued','assigned','in_progress','on_hold')
+				     AND COALESCE(wi.attempt_count, 0) = 0
+				     AND COALESCE(l.cskh_do_not_contact, 0) = 0"""
+			).fetchone()[0]
+		)
+		self.assertEqual(raw_active_sql, 3)
+		self.assertEqual(v6_active_sql, 2)
+		self.assertEqual(v6_uncontacted_sql, 0)
+
+		for actor_u in ("staff.a@crm.vn", "mgr.north@crm.vn", "admin@crm.vn", "bod@crm.vn"):
+			frappe.session.user = actor_u
+			ov = mkt_rpc.get_cskh_overview(
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20 12:00:00",
+			)
+			self.assertEqual(ov["summary_cards"]["active_cycles_now"]["value"], v6_active_sql)
+			self.assertEqual(
+				ov["summary_cards"]["uncontacted_active_cycles_now"]["value"], v6_uncontacted_sql
+			)
+
+		# --- F-P4-WC-DOM-03: Authorized staff/leader/admin keep full worker_code (stored + fallback) & operational IDs ---
+		for auth_u in ("staff.a@crm.vn", "mgr.north@crm.vn", "admin@crm.vn"):
+			dd_auth = marketing_reporting.get_marketing_drilldown(
+				metric_key="contact_logs_in_period",
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20 12:00:00",
+				actor=auth_u,
+			)
+			self.assertTrue(dd_auth["allow_pii"])
+			by_wi = {r["work_item"]: r for r in dd_auth["items"]}
+			self.assertEqual(by_wi["WI-DOM03-WCODE"]["worker_code"], "WKR-CUSTOM-888")
+			self.assertEqual(by_wi["WI-DOM03-WCODE"]["lead"], "LEAD-DOM03-WCODE")
+			self.assertEqual(by_wi["WI-DOM03-WCODE"]["attempt_id"], att_1["attempt_id"])
+			self.assertEqual(by_wi["WI-DOM03-NOWCODE"]["worker_code"], "WKR-LEAD-DOM03-NOWCODE")
+			self.assertEqual(by_wi["WI-DOM03-NOWCODE"]["lead"], "LEAD-DOM03-NOWCODE")
+			self.assertEqual(by_wi["WI-DOM03-NOWCODE"]["attempt_id"], att_2["attempt_id"])
+
+		# --- F-P4-WC-DOM-03: BOD server response strips Lead ID, stored & fallback worker_code, and operational IDs ---
+		frappe.session.user = "bod@crm.vn"
+		ov_bod = mkt_rpc.get_cskh_overview(
+			date_from="2026-11-01",
+			date_to="2026-11-20",
+			as_of="2026-11-20 12:00:00",
+		)
+		self.assertFalse(ov_bod["allow_pii"])
+		# Deduplicated `workday_monitoring_list` still preserves row count (1 due placement in Cohort D) for BOD!
+		self.assertEqual(len(ov_bod["upcoming_interviews"]), 1)
+		self.assertEqual(len(ov_bod["workday_monitoring_list"]), 1)
+		self.assertEqual(len(ov_bod["recent_contact_logs"]), 2)
+
+		bod_dds = {
+			mk: mkt_rpc.get_marketing_drilldown(
+				metric_key=mk,
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20 12:00:00",
+			)
+			for mk in ("active_cycles_now", "contact_logs_in_period", "tasks_overdue_now")
+		}
+		self.assertEqual(bod_dds["active_cycles_now"]["total"], 2)
+		self.assertEqual(bod_dds["contact_logs_in_period"]["total"], 2)
+		self.assertGreaterEqual(bod_dds["tasks_overdue_now"]["total"], 1)
+		self.assertEqual(
+			bod_dds["tasks_overdue_now"]["total"],
+			ov_bod["summary_cards"]["tasks_overdue_now"]["value"],
+		)
+
+		all_bod_rows = [
+			*ov_bod["upcoming_interviews"],
+			*ov_bod["workday_monitoring_list"],
+			*ov_bod["recent_contact_logs"],
+			*bod_dds["active_cycles_now"]["items"],
+			*bod_dds["contact_logs_in_period"]["items"],
+			*bod_dds["tasks_overdue_now"]["items"],
+		]
+		for r_bod in all_bod_rows:
+			self.assertIsNone(r_bod.get("worker_code"))
+			self.assertIsNone(r_bod.get("lead"))
+			self.assertIsNone(r_bod.get("work_item"))
+			self.assertIsNone(r_bod.get("attempt_id"))
+			self.assertIsNone(r_bod.get("task_id"))
+			self.assertIsNone(r_bod.get("worker_name"))
+			self.assertIsNone(r_bod.get("primary_phone"))
+
+		bod_json = json.dumps({"ov": ov_bod, "dd": bod_dds}, ensure_ascii=False)
+		for leaked_tok in (
+			"LEAD-DOM03-WCODE",
+			"LEAD-DOM03-NOWCODE",
+			"LEAD-DOM02-DNC",
+			"WKR-CUSTOM-888",
+			"WKR-LEAD-DOM03-NOWCODE",
+			"WKR-",
+			"WI-DOM03-WCODE",
+			"WI-DOM03-NOWCODE",
+			"WI-DOM02-DNC",
+			str(att_1["attempt_id"]),
+			str(att_2["attempt_id"]),
+			overdue_task_id,
+			"Phạm Văn Có Mã",
+			"Trần Thị Chưa Mã",
+			"0978111",
+		):
+			self.assertNotIn(leaked_tok, bod_json)
+
+		# BOD search-oracle probe by hidden worker_code / lead / work_item returns 0 rows
+		for q_secret in ("WKR-CUSTOM-888", "LEAD-DOM03-NOWCODE", "WI-DOM03-WCODE"):
+			dd_probe = mkt_rpc.get_marketing_drilldown(
+				metric_key="active_cycles_now",
+				date_from="2026-11-01",
+				date_to="2026-11-20",
+				as_of="2026-11-20 12:00:00",
+				search=q_secret,
+			)
+			self.assertEqual(dd_probe["total"], 0)
+			# Whereas searching by non-PII receiving company still works for BOD
+		dd_canon = mkt_rpc.get_marketing_drilldown(
+			metric_key="active_cycles_now",
+			date_from="2026-11-01",
+			date_to="2026-11-20",
+			as_of="2026-11-20 12:00:00",
+			search="Canon",
+		)
+		self.assertEqual(dd_canon["total"], 1)
+
+		# BOD drilldown `.xlsx` export also strips worker_code & work_item cleanly (writes "" not "None")
+		with tempfile.TemporaryDirectory() as tmpdir:
+			priv_dir = os.path.join(tmpdir, "private", "files")
+			os.makedirs(priv_dir, exist_ok=True)
+			with mock.patch.object(
+				frappe, "get_site_path", side_effect=lambda *parts: os.path.join(tmpdir, *parts), create=True
+			):
+				exp_bod = mkt_rpc.export_marketing_excel(
+					export_target="drilldown",
+					metric_key="contact_logs_in_period",
+					date_from="2026-11-01",
+					date_to="2026-11-20",
+					as_of="2026-11-20 12:00:00",
+				)
+				dl_bod = mkt_rpc.download_marketing_export(job_id=exp_bod["job_id"])
+				wb_bod = openpyxl.load_workbook(io.BytesIO(dl_bod["content"]))
+				bod_xlsx_text = " ".join(
+					str(c or "")
+					for sheet in wb_bod.worksheets
+					for row in sheet.iter_rows(values_only=True)
+					for c in row
+				)
+				for leaked_tok in (
+					"WKR-CUSTOM-888",
+					"WKR-LEAD-DOM03-NOWCODE",
+					"LEAD-DOM03",
+					"WI-DOM03",
+					"None",
+				):
+					self.assertNotIn(leaked_tok, bod_xlsx_text)
 
 
 def test_phone_cell_parser_unit_cases() -> None:

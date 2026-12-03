@@ -34,8 +34,8 @@ concurrency:
 
 env:
   PINNED_APP_SHA: "${{ inputs.app_commit_sha || github.sha }}"
-  PINNED_APPS_TREE_SHA: "fee80664545996cc3086797a384db9753180aba5"
-  PINNED_CSKH_TREE_SHA: "2fd725c34e111ff4f93cea1f5fd8a5bf3c724dff"
+  PINNED_APPS_TREE_SHA: "9ef72338137eea0b5842a532a230feee86e8332b"
+  PINNED_CSKH_TREE_SHA: "320a84f3d972d89d8f89336984db93790c88e01c"
   MARIADB_IMAGE: "mariadb:11.8@sha256:f16d7a344413e519dff518f27bdb221388f84b0d274c97c4fb5f2cb0dc1b34fa"
   REDIS_IMAGE: "redis:8.6-alpine@sha256:ac2da09bc822f325a9f68f533120b86fa39c1b8db46b3aa7c1bbea7fdfd4fcba"
   BENCH_IMAGE: "frappe/bench:v5.31.0@sha256:3b75943bf00a1db92723d99ec34fbfa92f4b67b9b643ae1e96750899b7fbd980"

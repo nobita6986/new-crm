@@ -3560,6 +3560,234 @@ vm.runInNewContext(code, ctx);
 			7,
 		)
 
+	def test_f_p4_wc_marketing_only_outage_and_bod_dom_zero_record_ids(self) -> None:
+		"""Verify `worker-overview.js` handles Marketing-only API outages (while Worker Overview returns 200) cleanly on both refresh and initial load, and renders 0 record IDs in BOD DOM."""
+		import json
+		import shutil
+		import subprocess
+
+		node_bin = shutil.which("node")
+		self.assertIsNotNone(node_bin, "Node.js is required for worker-overview.js runtime verification")
+
+		overview_js_path = os.path.abspath(
+			os.path.join(os.path.dirname(__file__), "..", "public", "cskh", "worker-overview.js")
+		)
+		runner_js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeNode(tag, attrs = {}) {
+  const classes = new Set(String(attrs.class || '').split(/\s+/).filter(Boolean));
+  const attributes = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k !== 'class' && k !== 'text' && k !== 'onclick' && v !== undefined && v !== null) attributes[k] = String(v);
+  }
+  const node = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: attrs.id || '',
+    hidden: Boolean(attrs.hidden),
+    disabled: Boolean(attrs.disabled),
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    style: {},
+    children: [],
+    listeners: {},
+    classList: {
+      add: c => classes.add(c),
+      remove: c => classes.delete(c),
+      contains: c => classes.has(c),
+    },
+    get className() { return Array.from(classes).join(' '); },
+    set className(v) {
+      classes.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    },
+    get innerText() {
+      if (this.hidden) return '';
+      const ch = this.children.map(c => c.innerText || '').filter(Boolean).join(' ');
+      return [this.textContent, ch].filter(Boolean).join(' ').trim();
+    },
+    setAttribute(k, v) { attributes[k] = String(v); if (k === 'hidden') this.hidden = true; },
+    getAttribute(k) { return k === 'class' ? this.className : (Object.prototype.hasOwnProperty.call(attributes, k) ? attributes[k] : null); },
+    removeAttribute(k) { delete attributes[k]; if (k === 'hidden') this.hidden = false; },
+    appendChild(child) { if (child) this.children.push(child); return child; },
+    remove() {},
+    scrollIntoView() {},
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    async click() {
+      if (typeof this.onclick === 'function') await this.onclick({ stopPropagation() {}, preventDefault() {} });
+      for (const fn of (this.listeners.click || [])) await fn({ stopPropagation() {}, preventDefault() {} });
+    },
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) if (c && c.findAll) c.findAll(pred, out);
+      return out;
+    },
+  };
+  if (typeof attrs.onclick === 'function') node.onclick = attrs.onclick;
+  return node;
+}
+
+async function mountOverview({ caps, mktPrimaryFail, mktFallbackFail, bodItems }) {
+  const byId = {};
+  const add = (t, id, hidden = false) => { const n = makeNode(t, { id, hidden }); byId[id] = n; return n; };
+  const root = add('section', 'care-overview', false);
+  root.appendChild(add('div', 'care-status', false));
+  const dataWrap = root.appendChild(add('div', 'care-data', true));
+  dataWrap.appendChild(add('div', 'care-bod-banner', true));
+  const acc = dataWrap.appendChild(add('section', 'care-acceptance-card', false));
+  acc.appendChild(add('button', 'care-refresh', false));
+  acc.appendChild(add('div', 'care-accept-alert', false));
+  acc.appendChild(add('div', 'care-accept-summary', false));
+  acc.appendChild(add('div', 'care-accept-staff', true));
+  acc.appendChild(add('div', 'mkt-drilldown-card', true));
+  acc.appendChild(add('div', 'mkt-record-drawer', true));
+  acc.appendChild(add('div', 'mkt-funnel-box', false));
+  acc.appendChild(add('div', 'mkt-cohort-summary', false));
+  acc.appendChild(add('div', 'mkt-source-chart-box', false));
+  acc.appendChild(add('div', 'mkt-bottom-operational-grid', false));
+  acc.appendChild(add('div', 'care-accept-lists', true));
+  for (const id of ['care-role', 'care-scope', 'care-day', 'care-updated']) dataWrap.appendChild(add('span', id, false));
+  dataWrap.appendChild(add('p', 'care-tz-note', true));
+  dataWrap.appendChild(add('div', 'care-empty', true));
+  dataWrap.appendChild(add('div', 'care-metrics', true));
+
+  let pFail = Boolean(mktPrimaryFail);
+  let fbFail = Boolean(mktFallbackFail);
+  let wo200 = 0;
+
+  const cskh = {
+    capabilities: () => caps,
+    t: s => s,
+    el: (tag, attrs, children) => {
+      const n = makeNode(tag, attrs || {});
+      if (n.id) byId[n.id] = n;
+      (children || []).forEach(c => {
+        if (c === null || c === undefined) return;
+        if (typeof c === 'string' || typeof c === 'number') n.appendChild(makeNode('span', { text: String(c) }));
+        else n.appendChild(c);
+      });
+      return n;
+    },
+    clear: n => { if (n) { n.children = []; n.textContent = ''; } },
+    formatNumber: v => String(v || 0),
+    formatDate: d => String(d || '2026-12-03 08:00'),
+    formatDateOnly: d => String(d || '2026-12-03'),
+    scopeLabel: s => s,
+    errorText: c => c,
+    serverNow: () => new Date('2026-12-03T01:00:00Z'),
+    dateKeyInTz: () => '2026-12-03',
+    loadPersistedFilters: (_k, def) => Object.assign({}, def),
+    savePersistedFilters: () => {},
+    get: async ep => {
+      if (ep === 'crm_cskh.api.worker_overview.get_overview') {
+        wo200 += 1;
+        return {
+          scope: caps.bod ? 'all' : 'self',
+          as_of: '2026-12-03T08:00:00+07:00',
+          timezone: { site: 'Asia/Ho_Chi_Minh', effective: 'Asia/Ho_Chi_Minh' },
+          day: { date: '2026-12-03' },
+          workload: { active: 60, contact_records: 55, unattempted: 49, attempted: 11, connected: 4 },
+          callbacks: { open: 3, overdue: 1, today: 2 },
+          bottlenecks: { on_hold: 0, active_assignees: 1, assignees_with_unattempted: 1, assignees_with_overdue: 1 },
+          do_not_contact: 2,
+          sla: { pending: 50, overdue: 1 },
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_cskh_overview') {
+        if (pFail) { const e = new Error('Primary Mkt 500'); e.status = 500; throw e; }
+        return {
+          allow_pii: Boolean(caps.pii),
+          summary_cards: {
+            active_cycles_now: { value: 57 },
+            uncontacted_active_cycles_now: { value: 46 },
+            cycles_opened_in_period: { value: 60 },
+            distinct_workers_contacted_in_period: { value: 11 },
+            contact_logs_in_period: { value: 11 },
+            tasks_overdue_now: { value: 1 },
+          },
+          per_cskh_rows: [{ staff_user: 'staff.a@crm.vn', active_cycles_now: 57, uncontacted_active_cycles_now: 46, cycles_opened_in_period: 60, contact_logs_in_period: 11 }],
+          upcoming_interviews: bodItems || [],
+          workday_monitoring_list: bodItems || [],
+          recent_contact_logs: bodItems || [],
+        };
+      }
+      if (ep === 'crm_cskh.api.worker_marketing_ui.marketing_overview') {
+        if (fbFail) { const e = new Error('Fallback Mkt 500'); e.status = 500; throw e; }
+        return {};
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_marketing_drilldown') {
+        return { allow_pii: Boolean(caps.pii), total: (bodItems || []).length, page: 1, page_size: 20, items: bodItems || [] };
+      }
+      return { cohort_totals: { N: 0, A: 0, B: 0, C: 0, D: 0, reconciled: true }, rates: {}, per_cskh_cohort_rows: [] };
+    },
+  };
+
+  vm.runInNewContext(code, {
+    window: { location: { href: 'http://localhost/cskh', pathname: '/cskh', search: '' }, history: { replaceState: () => {} }, setInterval: () => 1, addEventListener: () => {} },
+    document: { hidden: false, body: root, getElementById: id => byId[id] || null, createElement: t => makeNode(t), createElementNS: (_n, t) => makeNode(t), addEventListener: () => {} },
+    URL, URLSearchParams, cskh, Promise, Date, Math, Number, String, Boolean, Object, Array,
+  });
+  await new Promise(r => setTimeout(r, 30));
+  return { byId, root, getWo200: () => wo200, setMktFail: (p, fb) => { pFail = p; fbFail = fb; } };
+}
+
+(async () => {
+  // 1. Initial Marketing-only failure while Worker Overview returns 200 -> error & 0 fake cards
+  const initFail = await mountOverview({ caps: { pii: true, staff: true }, mktPrimaryFail: true, mktFallbackFail: true });
+  const initCards = initFail.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
+
+  // 2. Refresh Marketing-only failure while Worker Overview returns 200 -> retains snapshot & data-stale=1
+  const okThenFail = await mountOverview({ caps: { pii: true, staff: true }, mktPrimaryFail: false, mktFallbackFail: false });
+  const snapBefore = okThenFail.byId['care-accept-summary'].innerText;
+  okThenFail.setMktFail(true, true);
+  await okThenFail.byId['care-refresh'].click();
+  await new Promise(r => setTimeout(r, 20));
+
+  // 3. BOD redacted items (`worker_code: null, lead: null, work_item: null, attempt_id: null`) -> `#1, #2` & 'NLĐ'
+  const redactedRows = [
+    { row_index: 1, worker_code: null, lead: null, work_item: null, attempt_id: null, worker_name: null, primary_phone: null, worker_stage: 'consulting', cycle_source_group: 'facebook_ads', confirmed_workdays: 3 },
+    { row_index: 2, worker_code: null, lead: null, work_item: null, attempt_id: null, worker_name: null, primary_phone: null, worker_stage: 'new_contact', cycle_source_group: 'tiktok_ads', confirmed_workdays: 0 },
+  ];
+  const bodView = await mountOverview({ caps: { pii: false, bod: true }, mktPrimaryFail: false, mktFallbackFail: false, bodItems: redactedRows });
+  const bodKpis = bodView.byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'));
+  await bodKpis[1].click();
+  await new Promise(r => setTimeout(r, 20));
+
+  console.log(JSON.stringify({
+    initWo200: initFail.getWo200(),
+    initHidden: initFail.byId['care-data'].hidden && initFail.byId['care-acceptance-card'].hidden,
+    initCardCount: initCards.length,
+    initIsError: initFail.byId['care-status'].className.includes('is-error'),
+    refreshWo200: okThenFail.getWo200(),
+    refreshStale: okThenFail.byId['care-data'].getAttribute('data-stale'),
+    refreshRetained: okThenFail.byId['care-accept-summary'].innerText === snapBefore && snapBefore.includes('Đang chăm: 57'),
+    bodHasNldLabel: bodView.byId['mkt-bottom-operational-grid'].innerText.includes('NLĐ'),
+    bodDrillHasHash12: bodView.byId['mkt-drilldown-card'].innerText.includes('#1') && bodView.byId['mkt-drilldown-card'].innerText.includes('#2'),
+    bodZeroLeaks: !bodView.root.innerText.includes('WKR-') && !bodView.root.innerText.includes('LEAD-') && !bodView.root.innerText.includes('WI-'),
+  }));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", runner_js, overview_js_path],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+		self.assertEqual(out["initWo200"], 1)
+		self.assertTrue(out["initHidden"])
+		self.assertEqual(out["initCardCount"], 0)
+		self.assertTrue(out["initIsError"])
+		self.assertEqual(out["refreshWo200"], 2)
+		self.assertEqual(out["refreshStale"], "1")
+		self.assertTrue(out["refreshRetained"])
+		self.assertTrue(out["bodHasNldLabel"])
+		self.assertTrue(out["bodDrillHasHash12"])
+		self.assertTrue(out["bodZeroLeaks"])
+
 
 if __name__ == "__main__":
 	unittest.main()

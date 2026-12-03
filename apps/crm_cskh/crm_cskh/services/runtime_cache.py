@@ -117,6 +117,8 @@ class _BoundedLRU:
 _EPOCH_LOCK = threading.RLock()
 _SITE_EPOCHS: dict[str, tuple[float, dict[str, int]]] = {}
 _SITE_GENS: dict[str, int] = {}
+_SITE_EPOCH_REV: dict[str, int] = {}
+_GLOBAL_CLEAR_REV: int = 0
 _SITE_DIAG_FLAGS: dict[str, tuple[bool, bool]] = {}
 
 _SCHEMA_LRU = _BoundedLRU(maxsize=2048)
@@ -659,11 +661,20 @@ def _clear_all_lru_stores() -> None:
 _WORKER_LAST_BRANDING_EPOCH: dict[str, int] = {}
 
 
+def _bump_site_epoch_rev_locked(site: str) -> int:
+	rev = _SITE_EPOCH_REV.get(site, 0) + 1
+	_SITE_EPOCH_REV[site] = rev
+	return rev
+
+
 def clear_all_local_caches() -> None:
+	global _GLOBAL_CLEAR_REV
 	_clear_all_lru_stores()
 	with _EPOCH_LOCK:
+		_GLOBAL_CLEAR_REV += 1
 		_SITE_EPOCHS.clear()
 		_SITE_GENS.clear()
+		_SITE_EPOCH_REV.clear()
 		_SITE_DIAG_FLAGS.clear()
 		_WORKER_LAST_BRANDING_EPOCH.clear()
 	local = getattr(frappe, "local", None)
@@ -688,12 +699,26 @@ def _ensure_redis_gen(cache_obj, rkey) -> int:
 	return int(seed_str)
 
 
-def _sync_site_epochs(site: str, *, force: bool = False) -> dict[str, int]:
+def _sync_site_epochs_snapshot(site: str, *, force: bool = False) -> tuple[int, int, int, dict[str, int]]:
+	"""Synchronize `site` epochs and return a consistent `(clear_rev, site_rev, gen, epochs)` tuple.
+
+	All four tuple elements are captured atomically inside a single `with _EPOCH_LOCK:` critical
+	section (`F-P3-SF-01`) so a concurrent thread bumping an epoch, rotating Redis generation
+	(`FLUSHALL`), or calling `clear_all_local_caches()` can never cause a caller to pair a newer
+	`(clear_rev, site_rev, gen)` with an older `epochs` dictionary.
+	"""
 	now_mono = time.monotonic()
 	with _EPOCH_LOCK:
+		start_clear_rev = _GLOBAL_CLEAR_REV
+		start_gen = _SITE_GENS.get(site, 0)
 		cached = _SITE_EPOCHS.get(site)
 		if not force and cached is not None and (now_mono - cached[0]) < _EPOCH_SYNC_TTL_SEC:
-			return cached[1]
+			return (
+				start_clear_rev,
+				_SITE_EPOCH_REV.get(site, 0),
+				start_gen or 1,
+				dict(cached[1]),
+			)
 		if cached is not None and not force:
 			# Stamp refresh-in-progress so concurrent Gunicorn threads don't stampede Redis
 			_SITE_EPOCHS[site] = (now_mono, cached[1])
@@ -750,65 +775,115 @@ def _sync_site_epochs(site: str, *, force: bool = False) -> dict[str, int]:
 		with _EPOCH_LOCK:
 			_SITE_DIAG_FLAGS[site] = (diag_probe, diag_disable_coalesce)
 			prev_gen = _SITE_GENS.get(site, 0)
-			if redis_gen != prev_gen:
+			cur = _SITE_EPOCHS.get(site)
+			prev_map = cur[1] if cur is not None else None
+			if prev_gen != 0 and prev_gen != start_gen and redis_gen == start_gen:
+				# Another thread already rotated `_SITE_GENS[site]` past `start_gen` while our
+				# unlocked Redis read saw pre-flush `start_gen`; never clobber the newer generation.
+				epochs_snap = dict(cur[1]) if cur is not None else {}
+				snap = (
+					_GLOBAL_CLEAR_REV,
+					_SITE_EPOCH_REV.get(site, 0),
+					prev_gen,
+					epochs_snap,
+				)
+			elif redis_gen != prev_gen:
 				# Redis `FLUSHALL` (`frappe.clear_cache()`) or first worker sync: adopt Redis epochs
 				# authoritatively and purge any pre-flush in-process LRU entries!
 				_SITE_GENS[site] = redis_gen
 				epochs = dict(redis_epochs)
 				_SITE_EPOCHS[site] = (now_mono, epochs)
+				cur_rev = _bump_site_epoch_rev_locked(site)
 				gen_changed = prev_gen != 0
+				snap = (_GLOBAL_CLEAR_REV, cur_rev, redis_gen, dict(epochs))
 			else:
 				epochs = dict(redis_epochs)
-				cur = _SITE_EPOCHS.get(site)
 				if cur is not None:
 					for k_str, v_int in cur[1].items():
 						if v_int > epochs.get(k_str, 0):
 							epochs[k_str] = v_int
 				_SITE_EPOCHS[site] = (now_mono, epochs)
+				if prev_map is None or epochs != prev_map:
+					cur_rev = _bump_site_epoch_rev_locked(site)
+				else:
+					cur_rev = _SITE_EPOCH_REV.get(site, 0)
+				snap = (_GLOBAL_CLEAR_REV, cur_rev, prev_gen or 1, dict(epochs))
 		if gen_changed:
 			_clear_all_lru_stores()
-		return epochs
+		return snap
 
 	with _EPOCH_LOCK:
-		_SITE_GENS.setdefault(site, 1)
-		fallback_epochs = dict(cached[1]) if cached is not None else {}
+		gen_val = _SITE_GENS.setdefault(site, 1) or 1
+		# Never resurrect pre-`clear_all_local_caches()` OR pre-generation-rotation (`start_gen != gen_val`)
+		# epochs across a failed Redis read: `cached[1]` is valid ONLY when it belongs to `gen_val`.
+		can_reuse_cached = (
+			cached is not None and _GLOBAL_CLEAR_REV == start_clear_rev and gen_val == start_gen
+		)
+		fallback_epochs = dict(cached[1]) if can_reuse_cached else {}
 		cur = _SITE_EPOCHS.get(site)
+		prev_map = cur[1] if cur is not None else None
 		if cur is not None:
 			for k_str, v_int in cur[1].items():
 				if v_int > fallback_epochs.get(k_str, 0):
 					fallback_epochs[k_str] = v_int
-		_SITE_EPOCHS[site] = (now_mono, fallback_epochs)
-		return fallback_epochs
+		stamp_mono = max(time.monotonic(), cur[0] if cur is not None else now_mono)
+		_SITE_EPOCHS[site] = (stamp_mono, fallback_epochs)
+		if prev_map is None or fallback_epochs != prev_map:
+			cur_rev = _bump_site_epoch_rev_locked(site)
+		else:
+			cur_rev = _SITE_EPOCH_REV.get(site, 0)
+		return (_GLOBAL_CLEAR_REV, cur_rev, gen_val, dict(fallback_epochs))
+
+
+def _sync_site_epochs(site: str, *, force: bool = False) -> dict[str, int]:
+	return _sync_site_epochs_snapshot(site, force=force)[3]
 
 
 def _get_current_epochs(site: str) -> tuple[int, dict[str, int]]:
-	"""Sync once per HTTP request (`0 ms` cross-worker staleness) and reuse across the request."""
+	"""Sync once per HTTP request (`0 ms` cross-worker staleness) and reuse across the request.
+
+	Tracks the process-wide `(clear_rev, site_epoch_rev)` under `_EPOCH_LOCK` (`O(1)`, zero Redis
+	RTT) so if a sibling thread in the same multi-threaded worker bumps an epoch, observes a Redis
+	`FLUSHALL` generation change, or clears local caches, this thread immediately adopts the newer
+	in-process epoch instead of serving a stale thread-local snapshot.
+	"""
 	local = getattr(frappe, "local", None)
 	if local is not None:
 		req_ep = getattr(local, "_cskh_req_epochs", None)
-		if isinstance(req_ep, tuple) and len(req_ep) == 3 and req_ep[0] == site:
-			return req_ep[1], req_ep[2]
-		epochs = _sync_site_epochs(site, force=True)
-		with _EPOCH_LOCK:
-			gen_val = _SITE_GENS.get(site, 1)
-		local._cskh_req_epochs = (site, gen_val, epochs)
-		return gen_val, epochs
-	epochs = _sync_site_epochs(site, force=False)
-	with _EPOCH_LOCK:
-		gen_val = _SITE_GENS.get(site, 1)
-	return gen_val, epochs
+		if isinstance(req_ep, tuple) and len(req_ep) == 5 and req_ep[0] == site:
+			with _EPOCH_LOCK:
+				cur_clear_rev = _GLOBAL_CLEAR_REV
+				cur_site_rev = _SITE_EPOCH_REV.get(site, 0)
+				if req_ep[1] == cur_clear_rev and req_ep[2] == cur_site_rev:
+					return req_ep[3], req_ep[4]
+				if req_ep[1] == cur_clear_rev:
+					cur_entry = _SITE_EPOCHS.get(site)
+					if cur_entry is not None:
+						gen_val = _SITE_GENS.get(site, 1) or 1
+						epochs_copy = dict(cur_entry[1])
+						local._cskh_req_epochs = (
+							site,
+							cur_clear_rev,
+							cur_site_rev,
+							gen_val,
+							epochs_copy,
+						)
+						return gen_val, epochs_copy
+		snap_clear_rev, snap_site_rev, gen_val, epochs_copy = _sync_site_epochs_snapshot(site, force=True)
+		local._cskh_req_epochs = (site, snap_clear_rev, snap_site_rev, gen_val, epochs_copy)
+		return gen_val, epochs_copy
+	_, _, gen_val, epochs_copy = _sync_site_epochs_snapshot(site, force=False)
+	return gen_val, epochs_copy
 
 
 def _force_fresh_domains_epoch_tuple(site: str, domains: tuple[str, ...]) -> tuple[int, ...]:
 	"""Force an immediate Redis epoch re-sync (used post-`COUNT` & during follower wait)."""
-	epochs = _sync_site_epochs(site, force=True)
-	with _EPOCH_LOCK:
-		gen_val = _SITE_GENS.get(site, 1)
+	snap_clear_rev, snap_site_rev, gen_val, epochs_copy = _sync_site_epochs_snapshot(site, force=True)
 	local = getattr(frappe, "local", None)
 	if local is not None:
-		local._cskh_req_epochs = (site, gen_val, epochs)
+		local._cskh_req_epochs = (site, snap_clear_rev, snap_site_rev, gen_val, epochs_copy)
 	prefix = int(gen_val) << 32
-	return tuple(prefix + int(epochs.get(d, 0)) for d in domains)
+	return tuple(prefix + int(epochs_copy.get(d, 0)) for d in domains)
 
 
 def get_domain_epoch(domain: str) -> int:
@@ -829,6 +904,7 @@ def _bump_domains_once(domains: tuple[str, ...]) -> None:
 		return
 	site = _current_site()
 	now_mono = time.monotonic()
+	req_snapshot: tuple[str, int, int, int, dict[str, int]] | None = None
 
 	redis_bumped = False
 	try:
@@ -837,25 +913,30 @@ def _bump_domains_once(domains: tuple[str, ...]) -> None:
 			rkey = cache_obj.make_key(_EPOCH_REDIS_HASH)
 			if _redis_mod is not None and isinstance(cache_obj, _redis_mod.Redis):
 				redis_gen = _ensure_redis_gen(cache_obj, rkey)
+				bumped_vals = {
+					dom: int(_redis_mod.Redis.hincrby(cache_obj, rkey, dom, 1) or 0) for dom in domains
+				}
 				gen_changed = False
 				with _EPOCH_LOCK:
 					prev_gen = _SITE_GENS.get(site, 0)
 					if redis_gen != prev_gen:
 						_SITE_GENS[site] = redis_gen
-						_SITE_EPOCHS[site] = (now_mono, {})
+						local_map: dict[str, int] = {}
 						gen_changed = prev_gen != 0
-				if gen_changed:
-					_clear_all_lru_stores()
-				for dom in domains:
-					new_val = int(_redis_mod.Redis.hincrby(cache_obj, rkey, dom, 1) or 0)
-					with _EPOCH_LOCK:
+					else:
 						cur_s = _SITE_EPOCHS.get(site)
 						local_map = dict(cur_s[1]) if cur_s is not None else {}
+					for dom, new_val in bumped_vals.items():
 						if new_val > local_map.get(dom, 0):
 							local_map[dom] = new_val
 						else:
 							local_map[dom] = local_map.get(dom, 0) + 1
-						_SITE_EPOCHS[site] = (now_mono, local_map)
+					_SITE_EPOCHS[site] = (now_mono, local_map)
+					cur_rev = _bump_site_epoch_rev_locked(site)
+					gen_final = _SITE_GENS.get(site, 1) or 1
+					req_snapshot = (site, _GLOBAL_CLEAR_REV, cur_rev, gen_final, dict(local_map))
+				if gen_changed:
+					_clear_all_lru_stores()
 				redis_bumped = True
 			else:
 				cur_dict = dict(cache_obj.get_value(_EPOCH_REDIS_HASH) or {})
@@ -866,29 +947,28 @@ def _bump_domains_once(domains: tuple[str, ...]) -> None:
 				cache_obj.set_value(_EPOCH_REDIS_HASH, cur_dict)
 				with _EPOCH_LOCK:
 					_SITE_GENS[site] = redis_gen
-					_SITE_EPOCHS[site] = (
-						now_mono,
-						{k: int(v) for k, v in cur_dict.items() if k != _EPOCH_GEN_FIELD},
-					)
+					local_map = {k: int(v) for k, v in cur_dict.items() if k != _EPOCH_GEN_FIELD}
+					_SITE_EPOCHS[site] = (now_mono, local_map)
+					cur_rev = _bump_site_epoch_rev_locked(site)
+					req_snapshot = (site, _GLOBAL_CLEAR_REV, cur_rev, redis_gen, dict(local_map))
 				redis_bumped = True
 	except Exception:
 		redis_bumped = False
 
 	if not redis_bumped:
 		with _EPOCH_LOCK:
-			_SITE_GENS.setdefault(site, 1)
+			gen_final = _SITE_GENS.setdefault(site, 1) or 1
 			cur = _SITE_EPOCHS.get(site)
 			local_map = dict(cur[1]) if cur is not None else {}
 			for dom in domains:
 				local_map[dom] = int(local_map.get(dom, 0)) + 1
 			_SITE_EPOCHS[site] = (now_mono, local_map)
+			cur_rev = _bump_site_epoch_rev_locked(site)
+			req_snapshot = (site, _GLOBAL_CLEAR_REV, cur_rev, gen_final, dict(local_map))
 
 	local = getattr(frappe, "local", None)
 	if local is not None:
-		with _EPOCH_LOCK:
-			cur_final = _SITE_EPOCHS.get(site)
-			gen_final = _SITE_GENS.get(site, 1)
-			local._cskh_req_epochs = (site, gen_final, dict(cur_final[1])) if cur_final is not None else None
+		local._cskh_req_epochs = req_snapshot
 
 
 def bump_cache_domain(*domains: str) -> None:
@@ -2086,6 +2166,11 @@ def coalesced_epoch_compute(
 			active_digest = _build_sf_digest(site, namespace, scope_key, active_epochs)
 			active_inproc_key = (site, namespace, active_digest)
 			active_l1_key = (site, namespace, scope_key, active_epochs)
+			if l1_lru is not None:
+				hit_ne1 = l1_lru.get(active_l1_key, _LRU_MISS)
+				if hit_ne1 is not _LRU_MISS:
+					_record_coalesce_stat("coalesced_follower_hits", 1, site=site)
+					return hit_ne1
 			if has_redis:
 				active_val_rkey = cache_obj.make_key(f"cskh:sf:v1:val:{namespace}:{active_digest}")
 				active_lock_rkey = cache_obj.make_key(f"cskh:sf:v1:lock:{namespace}:{active_digest}")

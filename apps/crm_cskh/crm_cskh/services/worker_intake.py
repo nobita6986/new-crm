@@ -463,7 +463,7 @@ def add_self_sourced_worker(
 				("cskh_raw_phone_initial", str(raw_phone).strip()[:64]),
 				("cskh_initial_source_group", "self_sourced"),
 				("cskh_initial_source_detail", cleaned["acquisition_channel"]),
-				("cskh_lifecycle_state", "in_care"),
+				("cskh_lifecycle_state", "active_care"),
 			):
 				if frappe.db.has_column("CRM Lead", opt_col):
 					lead_payload[opt_col] = opt_val
@@ -641,6 +641,11 @@ def add_self_sourced_worker(
 			wi_name = str(wi_doc.name)
 			hist_action = "assign"
 			pub_reason = ownership.public_history_reason("assign")
+
+		if not created_new_lead and frappe.db.has_column("CRM Lead", "cskh_lifecycle_state"):
+			frappe.db.set_value(
+				"CRM Lead", lead_name, "cskh_lifecycle_state", "active_care", update_modified=False
+			)
 
 		# Remove any stale orphan claim row and insert authoritative `CSKH Active Claim`
 		if callable(getattr(frappe.db, "delete", None)):

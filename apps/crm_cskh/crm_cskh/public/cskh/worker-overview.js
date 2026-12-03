@@ -3135,8 +3135,10 @@
 				const filters = readOverviewFilters()
 				const canonicalParams = buildCanonicalFilterParams(filters)
 				persistOverviewFilters()
+				let mktPrimaryErr = null
 				const pair = await Promise.all([
-					cskh.get('crm_cskh.api.marketing_crm.get_cskh_overview', canonicalParams).catch(function () {
+					cskh.get('crm_cskh.api.marketing_crm.get_cskh_overview', canonicalParams).catch(function (err) {
+						mktPrimaryErr = err
 						return null
 					}),
 					cskh
@@ -3145,14 +3147,30 @@
 							return null
 						}),
 				])
-				if (pair[0] && pair[0].summary_cards) {
+				if (pair[0] && typeof pair[0] === 'object' && pair[0].summary_cards) {
 					mktData = normalizeCanonicalMarketingOverview(pair[0], pair[1], filters)
 				} else {
-					mktData = await cskh
+					let mktFallbackErr = null
+					const fbData = await cskh
 						.get('crm_cskh.api.worker_marketing_ui.marketing_overview', filters)
-						.catch(function () {
+						.catch(function (err) {
+							mktFallbackErr = err
 							return null
 						})
+					if (
+						fbData &&
+						typeof fbData === 'object' &&
+						(fbData.current_stock || fbData.in_period || fbData.summary_cards)
+					) {
+						mktData = fbData.summary_cards
+							? normalizeCanonicalMarketingOverview(fbData, pair[1], filters)
+							: fbData
+					} else {
+						const mktOutageErr =
+							mktPrimaryErr || mktFallbackErr || new Error('Invalid marketing overview response')
+						if (!mktOutageErr.code) mktOutageErr.code = 'INVALID_REQUEST'
+						throw mktOutageErr
+					}
 				}
 			}
 			render(data)
@@ -3173,6 +3191,8 @@
 				renderNotice('is-error', msg, t('Try again'))
 			} else {
 				dataWrap.hidden = true
+				const accEl = document.getElementById('care-acceptance-card')
+				if (accEl) accEl.hidden = true
 				const msg =
 					t('Care overview could not load. Refresh to try again.') +
 					(detail ? ' — ' + detail : '')
