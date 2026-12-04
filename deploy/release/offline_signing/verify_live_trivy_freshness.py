@@ -12,11 +12,11 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 from typing import Any
 import urllib.request
 
@@ -205,43 +205,63 @@ def run_live_docker_trivy_scan(
         json.dumps(ver_doc, indent=2) + "\n", encoding="utf-8"
     )
 
-    with tempfile.TemporaryDirectory() as trivy_cache:
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "-v",
-                "/var/run/docker.sock:/var/run/docker.sock",
-                "-v",
-                f"{out_dir.resolve()}:/scan-out",
-                "-v",
-                f"{Path(trivy_cache).resolve()}:/root/.cache",
-                TRIVY_IMAGE,
-                "image",
-                "--image-src",
-                "docker",
-                "--db-repository",
-                TRIVY_DB_REPOSITORIES,
-                "--scanners",
-                "vuln,secret",
-                "--format",
-                "json",
-                "--timeout",
-                "15m",
-                "--output",
-                "/scan-out/trivy-image-fresh.json",
-                IMAGE,
-            ],
-            check=True,
-        )
-        db_meta_candidates = list(Path(trivy_cache).rglob("metadata.json"))
-        require(
-            len(db_meta_candidates) >= 1,
-            "Trivy DB metadata.json not found in fresh cache after scan",
-        )
-        db_meta_bytes = db_meta_candidates[0].read_bytes()
-        (out_dir / "trivy-db-metadata.json").write_bytes(db_meta_bytes)
+    fresh_report_path = out_dir / "trivy-image-fresh.json"
+    db_meta_path = out_dir / "trivy-db-metadata.json"
+    for stale_path in (fresh_report_path, db_meta_path):
+        if stale_path.exists():
+            stale_path.unlink()
+
+    owner_args = (
+        [str(os.getuid()), str(os.getgid())]
+        if hasattr(os, "getuid") and hasattr(os, "getgid")
+        else []
+    )
+    shell_script = (
+        "set -eu; "
+        "trivy image --cache-dir /tmp/trivy-cache --image-src docker "
+        '--db-repository "$1" --scanners vuln,secret --format json '
+        '--timeout 15m --output /scan-out/trivy-image-fresh.json "$2"; '
+        "if [ -s /tmp/trivy-cache/db/metadata.json ]; then "
+        "cp /tmp/trivy-cache/db/metadata.json /scan-out/trivy-db-metadata.json; "
+        "elif [ -s /tmp/trivy-cache/trivy/db/metadata.json ]; then "
+        "cp /tmp/trivy-cache/trivy/db/metadata.json /scan-out/trivy-db-metadata.json; "
+        "else "
+        'echo "Trivy DB metadata.json not found or empty in container cache" >&2; exit 1; '
+        "fi; "
+        "chmod 0644 /scan-out/trivy-image-fresh.json /scan-out/trivy-db-metadata.json; "
+        'if [ -n "${3:-}" ] && [ -n "${4:-}" ]; then '
+        'chown "$3:$4" /scan-out/trivy-image-fresh.json /scan-out/trivy-db-metadata.json; '
+        "fi"
+    )
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            "-v",
+            "/var/run/docker.sock:/var/run/docker.sock",
+            "-v",
+            f"{out_dir.resolve()}:/scan-out",
+            TRIVY_IMAGE,
+            "-c",
+            shell_script,
+            "trivy-live-scan",
+            TRIVY_DB_REPOSITORIES,
+            IMAGE,
+            *owner_args,
+        ],
+        check=True,
+    )
+    require(
+        fresh_report_path.is_file() and fresh_report_path.stat().st_size > 0,
+        f"Missing or empty Trivy scan report after live scan: {fresh_report_path}",
+    )
+    require(
+        db_meta_path.is_file() and db_meta_path.stat().st_size > 0,
+        f"Missing or empty Trivy DB metadata.json after live scan: {db_meta_path}",
+    )
 
     return pulled_prov
 
@@ -306,10 +326,17 @@ def evaluate_live_trivy_freshness(
         f"trivy-version.json VerifiedCandidateOciConfigDigest mismatch: {ver_cfg_digest!r} != {IMAGE_ID!r}",
     )
 
-    db_meta = json.loads(
-        (scan_dir / "trivy-db-metadata.json").read_text(encoding="utf-8")
+    db_meta_path = scan_dir / "trivy-db-metadata.json"
+    require(
+        db_meta_path.is_file() and db_meta_path.stat().st_size > 0,
+        f"Missing or empty Trivy DB metadata file: {db_meta_path}",
     )
+    db_meta = json.loads(db_meta_path.read_text(encoding="utf-8"))
     trivy_path = scan_dir / "trivy-image-fresh.json"
+    require(
+        trivy_path.is_file() and trivy_path.stat().st_size > 0,
+        f"Missing or empty Trivy scan report file: {trivy_path}",
+    )
     trivy_doc = json.loads(trivy_path.read_text(encoding="utf-8"))
 
     require(

@@ -16,6 +16,7 @@ import sys
 import tempfile
 from typing import Any
 import unittest
+from unittest import mock
 
 _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
@@ -47,6 +48,7 @@ from verify_live_trivy_freshness import (  # noqa: E402
     EXPECTED_TRIVY_VERSION,
     TRIVY_IMAGE,
     evaluate_live_trivy_freshness,
+    run_live_docker_trivy_scan,
     verify_pulled_image_provenance,
 )
 from verify_offline_signed_candidate import (  # noqa: E402
@@ -2326,6 +2328,225 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                     eval_now=eval_now,
                     environ=clean_env,
                 )
+
+    def test_live_trivy_in_container_cache_artifact_export_and_fail_closed_guards(
+        self,
+    ) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
+        eval_now = datetime.now(timezone.utc)
+        scan_dt = eval_now - timedelta(minutes=2)
+        db_dt = scan_dt - timedelta(hours=1.5)
+        pyjwt_bytes = (DEFAULT_BUNDLE_DIR / "pyjwt-METADATA.txt").read_bytes()
+        base_trivy_doc = json.loads(
+            (DEFAULT_BUNDLE_DIR / "trivy-image.json").read_text(encoding="utf-8")
+        )
+        base_trivy_doc["CreatedAt"] = scan_dt.strftime("%Y-%m-%dT%H:%M:%S.123456Z")
+        base_trivy_doc["ArtifactName"] = IMAGE
+        base_trivy_doc.setdefault("Metadata", {})["ImageID"] = IMAGE_ID
+        base_trivy_doc["Metadata"]["RepoDigests"] = [IMAGE]
+        db_meta_payload = {
+            "Version": 2,
+            "UpdatedAt": db_dt.strftime("%Y-%m-%dT%H:%M:%S.123456Z"),
+            "NextUpdate": (db_dt + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "DownloadedAt": scan_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        inspect_json = json.dumps(
+            [
+                {
+                    "Id": IMAGE_ID,
+                    "RepoDigests": [IMAGE],
+                    "Config": {
+                        "Labels": {
+                            "org.opencontainers.image.revision": CANDIDATE_SHA,
+                            "io.cskh.apps_tree_sha": APPS_TREE_SHA,
+                            "io.cskh.crm_cskh_tree_sha": CSKH_TREE_SHA,
+                        }
+                    },
+                }
+            ]
+        )
+        trivy_ver_json = json.dumps({"Version": EXPECTED_TRIVY_VERSION})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Positive regression: cache stays inside Trivy container (no host :/root/.cache mount)
+            #    and both trivy-image-fresh.json + trivy-db-metadata.json are exported in one scan.
+            out_ok = root / "scan-ok"
+            out_ok.mkdir(parents=True, exist_ok=True)
+            (out_ok / "trivy-db-metadata.json").write_bytes(b'{"stale":true}\n')
+            captured_cmds: list[list[str]] = []
+
+            def fake_run_ok(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                captured_cmds.append(cmd)
+                if len(cmd) >= 2 and cmd[0] == "docker" and cmd[1] == "run":
+                    (out_ok / "trivy-image-fresh.json").write_bytes(
+                        (json.dumps(base_trivy_doc) + "\n").encode("utf-8")
+                    )
+                    (out_ok / "trivy-db-metadata.json").write_bytes(
+                        (json.dumps(db_meta_payload) + "\n").encode("utf-8")
+                    )
+                return subprocess.CompletedProcess(cmd, 0)
+
+            def fake_check_output(cmd: list[str], **_kwargs: object) -> object:
+                if cmd[:3] == ["docker", "image", "inspect"] and "-f" in cmd:
+                    return "sha256:" + ("a" * 64) + "\n"
+                if cmd[:3] == ["docker", "image", "inspect"]:
+                    return inspect_json
+                if cmd[:3] == ["docker", "run", "--rm"] and "version" in cmd:
+                    return trivy_ver_json
+                if cmd[:3] == ["docker", "run", "--rm"]:
+                    return pyjwt_bytes
+                raise AssertionError(f"Unexpected check_output cmd: {cmd}")
+
+            with (
+                mock.patch(
+                    "verify_live_trivy_freshness.verify_registry",
+                    return_value={"status": "VERIFIED", "oci_config_digest": IMAGE_ID},
+                ),
+                mock.patch(
+                    "verify_live_trivy_freshness.subprocess.run",
+                    side_effect=fake_run_ok,
+                ),
+                mock.patch(
+                    "verify_live_trivy_freshness.subprocess.check_output",
+                    side_effect=fake_check_output,
+                ),
+            ):
+                run_live_docker_trivy_scan(out_ok, environ=clean_env)
+
+            docker_run_cmds = [c for c in captured_cmds if c[:2] == ["docker", "run"]]
+            self.assertEqual(len(docker_run_cmds), 1)
+            run_cmd = docker_run_cmds[0]
+            self.assertNotIn("/root/.cache", " ".join(run_cmd))
+            self.assertIn("--entrypoint", run_cmd)
+            self.assertIn("/bin/sh", run_cmd)
+            self.assertIn("--cache-dir /tmp/trivy-cache", " ".join(run_cmd))
+            self.assertIn("/scan-out/trivy-db-metadata.json", " ".join(run_cmd))
+            self.assertEqual(
+                json.loads((out_ok / "trivy-db-metadata.json").read_text("utf-8"))[
+                    "UpdatedAt"
+                ],
+                db_meta_payload["UpdatedAt"],
+            )
+
+            rep_ok = evaluate_live_trivy_freshness(
+                self.source_root,
+                out_ok,
+                eval_now=eval_now,
+                environ=clean_env,
+            )
+            self.assertEqual(rep_ok["status"], "PASS")
+            self.assertTrue(rep_ok["db_freshness"]["within_threshold"])
+            self.assertEqual(rep_ok["strict_security_gate"]["status"], "PASS")
+
+            # 2. Failed container scan (e.g., scan error or missing DB metadata inside container)
+            #    MUST purge stale files and raise CalledProcessError.
+            out_fail = root / "scan-fail"
+            out_fail.mkdir(parents=True, exist_ok=True)
+            stale_meta = out_fail / "trivy-db-metadata.json"
+            stale_meta.write_bytes(b'{"stale":true}\n')
+
+            def fake_run_fail(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[:2] == ["docker", "run"]:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with (
+                mock.patch(
+                    "verify_live_trivy_freshness.verify_registry",
+                    return_value={"status": "VERIFIED", "oci_config_digest": IMAGE_ID},
+                ),
+                mock.patch(
+                    "verify_live_trivy_freshness.subprocess.run",
+                    side_effect=fake_run_fail,
+                ),
+                mock.patch(
+                    "verify_live_trivy_freshness.subprocess.check_output",
+                    side_effect=fake_check_output,
+                ),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run_live_docker_trivy_scan(out_fail, environ=clean_env)
+            self.assertFalse(stale_meta.exists())
+
+            # 3. Missing trivy-db-metadata.json even when container exits 0 MUST fail closed
+            out_missing_meta = root / "scan-missing-meta"
+            out_missing_meta.mkdir(parents=True, exist_ok=True)
+
+            def fake_run_no_meta(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[:2] == ["docker", "run"]:
+                    (out_missing_meta / "trivy-image-fresh.json").write_bytes(
+                        (json.dumps(base_trivy_doc) + "\n").encode("utf-8")
+                    )
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with (
+                mock.patch(
+                    "verify_live_trivy_freshness.verify_registry",
+                    return_value={"status": "VERIFIED", "oci_config_digest": IMAGE_ID},
+                ),
+                mock.patch(
+                    "verify_live_trivy_freshness.subprocess.run",
+                    side_effect=fake_run_no_meta,
+                ),
+                mock.patch(
+                    "verify_live_trivy_freshness.subprocess.check_output",
+                    side_effect=fake_check_output,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "Missing or empty Trivy DB metadata.json"
+                ):
+                    run_live_docker_trivy_scan(out_missing_meta, environ=clean_env)
+
+            # 4. evaluate_live_trivy_freshness & CLI MUST FAIL when metadata or scan JSON is missing
+            with self.assertRaisesRegex(
+                ValueError, "Missing or empty Trivy DB metadata file"
+            ):
+                evaluate_live_trivy_freshness(
+                    self.source_root,
+                    out_missing_meta,
+                    eval_now=eval_now,
+                    environ=clean_env,
+                )
+
+            out_missing_scan = root / "scan-missing-report"
+            shutil.copytree(out_ok, out_missing_scan)
+            (out_missing_scan / "trivy-image-fresh.json").unlink()
+            with self.assertRaisesRegex(
+                ValueError, "Missing or empty Trivy scan report file"
+            ):
+                evaluate_live_trivy_freshness(
+                    self.source_root,
+                    out_missing_scan,
+                    eval_now=eval_now,
+                    environ=clean_env,
+                )
+
+            cli_fail = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(_THIS_DIR / "verify_live_trivy_freshness.py"),
+                    "--source-root",
+                    str(self.source_root),
+                    "--out-dir",
+                    str(out_missing_meta),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+                env=clean_env,
+            )
+            self.assertEqual(cli_fail.returncode, 1)
+            self.assertEqual(json.loads(cli_fail.stderr)["status"], "FAIL")
 
 
 if __name__ == "__main__":
