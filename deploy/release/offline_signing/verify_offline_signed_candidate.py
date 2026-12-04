@@ -123,14 +123,23 @@ SIGNED_CEREMONY_FILES = (
 )
 FINAL_BUNDLE_SUMS_FILE = "SHA256SUMS.txt"
 
-# Out-of-band trust anchors populated ONLY after an Owner-approved ceremony & independent T1C verification.
-# While None, `--mode official` MUST fail closed!
-FINAL_BUNDLE_SUMS_SHA: str | None = None
-PINNED_GOVERNANCE_ANNEX_SUMS_SHA: str | None = None
-PINNED_OWNER_APPROVAL_SHA256: str | None = None
-PINNED_T1C_VERIFICATION_SHA256: str | None = None
-PINNED_AUTHORIZED_OWNER_IDENTITY: str | None = None
-PINNED_AUTHORIZED_OPERATOR_IDENTITY: str | None = None
+
+# Out-of-band trust anchors pinned after T0-approved ceremony & independent T1C verification (Stage 4).
+# Any unset/drifted override MUST still fail closed in `--mode official` and `SIGNED_AND_SEALED` verification!
+FINAL_BUNDLE_SUMS_SHA: str | None = (
+    "726846723855a2ebf5a3faa4d81d4eaf0fa481cdd984140550f251a1f327d7e5"
+)
+PINNED_GOVERNANCE_ANNEX_SUMS_SHA: str | None = (
+    "78850c7b122ef004ebb630f9fd7674bbcc228e34d94bcb57b67800e2f2fe4148"
+)
+PINNED_OWNER_APPROVAL_SHA256: str | None = (
+    "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0"
+)
+PINNED_T1C_VERIFICATION_SHA256: str | None = (
+    "e525e7e964101406a66524dd4d3aa23b4321a7cd273ca53f033727ff8cbbf675"
+)
+PINNED_AUTHORIZED_OWNER_IDENTITY: str | None = "T0:delegated-project-owner-session"
+PINNED_AUTHORIZED_OPERATOR_IDENTITY: str | None = "duongltvp95-lang"
 
 DEFAULT_TOOLING_DIR = _THIS_DIR
 DEFAULT_BUNDLE_DIR = _THIS_DIR / "bundles" / "b0089dd3"
@@ -730,6 +739,51 @@ def _validate_signed_manifest_and_envelope(
     }
 
 
+def _verify_core_bundle_12_and_signature(
+    *,
+    source_root: Path,
+    bundle_dir: Path,
+    expected_sums_sha: str,
+    expected_public_key_fp: str,
+    environ: dict[str, str],
+) -> dict[str, Any]:
+    """Verifies the 12-file sealed core bundle SHA256SUMS.txt, 9 pinned inputs, and Ed25519 signature."""
+    entries = _read_and_verify_sums_file(
+        bundle_dir, FINAL_BUNDLE_SUMS_FILE, expected_sums_sha
+    )
+    expected_12 = {*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES}
+    require(
+        set(entries.keys()) == expected_12,
+        f"Official core bundle SHA256SUMS.txt must list exact 12 files, got {sorted(entries.keys())}",
+    )
+    actual_files = sorted(
+        p.name
+        for p in bundle_dir.iterdir()
+        if p.is_file()
+        and p.name not in (FINAL_BUNDLE_SUMS_FILE, PUBLIC_INPUTS_SUMS_FILE)
+    )
+    require(
+        actual_files == sorted(expected_12),
+        f"Official core bundle directory must contain exact 12 verified files, got {actual_files}",
+    )
+    pub_fp = _verify_pinned_9_public_inputs(
+        bundle_dir,
+        entries,
+        expected_public_key_fp=expected_public_key_fp,
+        environ=environ,
+    )
+    sig_res = _validate_signed_manifest_and_envelope(
+        source_root=source_root,
+        bundle_dir=bundle_dir,
+        pub_fp=pub_fp,
+    )
+    return {
+        "entries": entries,
+        "pub_fp": pub_fp,
+        **sig_res,
+    }
+
+
 def verify_public_inputs(
     source_root: Path,
     bundle_dir: Path,
@@ -886,39 +940,36 @@ def verify_public_inputs(
         reg_report = verify_registry(out_dir / "registry", urlopen_fn=urlopen_fn)
 
     stage3_report: dict[str, Any] | None = None
+    gov_report: dict[str, Any] | None = None
     final_sums_path = bundle_dir / FINAL_BUNDLE_SUMS_FILE
-    policy_status = str(pol_check["policy_doc"].get("status") or "")
-    has_signed_bundle = (
-        actual_files == allowed_post_ceremony
-        and final_sums_path.is_file()
-        and policy_status == STAGE_3_UNANCHORED_STATUS
-    )
-    if policy_status == STAGE_3_UNANCHORED_STATUS:
+    pol_doc = pol_check["policy_doc"]
+    policy_status = str(pol_doc.get("status") or "")
+    rel_meta = pol_doc["proposed_release_metadata"]
+    if policy_status in (STAGE_3_UNANCHORED_STATUS, "SIGNED_AND_SEALED"):
         require(
             actual_files == allowed_post_ceremony and final_sums_path.is_file(),
-            "Stage 3 policy_metadata requires exact 12-file sealed core bundle and SHA256SUMS.txt",
+            f"{policy_status} policy_metadata requires exact 12-file sealed core bundle and SHA256SUMS.txt",
         )
-    if has_signed_bundle:
-        actual_core_sums_sha = file_sha(final_sums_path)
-        core_entries = _read_and_verify_sums_file(
-            bundle_dir, FINAL_BUNDLE_SUMS_FILE, actual_core_sums_sha
-        )
-        expected_12 = {*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES}
-        require(
-            set(core_entries.keys()) == expected_12,
-            f"Stage 3 core bundle SHA256SUMS.txt must list exact 12 files, got {sorted(core_entries.keys())}",
-        )
-        _verify_pinned_9_public_inputs(
-            bundle_dir,
-            core_entries,
+        if policy_status == STAGE_3_UNANCHORED_STATUS:
+            actual_core_sums_sha = file_sha(final_sums_path)
+        else:
+            require(
+                bool(
+                    FINAL_BUNDLE_SUMS_SHA and SHA256_HEX_RE.match(FINAL_BUNDLE_SUMS_SHA)
+                ),
+                "Official bundle verification failed closed: FINAL_BUNDLE_SUMS_SHA is unset",
+            )
+            assert FINAL_BUNDLE_SUMS_SHA is not None
+            actual_core_sums_sha = FINAL_BUNDLE_SUMS_SHA
+
+        core_res = _verify_core_bundle_12_and_signature(
+            source_root=source_root,
+            bundle_dir=bundle_dir,
+            expected_sums_sha=actual_core_sums_sha,
             expected_public_key_fp=OFFICIAL_FP,
             environ=env_map,
         )
-        sig_res = _validate_signed_manifest_and_envelope(
-            source_root=source_root,
-            bundle_dir=bundle_dir,
-            pub_fp=pub_fp,
-        )
+        sig_res = core_res
         if staging_dir.is_dir():
             st_manifest = staging_dir / "release-manifest.json"
             require(
@@ -926,31 +977,61 @@ def verify_public_inputs(
                 and file_sha(st_manifest) == sig_res["manifest_sha"],
                 "Core bundle release-manifest.json drifted from Stage 2 unsigned manifest",
             )
-        stage3_report = validate_stage3_unanchored_ceremony(
-            tooling_dir=tooling_dir,
-            annex_dir=annex_dir,
-            staging_dir=staging_dir,
-            expected=CANDIDATE_BINDING,
-            expected_release_id=PROPOSED_RELEASE_ID,
-            expected_core_bundle_sums_sha=actual_core_sums_sha,
-            manifest_doc=sig_res["manifest_doc"],
-            envelope_doc=sig_res["envelope"],
-            manifest_sha=sig_res["manifest_sha"],
-            signature_sha=sig_res["signature_sha"],
-            envelope_sha=sig_res["envelope_sha"],
-        )
+        if policy_status == STAGE_3_UNANCHORED_STATUS:
+            stage3_report = validate_stage3_unanchored_ceremony(
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
+                staging_dir=staging_dir,
+                expected=CANDIDATE_BINDING,
+                expected_release_id=PROPOSED_RELEASE_ID,
+                expected_core_bundle_sums_sha=actual_core_sums_sha,
+                manifest_doc=sig_res["manifest_doc"],
+                envelope_doc=sig_res["envelope"],
+                manifest_sha=sig_res["manifest_sha"],
+                signature_sha=sig_res["signature_sha"],
+                envelope_sha=sig_res["envelope_sha"],
+            )
+        else:
+            anchors = GovernanceTrustAnchors(
+                governance_annex_sums_sha256=PINNED_GOVERNANCE_ANNEX_SUMS_SHA,
+                owner_approval_sha256=PINNED_OWNER_APPROVAL_SHA256,
+                t1c_verification_sha256=PINNED_T1C_VERIFICATION_SHA256,
+                authorized_owner_identity=PINNED_AUTHORIZED_OWNER_IDENTITY,
+                authorized_operator_identity=PINNED_AUTHORIZED_OPERATOR_IDENTITY,
+            )
+            gov_report = verify_official_governance_and_ceremony(
+                source_root=source_root,
+                tooling_dir=tooling_dir,
+                annex_dir=annex_dir,
+                expected=CANDIDATE_BINDING,
+                expected_release_id=PROPOSED_RELEASE_ID,
+                expected_migration_revision=EXPECTED_MIGRATION_REVISION,
+                expected_kpi_version=EXPECTED_KPI_VERSION,
+                expected_build_url=CANDIDATE_BUILD_RUN_URL,
+                expected_public_inputs_sums_sha=PUBLIC_INPUTS_SUMS_SHA,
+                expected_core_bundle_sums_sha=actual_core_sums_sha,
+                manifest_doc=sig_res["manifest_doc"],
+                envelope_doc=sig_res["envelope"],
+                manifest_sha=sig_res["manifest_sha"],
+                signature_sha=sig_res["signature_sha"],
+                envelope_sha=sig_res["envelope_sha"],
+                anchors=anchors,
+            )
+
+    if gov_report is not None:
+        report_status = "SIGNED_AND_SEALED"
+    elif stage3_report is not None:
+        report_status = STAGE_3_UNANCHORED_STATUS
+    else:
+        report_status = "INPUTS_VALIDATED_NOT_SIGNED"
 
     report = {
         "schema_version": "cskh-p4-offline-signing-verification-v2",
         "mode": "public-inputs",
-        "status": (
-            STAGE_3_UNANCHORED_STATUS
-            if stage3_report is not None
-            else "INPUTS_VALIDATED_NOT_SIGNED"
-        ),
-        "signed": stage3_report is not None,
-        "official_signature_verified": False,
-        "trust_anchors_pinned": False,
+        "status": report_status,
+        "signed": gov_report is not None or stage3_report is not None,
+        "official_signature_verified": gov_report is not None,
+        "trust_anchors_pinned": gov_report is not None,
         "deploy_to_staging": False,
         "verified_at_utc": datetime.now(timezone.utc).isoformat(),
         "candidate_git_sha": CANDIDATE_SHA,
@@ -959,9 +1040,11 @@ def verify_public_inputs(
         "image_id": IMAGE_ID,
         "official_public_key_der_spki_sha256": pub_fp,
         "proposed_release_id": PROPOSED_RELEASE_ID,
-        "proposed_release_id_status": "PROPOSED",
+        "proposed_release_id_status": str(rel_meta["release_id_status"]),
         "proposed_previous_release_id": None,
-        "proposed_previous_release_id_status": "PROPOSED",
+        "proposed_previous_release_id_status": str(
+            rel_meta["previous_release_id_status"]
+        ),
         "adr_amendment": pol_check["amendment"],
         "policy_metadata_sha256": pol_check["policy_metadata_sha256"],
         "public_inputs_verified": len(entries),
@@ -969,6 +1052,7 @@ def verify_public_inputs(
         "security_scan": scan_summary,
         "pre_ceremony_staging_precheck": staging_report,
         "stage3_ceremony_precheck": stage3_report,
+        "governance_and_ceremony": gov_report,
         "registry": reg_report,
         "g04_status_changed": False,
         "g23_verdict": "NO-GO",
@@ -1016,44 +1100,21 @@ def verify_official_bundle(
         )
 
     git_state = verify_source_checkout(source_root)
-    entries = _read_and_verify_sums_file(
-        bundle_dir, FINAL_BUNDLE_SUMS_FILE, _expected_bundle_sums_sha
-    )
-    expected_12 = {*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES}
-    require(
-        set(entries.keys()) == expected_12,
-        f"Official core bundle SHA256SUMS.txt must list exact 12 files, got {sorted(entries.keys())}",
-    )
-
-    actual_files = sorted(
-        p.name
-        for p in bundle_dir.iterdir()
-        if p.is_file()
-        and p.name not in (FINAL_BUNDLE_SUMS_FILE, PUBLIC_INPUTS_SUMS_FILE)
-    )
-    require(
-        actual_files == sorted(expected_12),
-        f"Official core bundle directory must contain exact 12 verified files, got {actual_files}",
-    )
-
-    pub_fp = _verify_pinned_9_public_inputs(
-        bundle_dir,
-        entries,
+    core_res = _verify_core_bundle_12_and_signature(
+        source_root=source_root,
+        bundle_dir=bundle_dir,
+        expected_sums_sha=_expected_bundle_sums_sha,
         expected_public_key_fp=_expected_public_key_fp,
         environ=env_map,
     )
+    entries = core_res["entries"]
+    pub_fp = core_res["pub_fp"]
     scan_summary = _verify_candidate_artifact_contents(source_root, bundle_dir, out_dir)
-
-    sig_res = _validate_signed_manifest_and_envelope(
-        source_root=source_root,
-        bundle_dir=bundle_dir,
-        pub_fp=pub_fp,
-    )
-    manifest_doc = sig_res["manifest_doc"]
-    manifest_sha = sig_res["manifest_sha"]
-    envelope = sig_res["envelope"]
-    envelope_sha = sig_res["envelope_sha"]
-    signature_sha = sig_res["signature_sha"]
+    manifest_doc = core_res["manifest_doc"]
+    manifest_sha = core_res["manifest_sha"]
+    envelope = core_res["envelope"]
+    envelope_sha = core_res["envelope_sha"]
+    signature_sha = core_res["signature_sha"]
 
     effective_anchors = _governance_anchors or GovernanceTrustAnchors(
         governance_annex_sums_sha256=PINNED_GOVERNANCE_ANNEX_SUMS_SHA,

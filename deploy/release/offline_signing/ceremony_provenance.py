@@ -602,26 +602,21 @@ def validate_policy_metadata_and_amendment(
                 and g_state.get("authorized_operator_identity") is None,
                 "Stage 3 policy_metadata must keep annex_sealed=false and all T1C trust-anchor slots null",
             )
+        else:
+            _validate_signed_and_sealed_policy_fields(
+                status=status,
+                approval_status=approval_status,
+                rel_meta=rel_meta,
+                b_state=b_state,
+                g_state=g_state,
+            )
     elif mode == "official":
-        _require(
-            status == "SIGNED_AND_SEALED"
-            and approval_status == "APPROVED_BY_SYSTEM_OWNER",
-            f"Official mode requires approved/signed policy_metadata, got status={status!r}, "
-            f"policy_approval_status={approval_status!r}",
-        )
-        _require(
-            rel_meta.get("proposal_status") == "APPROVED_AND_LOCKED"
-            and rel_meta.get("release_id_status") == "APPROVED_AND_LOCKED"
-            and rel_meta.get("previous_release_id_status") == "APPROVED_AND_LOCKED",
-            "Official mode requires proposed_release_metadata statuses == 'APPROVED_AND_LOCKED'",
-        )
-        _require(
-            b_state.get("signed_ceremony_files_present") is True,
-            "Official mode requires policy_metadata.bundle_state.signed_ceremony_files_present == true",
-        )
-        _require(
-            g_state.get("annex_sealed") is True,
-            "Official mode requires policy_metadata.governance_annex_state.annex_sealed == true",
+        _validate_signed_and_sealed_policy_fields(
+            status=status,
+            approval_status=approval_status,
+            rel_meta=rel_meta,
+            b_state=b_state,
+            g_state=g_state,
         )
     else:
         raise ValueError(f"Unsupported policy validation mode: {mode!r}")
@@ -631,6 +626,35 @@ def validate_policy_metadata_and_amendment(
         "policy_doc": pol,
         "amendment": amend_info,
     }
+
+
+def _validate_signed_and_sealed_policy_fields(
+    *,
+    status: Any,
+    approval_status: Any,
+    rel_meta: dict[str, Any],
+    b_state: dict[str, Any],
+    g_state: dict[str, Any],
+) -> None:
+    _require(
+        status == "SIGNED_AND_SEALED" and approval_status == "APPROVED_BY_SYSTEM_OWNER",
+        f"Official mode requires approved/signed policy_metadata, got status={status!r}, "
+        f"policy_approval_status={approval_status!r}",
+    )
+    _require(
+        rel_meta.get("proposal_status") == "APPROVED_AND_LOCKED"
+        and rel_meta.get("release_id_status") == "APPROVED_AND_LOCKED"
+        and rel_meta.get("previous_release_id_status") == "APPROVED_AND_LOCKED",
+        "Official mode requires proposed_release_metadata statuses == 'APPROVED_AND_LOCKED'",
+    )
+    _require(
+        b_state.get("signed_ceremony_files_present") is True,
+        "Official mode requires policy_metadata.bundle_state.signed_ceremony_files_present == true",
+    )
+    _require(
+        g_state.get("annex_sealed") is True,
+        "Official mode requires policy_metadata.governance_annex_state.annex_sealed == true",
+    )
 
 
 def _read_and_verify_annex_sums(

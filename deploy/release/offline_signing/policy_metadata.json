@@ -1,7 +1,7 @@
 {
   "schema_version": "cskh-p4-offline-signing-prep-metadata-v2",
-  "status": "CEREMONY_EXECUTED_AWAITING_T1C_POST_VERIFICATION",
-  "policy_approval_status": "PRE_CEREMONY_APPROVED_BY_T0_AWAITING_T1C_POST_VERIFICATION",
+  "status": "SIGNED_AND_SEALED",
+  "policy_approval_status": "APPROVED_BY_SYSTEM_OWNER",
   "deploy_to_staging": false,
   "official_repository": "nobita6986/new-crm",
   "adr_amendment_reference": {
@@ -22,13 +22,13 @@
     "official_public_key_pem_sha256": "6354f031f1128495f06227e21a0afe9bdba7d33c6f42487841ba7e6b53edd308"
   },
   "proposed_release_metadata": {
-    "proposal_status": "PROPOSED",
+    "proposal_status": "APPROVED_AND_LOCKED",
     "release_id": "crm-cskh-20261203-001",
-    "release_id_status": "PROPOSED",
+    "release_id_status": "APPROVED_AND_LOCKED",
     "release_id_basis": "First formal P4 release candidate built directly on merged main SHA cca2d911d3e4903c84052870c46dacbc333daa51 on 2026-12-03 (GitHub Actions Run 47058824991).",
     "previous_release_id_input": "",
     "previous_release_id_manifest": null,
-    "previous_release_id_status": "PROPOSED",
+    "previous_release_id_status": "APPROVED_AND_LOCKED",
     "previous_production_release_status": "PREVIOUS_PRODUCTION_RELEASE_UNRESOLVED",
     "initial_go_live_asserted": false,
     "previous_release_id_basis": {
@@ -53,21 +53,21 @@
     "public_inputs_count": 9,
     "public_inputs_sums_sha256": "2bc48eeeb86e6d90509ac8965ee9d048f55e7f8ab78677199eb41c4c7ea3be5a",
     "signed_ceremony_files_present": true,
-    "final_signed_bundle_sums_sha256": null,
+    "final_signed_bundle_sums_sha256": "726846723855a2ebf5a3faa4d81d4eaf0fa481cdd984140550f251a1f327d7e5",
     "core_bundle_sealed": true,
     "core_bundle_sums_sha256_integrity_only": "726846723855a2ebf5a3faa4d81d4eaf0fa481cdd984140550f251a1f327d7e5"
   },
   "governance_annex_state": {
     "annex_dir": "deploy/release/offline_signing/governance/b0089dd3",
     "annex_json_files_expected_when_sealed": 4,
-    "annex_sealed": false,
-    "governance_annex_sums_sha256": null,
-    "owner_approval_sha256": null,
-    "custody_acceptance_sha256": null,
-    "ceremony_receipt_sha256": null,
-    "t1c_verification_sha256": null,
-    "authorized_owner_identity": null,
-    "authorized_operator_identity": null
+    "annex_sealed": true,
+    "governance_annex_sums_sha256": "78850c7b122ef004ebb630f9fd7674bbcc228e34d94bcb57b67800e2f2fe4148",
+    "owner_approval_sha256": "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0",
+    "custody_acceptance_sha256": "90eaf4b442a2cdf0a867937816c03f8708ed4cc9b8b24a9002813fc55c73dd26",
+    "ceremony_receipt_sha256": "ffdd13a0cba8cc7fdb610a281f5130ff30deeecc0a60df8b5b72bfe5a6a25331",
+    "t1c_verification_sha256": "e525e7e964101406a66524dd4d3aa23b4321a7cd273ca53f033727ff8cbbf675",
+    "authorized_owner_identity": "T0:delegated-project-owner-session",
+    "authorized_operator_identity": "duongltvp95-lang"
   },
   "pre_ceremony_staging_state": {
     "staging_dir": "deploy/release/offline_signing/pre_ceremony_staging/b0089dd3",
@@ -84,7 +84,7 @@
     "authority_anchors_self_asserted": false,
     "key_access_authorized_now": false,
     "signing_authorized_now": false,
-    "awaiting_t1c_independent_verification_and_anchors": true
+    "awaiting_t1c_independent_verification_and_anchors": false
   },
   "custody_and_isolation_disclosures": {
     "ci_mode": "verify-only (contents: read, zero signing keys, zero privileged secrets)",
@@ -98,8 +98,7 @@
     "plaintext_pem_deletion_authorized": false,
     "deploy_to_staging": false,
     "missing_preconditions_before_signing": [
-      "Independent T1C post-ceremony cryptographic and provenance verification of the 12-file sealed core bundle and 3 governance records (owner-offline-signing-approval.json, custody-and-operator-acceptance.json, ceremony-execution-receipt.json), issuing t1c-independent-ceremony-verification.json, sealing GOVERNANCE_ANNEX_SHA256SUMS.txt, and pinning the 6 verifier trust anchors.",
-      "Execute zero-secret CI (.github/workflows/p4-offline-signed-verify.yml --mode official) with live Trivy DB freshness <= 24h after independent T1C anchors are issued."
+      "T0 authorization to push the Stage 4 sealed branch and execute zero-secret CI (.github/workflows/p4-offline-signed-verify.yml --mode official) with live Trivy DB freshness <= 24h before reviewing G04 closure."
     ],
     "g04_status_changed": false,
     "g23_verdict": "NO-GO"
@@ -120,8 +119,21 @@
     "governance_ceremony_receipt_sha256_integrity_only": "ffdd13a0cba8cc7fdb610a281f5130ff30deeecc0a60df8b5b72bfe5a6a25331",
     "execution_evidence_sums_sha256": "ba51f1fb4abad48010365c7fdca6beeb9a304377487f0ba7c742435fe413c925",
     "authority_anchors_self_asserted": false,
-    "awaiting_t1c_independent_post_verification": true,
+    "awaiting_t1c_independent_post_verification": false,
     "push_performed": false,
     "deploy_to_staging": false
+  },
+  "stage4_local_sealing_state": {
+    "stage3_commit_sha": "8d96575ffec36769f68692c950b8679abe2a82a0",
+    "t1c_verification_id": "T1C-VER-B0089DD3-20261204-01",
+    "t1c_verifier_identity": "antigravity-t1c:7221202e-7ced-4391-b1f1-015142938603",
+    "t1c_post_verified_at_utc": "2026-12-04T04:19:30Z",
+    "t1c_audit_completed_at_utc": "2026-12-04T04:20:32Z",
+    "governance_annex_files_count": 4,
+    "authority_anchors_pinned": true,
+    "push_performed": false,
+    "deploy_to_staging": false,
+    "g04_status_changed": false,
+    "g23_verdict": "NO-GO"
   }
 }

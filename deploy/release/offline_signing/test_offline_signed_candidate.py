@@ -667,12 +667,26 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         }
 
     def test_bundle_staging_and_policy_metadata_invariants(self) -> None:
-        self.assertIsNone(FINAL_BUNDLE_SUMS_SHA)
-        self.assertIsNone(PINNED_GOVERNANCE_ANNEX_SUMS_SHA)
-        self.assertIsNone(PINNED_OWNER_APPROVAL_SHA256)
-        self.assertIsNone(PINNED_T1C_VERIFICATION_SHA256)
-        self.assertIsNone(PINNED_AUTHORIZED_OWNER_IDENTITY)
-        self.assertIsNone(PINNED_AUTHORIZED_OPERATOR_IDENTITY)
+        self.assertEqual(
+            FINAL_BUNDLE_SUMS_SHA,
+            "726846723855a2ebf5a3faa4d81d4eaf0fa481cdd984140550f251a1f327d7e5",
+        )
+        self.assertEqual(
+            PINNED_GOVERNANCE_ANNEX_SUMS_SHA,
+            "78850c7b122ef004ebb630f9fd7674bbcc228e34d94bcb57b67800e2f2fe4148",
+        )
+        self.assertEqual(
+            PINNED_OWNER_APPROVAL_SHA256,
+            "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0",
+        )
+        self.assertEqual(
+            PINNED_T1C_VERIFICATION_SHA256,
+            "e525e7e964101406a66524dd4d3aa23b4321a7cd273ca53f033727ff8cbbf675",
+        )
+        self.assertEqual(
+            PINNED_AUTHORIZED_OWNER_IDENTITY, "T0:delegated-project-owner-session"
+        )
+        self.assertEqual(PINNED_AUTHORIZED_OPERATOR_IDENTITY, "duongltvp95-lang")
 
         bundle_files = {p.name for p in DEFAULT_BUNDLE_DIR.iterdir() if p.is_file()}
         expected_bundle_files = {
@@ -684,6 +698,10 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         self.assertEqual(bundle_files, expected_bundle_files)
         self.assertEqual(len(bundle_files), 14)
 
+        self.assertEqual(
+            file_sha(DEFAULT_BUNDLE_DIR / FINAL_BUNDLE_SUMS_FILE),
+            FINAL_BUNDLE_SUMS_SHA,
+        )
         core_sums_lines = (
             (DEFAULT_BUNDLE_DIR / FINAL_BUNDLE_SUMS_FILE)
             .read_text(encoding="ascii")
@@ -694,7 +712,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             exp_h, fname = line.split("  ", 1)
             self.assertEqual(file_sha(DEFAULT_BUNDLE_DIR / fname), exp_h)
 
-        # Governance holds 3 Stage-3 execution records ONLY; T1C verification & annex sums remain absent
+        # Governance holds 4 sealed Stage-4 annex JSONs + GOVERNANCE_ANNEX_SHA256SUMS.txt
         self.assertTrue(DEFAULT_ANNEX_DIR.is_dir())
         annex_files = {p.name for p in DEFAULT_ANNEX_DIR.iterdir() if p.is_file()}
         self.assertEqual(
@@ -703,10 +721,24 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                 OWNER_APPROVAL_FILE,
                 CUSTODY_ACCEPTANCE_FILE,
                 CEREMONY_RECEIPT_FILE,
+                T1C_VERIFICATION_FILE,
+                GOVERNANCE_ANNEX_SUMS_FILE,
             },
         )
-        self.assertNotIn(T1C_VERIFICATION_FILE, annex_files)
-        self.assertNotIn(GOVERNANCE_ANNEX_SUMS_FILE, annex_files)
+        self.assertEqual(
+            file_sha(DEFAULT_ANNEX_DIR / GOVERNANCE_ANNEX_SUMS_FILE),
+            PINNED_GOVERNANCE_ANNEX_SUMS_SHA,
+        )
+        annex_sums_lines = (
+            (DEFAULT_ANNEX_DIR / GOVERNANCE_ANNEX_SUMS_FILE)
+            .read_text(encoding="ascii")
+            .splitlines()
+        )
+        self.assertEqual(len(annex_sums_lines), 4)
+        for line in annex_sums_lines:
+            exp_h, fname = line.split("  ", 1)
+            self.assertEqual(file_sha(DEFAULT_ANNEX_DIR / fname), exp_h)
+
         self.assertEqual(
             file_sha(DEFAULT_ANNEX_DIR / OWNER_APPROVAL_FILE),
             file_sha(DEFAULT_STAGING_DIR / OWNER_APPROVAL_FILE),
@@ -735,33 +767,48 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             (DEFAULT_TOOLING_DIR / "policy_metadata.json").read_text(encoding="utf-8")
         )
         self.assertFalse(pol_doc["deploy_to_staging"])
-        self.assertEqual(pol_doc["status"], STAGE_3_UNANCHORED_STATUS)
-        self.assertEqual(
-            pol_doc["policy_approval_status"], STAGE_3_POLICY_APPROVAL_STATUS
-        )
+        self.assertEqual(pol_doc["status"], "SIGNED_AND_SEALED")
+        self.assertEqual(pol_doc["policy_approval_status"], "APPROVED_BY_SYSTEM_OWNER")
         self.assertTrue(pol_doc["bundle_state"]["signed_ceremony_files_present"])
         self.assertTrue(pol_doc["bundle_state"]["core_bundle_sealed"])
-        self.assertIsNone(pol_doc["bundle_state"]["final_signed_bundle_sums_sha256"])
+        self.assertEqual(
+            pol_doc["bundle_state"]["final_signed_bundle_sums_sha256"],
+            FINAL_BUNDLE_SUMS_SHA,
+        )
 
         gov_state = pol_doc["governance_annex_state"]
-        self.assertFalse(gov_state["annex_sealed"])
-        for null_key in (
-            "governance_annex_sums_sha256",
-            "owner_approval_sha256",
-            "custody_acceptance_sha256",
-            "ceremony_receipt_sha256",
-            "t1c_verification_sha256",
-            "authorized_owner_identity",
-            "authorized_operator_identity",
-        ):
-            self.assertIsNone(gov_state[null_key])
+        self.assertTrue(gov_state["annex_sealed"])
+        self.assertEqual(
+            gov_state["governance_annex_sums_sha256"], PINNED_GOVERNANCE_ANNEX_SUMS_SHA
+        )
+        self.assertEqual(
+            gov_state["owner_approval_sha256"], PINNED_OWNER_APPROVAL_SHA256
+        )
+        self.assertEqual(
+            gov_state["custody_acceptance_sha256"],
+            file_sha(DEFAULT_ANNEX_DIR / CUSTODY_ACCEPTANCE_FILE),
+        )
+        self.assertEqual(
+            gov_state["ceremony_receipt_sha256"],
+            file_sha(DEFAULT_ANNEX_DIR / CEREMONY_RECEIPT_FILE),
+        )
+        self.assertEqual(
+            gov_state["t1c_verification_sha256"], PINNED_T1C_VERIFICATION_SHA256
+        )
+        self.assertEqual(
+            gov_state["authorized_owner_identity"], PINNED_AUTHORIZED_OWNER_IDENTITY
+        )
+        self.assertEqual(
+            gov_state["authorized_operator_identity"],
+            PINNED_AUTHORIZED_OPERATOR_IDENTITY,
+        )
 
         prop = pol_doc["proposed_release_metadata"]
-        self.assertEqual(prop["proposal_status"], "PROPOSED")
+        self.assertEqual(prop["proposal_status"], "APPROVED_AND_LOCKED")
         self.assertEqual(prop["release_id"], PROPOSED_RELEASE_ID)
-        self.assertEqual(prop["release_id_status"], "PROPOSED")
+        self.assertEqual(prop["release_id_status"], "APPROVED_AND_LOCKED")
         self.assertIsNone(prop["previous_release_id_manifest"])
-        self.assertEqual(prop["previous_release_id_status"], "PROPOSED")
+        self.assertEqual(prop["previous_release_id_status"], "APPROVED_AND_LOCKED")
         self.assertFalse(prop["deploy_to_staging"])
         basis = prop["previous_release_id_basis"]
         self.assertEqual(basis["git_tags_count"], 0)
@@ -777,6 +824,20 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         self.assertFalse(st_state["authority_anchors_self_asserted"])
         self.assertFalse(st_state["key_access_authorized_now"])
         self.assertFalse(st_state["signing_authorized_now"])
+        self.assertFalse(st_state["awaiting_t1c_independent_verification_and_anchors"])
+
+        s4_state = pol_doc["stage4_local_sealing_state"]
+        self.assertEqual(
+            s4_state["stage3_commit_sha"], "8d96575ffec36769f68692c950b8679abe2a82a0"
+        )
+        self.assertEqual(
+            s4_state["t1c_verification_id"], "T1C-VER-B0089DD3-20261204-01"
+        )
+        self.assertTrue(s4_state["authority_anchors_pinned"])
+        self.assertFalse(s4_state["push_performed"])
+        self.assertFalse(s4_state["deploy_to_staging"])
+        self.assertFalse(s4_state["g04_status_changed"])
+        self.assertEqual(s4_state["g23_verdict"], "NO-GO")
 
         disc = pol_doc["custody_and_isolation_disclosures"]
         self.assertEqual(
@@ -786,6 +847,8 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         self.assertFalse(disc["off_host_backup_required_for_selected_dpapi_mode"])
         self.assertFalse(disc["plaintext_pem_deletion_authorized"])
         self.assertTrue(disc["retain_existing_key_material"])
+        self.assertFalse(disc["g04_status_changed"])
+        self.assertEqual(disc["g23_verdict"], "NO-GO")
 
         # Both raw operational evidence directories match byte-for-byte
         for ev_rel, expected_count in (
@@ -805,24 +868,30 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            # 1. Real Stage 4 repository check via `--mode public-inputs`
             report = verify_public_inputs(
                 self.source_root,
                 DEFAULT_BUNDLE_DIR,
                 root / "out",
                 environ=clean_env,
             )
-            self.assertEqual(report["status"], STAGE_3_UNANCHORED_STATUS)
+            self.assertEqual(report["status"], "SIGNED_AND_SEALED")
             self.assertTrue(report["signed"])
-            self.assertFalse(report["official_signature_verified"])
-            self.assertFalse(report["trust_anchors_pinned"])
+            self.assertTrue(report["official_signature_verified"])
+            self.assertTrue(report["trust_anchors_pinned"])
             self.assertFalse(report["deploy_to_staging"])
             self.assertEqual(report["candidate_git_sha"], CANDIDATE_SHA)
             self.assertEqual(report["image"], IMAGE)
             self.assertEqual(report["image_id"], IMAGE_ID)
             self.assertEqual(report["proposed_release_id"], PROPOSED_RELEASE_ID)
-            self.assertEqual(report["proposed_release_id_status"], "PROPOSED")
+            self.assertEqual(
+                report["proposed_release_id_status"], "APPROVED_AND_LOCKED"
+            )
             self.assertIsNone(report["proposed_previous_release_id"])
-            self.assertEqual(report["proposed_previous_release_id_status"], "PROPOSED")
+            self.assertEqual(
+                report["proposed_previous_release_id_status"], "APPROVED_AND_LOCKED"
+            )
+            self.assertFalse(report["g04_status_changed"])
             self.assertEqual(report["g23_verdict"], "NO-GO")
 
             st_rep = report["pre_ceremony_staging_precheck"]
@@ -841,34 +910,102 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             self.assertFalse(st_rep["signing_performed"])
             self.assertFalse(st_rep["push_performed"])
 
-            s3_rep = report["stage3_ceremony_precheck"]
-            self.assertEqual(s3_rep["status"], STAGE_3_UNANCHORED_STATUS)
+            gov_rep = report["governance_and_ceremony"]
+            self.assertEqual(gov_rep["status"], "VERIFIED")
+            self.assertEqual(gov_rep["governance_annex_files_verified"], 4)
+            self.assertEqual(gov_rep["ceremony_id"], "CER-B0089DD3-20261204-01")
+
+            # Stage 4 negative: tampering T1C verification file in annex MUST FAIL in public-inputs too
+            bad_s4_annex = root / "bad-s4-annex"
+            shutil.copytree(DEFAULT_ANNEX_DIR, bad_s4_annex)
+            t1c_p = bad_s4_annex / T1C_VERIFICATION_FILE
+            t1c_doc = json.loads(t1c_p.read_text(encoding="utf-8"))
+            t1c_doc["verification_id"] = "TAMPERED-STAGE4"
+            t1c_p.write_bytes((json.dumps(t1c_doc, indent=2) + "\n").encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_public_inputs(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-bad-s4",
+                    annex_dir=bad_s4_annex,
+                    environ=clean_env,
+                )
+
+            # 2. Simulated Stage 3 unanchored regression check + negatives in TempDir
+            s3_tooling = root / "s3-tooling"
+            s3_tooling.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                DEFAULT_TOOLING_DIR / ADR_AMENDMENT_FILENAME,
+                s3_tooling / ADR_AMENDMENT_FILENAME,
+            )
+            s3_pol = json.loads(
+                (DEFAULT_TOOLING_DIR / "policy_metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            s3_pol["status"] = STAGE_3_UNANCHORED_STATUS
+            s3_pol["policy_approval_status"] = STAGE_3_POLICY_APPROVAL_STATUS
+            s3_pol["proposed_release_metadata"]["proposal_status"] = "PROPOSED"
+            s3_pol["proposed_release_metadata"]["release_id_status"] = "PROPOSED"
+            s3_pol["proposed_release_metadata"]["previous_release_id_status"] = (
+                "PROPOSED"
+            )
+            s3_pol["bundle_state"]["final_signed_bundle_sums_sha256"] = None
+            s3_pol["governance_annex_state"].update(
+                {
+                    "annex_sealed": False,
+                    "governance_annex_sums_sha256": None,
+                    "owner_approval_sha256": None,
+                    "custody_acceptance_sha256": None,
+                    "ceremony_receipt_sha256": None,
+                    "t1c_verification_sha256": None,
+                    "authorized_owner_identity": None,
+                    "authorized_operator_identity": None,
+                }
+            )
+            (s3_tooling / "policy_metadata.json").write_bytes(
+                (json.dumps(s3_pol, indent=2) + "\n").encode("utf-8")
+            )
+            s3_annex = root / "s3-annex"
+            s3_annex.mkdir(parents=True, exist_ok=True)
+            for fname in (
+                OWNER_APPROVAL_FILE,
+                CUSTODY_ACCEPTANCE_FILE,
+                CEREMONY_RECEIPT_FILE,
+            ):
+                shutil.copyfile(DEFAULT_ANNEX_DIR / fname, s3_annex / fname)
+
+            s3_report = verify_public_inputs(
+                self.source_root,
+                DEFAULT_BUNDLE_DIR,
+                root / "out-s3",
+                tooling_dir=s3_tooling,
+                annex_dir=s3_annex,
+                environ=clean_env,
+            )
+            self.assertEqual(s3_report["status"], STAGE_3_UNANCHORED_STATUS)
+            s3_rep = s3_report["stage3_ceremony_precheck"]
             self.assertEqual(s3_rep["core_bundle_files_verified"], 12)
             self.assertEqual(s3_rep["governance_files_present"], 3)
-            self.assertEqual(s3_rep["ceremony_id"], "CER-B0089DD3-20261204-01")
-            self.assertEqual(s3_rep["operator_identity"], "duongltvp95-lang")
-            self.assertEqual(s3_rep["custodian_identity"], "duongltvp95-lang")
-            self.assertFalse(s3_rep["plaintext_pem_deleted"])
-            self.assertFalse(s3_rep["deploy_to_staging"])
-            self.assertFalse(s3_rep["authority_anchors_pinned"])
             self.assertEqual(s3_rep["t1c_post_verification_status"], "PENDING")
 
-            # Stage 3 negative 1: Injecting premature/forged 4th T1C file into unanchored Stage 3 annex MUST FAIL
+            # Stage 3 negative 1: Injecting 4th T1C file into unanchored Stage 3 annex MUST FAIL
             bad_annex = root / "bad-annex-extra"
-            shutil.copytree(DEFAULT_ANNEX_DIR, bad_annex)
+            shutil.copytree(s3_annex, bad_annex)
             (bad_annex / T1C_VERIFICATION_FILE).write_bytes(b"{}\n")
             with self.assertRaisesRegex(ValueError, "must contain exact 3 files"):
                 verify_public_inputs(
                     self.source_root,
                     DEFAULT_BUNDLE_DIR,
                     root / "out-bad-annex-extra",
+                    tooling_dir=s3_tooling,
                     annex_dir=bad_annex,
                     environ=clean_env,
                 )
 
             # Stage 3 negative 2: Drift between Stage 2 owner approval and promoted governance copy MUST FAIL
             bad_owner_annex = root / "bad-annex-owner-drift"
-            shutil.copytree(DEFAULT_ANNEX_DIR, bad_owner_annex)
+            shutil.copytree(s3_annex, bad_owner_annex)
             oa_p = bad_owner_annex / OWNER_APPROVAL_FILE
             oa_doc = json.loads(oa_p.read_text(encoding="utf-8"))
             oa_doc["approval_id"] = "MODIFIED-AFTER-STAGE2"
@@ -880,6 +1017,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                     self.source_root,
                     DEFAULT_BUNDLE_DIR,
                     root / "out-bad-owner-drift",
+                    tooling_dir=s3_tooling,
                     annex_dir=bad_owner_annex,
                     environ=clean_env,
                 )
@@ -1296,25 +1434,53 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                     _governance_anchors=bad_pem_anchors,
                 )
 
-    def test_official_verifier_fails_closed_when_unsigned_or_missing_ceremony_files(
+    def test_official_verifier_stage4_pass_and_fail_closed_when_unanchored_or_missing(
         self,
     ) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with self.assertRaisesRegex(ValueError, "FINAL_BUNDLE_SUMS_SHA is unset"):
-                verify_official_bundle(
-                    self.source_root,
-                    DEFAULT_BUNDLE_DIR,
-                    root / "out1",
-                    environ=clean_env,
-                )
+            # 1. Real Stage 4 official verification (API + CLI `--mode official`) MUST PASS
+            off_rep = verify_official_bundle(
+                self.source_root,
+                DEFAULT_BUNDLE_DIR,
+                root / "out-official-real",
+                environ=clean_env,
+            )
+            self.assertEqual(off_rep["status"], "PASS")
+            self.assertTrue(off_rep["signed"])
+            self.assertTrue(off_rep["official_signature_verified"])
+            self.assertFalse(off_rep["deploy_to_staging"])
+            self.assertEqual(off_rep["bundle_files_verified"], 12)
+            self.assertEqual(off_rep["bundle_sums_sha256"], FINAL_BUNDLE_SUMS_SHA)
+            self.assertEqual(off_rep["release_id"], PROPOSED_RELEASE_ID)
+            self.assertIsNone(off_rep["previous_release_id"])
+            self.assertEqual(off_rep["g23_verdict"], "NO-GO")
+            gov_rep = off_rep["governance_and_ceremony"]
+            self.assertEqual(gov_rep["status"], "VERIFIED")
+            self.assertEqual(gov_rep["governance_annex_files_verified"], 4)
+            self.assertEqual(
+                gov_rep["governance_annex_sums_sha256"],
+                PINNED_GOVERNANCE_ANNEX_SUMS_SHA,
+            )
+            self.assertEqual(
+                gov_rep["owner_identity"], PINNED_AUTHORIZED_OWNER_IDENTITY
+            )
+            self.assertEqual(
+                gov_rep["operator_identity"], PINNED_AUTHORIZED_OPERATOR_IDENTITY
+            )
+            self.assertEqual(
+                gov_rep["t1c_verifier_identity"],
+                "antigravity-t1c:7221202e-7ced-4391-b1f1-015142938603",
+            )
 
             cli_res = subprocess.run(
                 [
                     sys.executable,
                     "-B",
                     str(_THIS_DIR / "verify_offline_signed_candidate.py"),
+                    "--mode",
+                    "official",
                     "--source-root",
                     str(self.source_root),
                     "--out-dir",
@@ -1325,7 +1491,37 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                 check=False,
                 env=clean_env,
             )
-            self.assertEqual(cli_res.returncode, 1)
+            self.assertEqual(cli_res.returncode, 0, cli_res.stderr)
+            cli_payload = json.loads(cli_res.stdout)
+            self.assertEqual(cli_payload["status"], "PASS")
+            self.assertTrue(cli_payload["official_signature_verified"])
+
+            # 2. Fail-closed checks MUST still reject unset trust anchors or missing files
+            with self.assertRaisesRegex(ValueError, "FINAL_BUNDLE_SUMS_SHA is unset"):
+                verify_official_bundle(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out1",
+                    environ=clean_env,
+                    _expected_bundle_sums_sha=None,
+                )
+
+            with self.assertRaisesRegex(
+                ValueError, "PINNED_GOVERNANCE_ANNEX_SUMS_SHA is unset"
+            ):
+                verify_official_bundle(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-no-annex-anchor",
+                    environ=clean_env,
+                    _governance_anchors=GovernanceTrustAnchors(
+                        governance_annex_sums_sha256=None,
+                        owner_approval_sha256=PINNED_OWNER_APPROVAL_SHA256,
+                        t1c_verification_sha256=PINNED_T1C_VERIFICATION_SHA256,
+                        authorized_owner_identity=PINNED_AUTHORIZED_OWNER_IDENTITY,
+                        authorized_operator_identity=PINNED_AUTHORIZED_OPERATOR_IDENTITY,
+                    ),
+                )
 
             fx = self._build_ephemeral_signed_fixture(root / "missing-case")
             (Path(fx["bundle_dir"]) / "release-manifest.json.sig").unlink()
