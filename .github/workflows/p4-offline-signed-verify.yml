@@ -41,6 +41,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: verifier-tree
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Checkout exact accepted candidate commit (cca2d911d3e4)
