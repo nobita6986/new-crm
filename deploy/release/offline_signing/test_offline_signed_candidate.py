@@ -29,7 +29,6 @@ from ceremony_provenance import (  # noqa: E402
     CUSTODY_ACCEPTANCE_FILE,
     CUSTODY_ACCEPTANCE_SCHEMA,
     CUSTODY_TEMPLATE_FILE,
-    GOVERNANCE_ANNEX_JSON_FILES,
     GOVERNANCE_ANNEX_SUMS_FILE,
     KNOWN_SAME_MACHINE_DPAPI_SHA256,
     OWNER_APPROVAL_FILE,
@@ -37,6 +36,8 @@ from ceremony_provenance import (  # noqa: E402
     OWNER_TEMPLATE_FILE,
     STAGE_1_PHASE,
     STAGE_2_PHASE,
+    STAGE_3_POLICY_APPROVAL_STATUS,
+    STAGE_3_UNANCHORED_STATUS,
     T1C_VERIFICATION_FILE,
     T1C_VERIFICATION_SCHEMA,
     GovernanceTrustAnchors,
@@ -203,6 +204,12 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         shutil.rmtree(cls.candidate_wt_root, ignore_errors=True)
 
     @staticmethod
+    def _copy_public_inputs_only(src_bundle: Path, dst_bundle: Path) -> None:
+        dst_bundle.mkdir(parents=True, exist_ok=True)
+        for name in (*PINNED_PUBLIC_INPUT_SHAS.keys(), PUBLIC_INPUTS_SUMS_FILE):
+            shutil.copyfile(src_bundle / name, dst_bundle / name)
+
+    @staticmethod
     def _recompute_core_sums(bundle_copy: Path) -> str:
         lines = []
         for name in sorted((*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES)):
@@ -329,8 +336,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         )
 
         bundle_copy = tooling_dir / "bundles" / "b0089dd3"
-        bundle_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(DEFAULT_BUNDLE_DIR, bundle_copy)
+        self._copy_public_inputs_only(DEFAULT_BUNDLE_DIR, bundle_copy)
 
         annex_dir = tooling_dir / "governance" / "b0089dd3"
         annex_dir.mkdir(parents=True, exist_ok=True)
@@ -669,16 +675,50 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         self.assertIsNone(PINNED_AUTHORIZED_OPERATOR_IDENTITY)
 
         bundle_files = {p.name for p in DEFAULT_BUNDLE_DIR.iterdir() if p.is_file()}
-        self.assertEqual(
-            bundle_files,
-            {*PINNED_PUBLIC_INPUT_SHAS.keys(), PUBLIC_INPUTS_SUMS_FILE},
-        )
-        for signed_file in (*SIGNED_CEREMONY_FILES, FINAL_BUNDLE_SUMS_FILE):
-            self.assertNotIn(signed_file, bundle_files)
-        for annex_file in (*GOVERNANCE_ANNEX_JSON_FILES, GOVERNANCE_ANNEX_SUMS_FILE):
-            self.assertNotIn(annex_file, bundle_files)
+        expected_bundle_files = {
+            *PINNED_PUBLIC_INPUT_SHAS.keys(),
+            PUBLIC_INPUTS_SUMS_FILE,
+            *SIGNED_CEREMONY_FILES,
+            FINAL_BUNDLE_SUMS_FILE,
+        }
+        self.assertEqual(bundle_files, expected_bundle_files)
+        self.assertEqual(len(bundle_files), 14)
 
-        self.assertFalse(DEFAULT_ANNEX_DIR.exists())
+        core_sums_lines = (
+            (DEFAULT_BUNDLE_DIR / FINAL_BUNDLE_SUMS_FILE)
+            .read_text(encoding="ascii")
+            .splitlines()
+        )
+        self.assertEqual(len(core_sums_lines), 12)
+        for line in core_sums_lines:
+            exp_h, fname = line.split("  ", 1)
+            self.assertEqual(file_sha(DEFAULT_BUNDLE_DIR / fname), exp_h)
+
+        # Governance holds 3 Stage-3 execution records ONLY; T1C verification & annex sums remain absent
+        self.assertTrue(DEFAULT_ANNEX_DIR.is_dir())
+        annex_files = {p.name for p in DEFAULT_ANNEX_DIR.iterdir() if p.is_file()}
+        self.assertEqual(
+            annex_files,
+            {
+                OWNER_APPROVAL_FILE,
+                CUSTODY_ACCEPTANCE_FILE,
+                CEREMONY_RECEIPT_FILE,
+            },
+        )
+        self.assertNotIn(T1C_VERIFICATION_FILE, annex_files)
+        self.assertNotIn(GOVERNANCE_ANNEX_SUMS_FILE, annex_files)
+        self.assertEqual(
+            file_sha(DEFAULT_ANNEX_DIR / OWNER_APPROVAL_FILE),
+            file_sha(DEFAULT_STAGING_DIR / OWNER_APPROVAL_FILE),
+        )
+        self.assertEqual(
+            file_sha(DEFAULT_ANNEX_DIR / CUSTODY_ACCEPTANCE_FILE),
+            file_sha(DEFAULT_STAGING_DIR / CUSTODY_ACCEPTANCE_FILE),
+        )
+        self.assertEqual(
+            file_sha(DEFAULT_BUNDLE_DIR / "release-manifest.json"),
+            file_sha(DEFAULT_STAGING_DIR / "release-manifest.json"),
+        )
 
         staging_files = {p.name for p in DEFAULT_STAGING_DIR.iterdir() if p.is_file()}
         self.assertEqual(
@@ -695,8 +735,27 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             (DEFAULT_TOOLING_DIR / "policy_metadata.json").read_text(encoding="utf-8")
         )
         self.assertFalse(pol_doc["deploy_to_staging"])
-        self.assertEqual(pol_doc["status"], "INPUTS_VALIDATED_NOT_SIGNED")
-        self.assertEqual(pol_doc["policy_approval_status"], "PROPOSED_NOT_APPROVED")
+        self.assertEqual(pol_doc["status"], STAGE_3_UNANCHORED_STATUS)
+        self.assertEqual(
+            pol_doc["policy_approval_status"], STAGE_3_POLICY_APPROVAL_STATUS
+        )
+        self.assertTrue(pol_doc["bundle_state"]["signed_ceremony_files_present"])
+        self.assertTrue(pol_doc["bundle_state"]["core_bundle_sealed"])
+        self.assertIsNone(pol_doc["bundle_state"]["final_signed_bundle_sums_sha256"])
+
+        gov_state = pol_doc["governance_annex_state"]
+        self.assertFalse(gov_state["annex_sealed"])
+        for null_key in (
+            "governance_annex_sums_sha256",
+            "owner_approval_sha256",
+            "custody_acceptance_sha256",
+            "ceremony_receipt_sha256",
+            "t1c_verification_sha256",
+            "authorized_owner_identity",
+            "authorized_operator_identity",
+        ):
+            self.assertIsNone(gov_state[null_key])
+
         prop = pol_doc["proposed_release_metadata"]
         self.assertEqual(prop["proposal_status"], "PROPOSED")
         self.assertEqual(prop["release_id"], PROPOSED_RELEASE_ID)
@@ -728,23 +787,21 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         self.assertFalse(disc["plaintext_pem_deletion_authorized"])
         self.assertTrue(disc["retain_existing_key_material"])
 
-        # Raw operational evidence directory checksums match byte-for-byte
-        ev_dir = (
-            REPO_ROOT
-            / "deploy"
-            / "release"
-            / "evidence"
-            / "p4-t0-signing-authorization-b0089dd3-20261203"
-        )
-        sums_lines = (
-            (ev_dir / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
-        )
-        self.assertEqual(len(sums_lines), 2)
-        for line in sums_lines:
-            exp_h, fname = line.split("  ", 1)
-            self.assertEqual(file_sha(ev_dir / fname), exp_h)
+        # Both raw operational evidence directories match byte-for-byte
+        for ev_rel, expected_count in (
+            ("p4-t0-signing-authorization-b0089dd3-20261203", 2),
+            ("p4-ceremony-execution-b0089dd3-20261204", 4),
+        ):
+            ev_dir = REPO_ROOT / "deploy" / "release" / "evidence" / ev_rel
+            sums_lines = (
+                (ev_dir / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+            )
+            self.assertEqual(len(sums_lines), expected_count)
+            for line in sums_lines:
+                exp_h, fname = line.split("  ", 1)
+                self.assertEqual(file_sha(ev_dir / fname), exp_h)
 
-    def test_public_inputs_mode_and_stage2_and_stage1_guards(self) -> None:
+    def test_public_inputs_mode_and_stage3_and_prior_stage_guards(self) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -754,9 +811,10 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                 root / "out",
                 environ=clean_env,
             )
-            self.assertEqual(report["status"], "INPUTS_VALIDATED_NOT_SIGNED")
-            self.assertFalse(report["signed"])
+            self.assertEqual(report["status"], STAGE_3_UNANCHORED_STATUS)
+            self.assertTrue(report["signed"])
             self.assertFalse(report["official_signature_verified"])
+            self.assertFalse(report["trust_anchors_pinned"])
             self.assertFalse(report["deploy_to_staging"])
             self.assertEqual(report["candidate_git_sha"], CANDIDATE_SHA)
             self.assertEqual(report["image"], IMAGE)
@@ -782,6 +840,49 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
             self.assertFalse(st_rep["key_access_performed"])
             self.assertFalse(st_rep["signing_performed"])
             self.assertFalse(st_rep["push_performed"])
+
+            s3_rep = report["stage3_ceremony_precheck"]
+            self.assertEqual(s3_rep["status"], STAGE_3_UNANCHORED_STATUS)
+            self.assertEqual(s3_rep["core_bundle_files_verified"], 12)
+            self.assertEqual(s3_rep["governance_files_present"], 3)
+            self.assertEqual(s3_rep["ceremony_id"], "CER-B0089DD3-20261204-01")
+            self.assertEqual(s3_rep["operator_identity"], "duongltvp95-lang")
+            self.assertEqual(s3_rep["custodian_identity"], "duongltvp95-lang")
+            self.assertFalse(s3_rep["plaintext_pem_deleted"])
+            self.assertFalse(s3_rep["deploy_to_staging"])
+            self.assertFalse(s3_rep["authority_anchors_pinned"])
+            self.assertEqual(s3_rep["t1c_post_verification_status"], "PENDING")
+
+            # Stage 3 negative 1: Injecting premature/forged 4th T1C file into unanchored Stage 3 annex MUST FAIL
+            bad_annex = root / "bad-annex-extra"
+            shutil.copytree(DEFAULT_ANNEX_DIR, bad_annex)
+            (bad_annex / T1C_VERIFICATION_FILE).write_bytes(b"{}\n")
+            with self.assertRaisesRegex(ValueError, "must contain exact 3 files"):
+                verify_public_inputs(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-bad-annex-extra",
+                    annex_dir=bad_annex,
+                    environ=clean_env,
+                )
+
+            # Stage 3 negative 2: Drift between Stage 2 owner approval and promoted governance copy MUST FAIL
+            bad_owner_annex = root / "bad-annex-owner-drift"
+            shutil.copytree(DEFAULT_ANNEX_DIR, bad_owner_annex)
+            oa_p = bad_owner_annex / OWNER_APPROVAL_FILE
+            oa_doc = json.loads(oa_p.read_text(encoding="utf-8"))
+            oa_doc["approval_id"] = "MODIFIED-AFTER-STAGE2"
+            oa_p.write_bytes((json.dumps(oa_doc, indent=2) + "\n").encode("utf-8"))
+            with self.assertRaisesRegex(
+                ValueError, "differs from Stage 2 pre-ceremony"
+            ):
+                verify_public_inputs(
+                    self.source_root,
+                    DEFAULT_BUNDLE_DIR,
+                    root / "out-bad-owner-drift",
+                    annex_dir=bad_owner_annex,
+                    environ=clean_env,
+                )
 
             # Guard 1: Breaking owner_approval_sha256 link in custody acceptance MUST FAIL
             bad_link = root / "bad-staging-link"
@@ -933,8 +1034,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                 tooling_dir / ADR_AMENDMENT_FILENAME,
             )
             bundle_copy = tooling_dir / "bundles" / "b0089dd3"
-            bundle_copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(DEFAULT_BUNDLE_DIR, bundle_copy)
+            self._copy_public_inputs_only(DEFAULT_BUNDLE_DIR, bundle_copy)
             annex_dir = tooling_dir / "governance" / "b0089dd3"
             annex_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1722,7 +1822,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tampered_pub = root / "pub-tampered"
-            shutil.copytree(DEFAULT_BUNDLE_DIR, tampered_pub)
+            self._copy_public_inputs_only(DEFAULT_BUNDLE_DIR, tampered_pub)
             bm = tampered_pub / "build-manifest.json"
             bm.write_bytes(bm.read_bytes() + b" ")
             with self.assertRaisesRegex(ValueError, "Bundle checksum mismatch"):
@@ -1734,7 +1834,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                 )
 
             extra_pub = root / "pub-placeholder"
-            shutil.copytree(DEFAULT_BUNDLE_DIR, extra_pub)
+            self._copy_public_inputs_only(DEFAULT_BUNDLE_DIR, extra_pub)
             (extra_pub / "release-manifest.json.sig").write_bytes(b"placeholder\n")
             with self.assertRaisesRegex(ValueError, "unexpected/placeholder files"):
                 verify_public_inputs(
@@ -1796,7 +1896,7 @@ class OfflineSignedCandidateB0089dd3Tests(unittest.TestCase):
                     )
 
             leaked_bundle = root / "leaked-bundle"
-            shutil.copytree(DEFAULT_BUNDLE_DIR, leaked_bundle)
+            self._copy_public_inputs_only(DEFAULT_BUNDLE_DIR, leaked_bundle)
             marker = b"-----BEGIN " + b"PRIVATE KEY-----\nREDACTED\n"
             (leaked_bundle / "pyjwt-METADATA.txt").write_bytes(marker)
             sums_lines = [

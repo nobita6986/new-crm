@@ -1,7 +1,7 @@
 {
   "schema_version": "cskh-p4-offline-signing-prep-metadata-v2",
-  "status": "INPUTS_VALIDATED_NOT_SIGNED",
-  "policy_approval_status": "PROPOSED_NOT_APPROVED",
+  "status": "CEREMONY_EXECUTED_AWAITING_T1C_POST_VERIFICATION",
+  "policy_approval_status": "PRE_CEREMONY_APPROVED_BY_T0_AWAITING_T1C_POST_VERIFICATION",
   "deploy_to_staging": false,
   "official_repository": "nobita6986/new-crm",
   "adr_amendment_reference": {
@@ -52,8 +52,10 @@
     "core_files_expected_when_signed": 12,
     "public_inputs_count": 9,
     "public_inputs_sums_sha256": "2bc48eeeb86e6d90509ac8965ee9d048f55e7f8ab78677199eb41c4c7ea3be5a",
-    "signed_ceremony_files_present": false,
-    "final_signed_bundle_sums_sha256": null
+    "signed_ceremony_files_present": true,
+    "final_signed_bundle_sums_sha256": null,
+    "core_bundle_sealed": true,
+    "core_bundle_sums_sha256_integrity_only": "726846723855a2ebf5a3faa4d81d4eaf0fa481cdd984140550f251a1f327d7e5"
   },
   "governance_annex_state": {
     "annex_dir": "deploy/release/offline_signing/governance/b0089dd3",
@@ -96,11 +98,30 @@
     "plaintext_pem_deletion_authorized": false,
     "deploy_to_staging": false,
     "missing_preconditions_before_signing": [
-      "Independent T1C verification of actual authorization source (t0-scoped-decision-01.json), delegated authority, human duongltvp95-lang signer/custodian confirmation (human-role-confirmation-02.json), and Stage 2 pre-ceremony staging dossier, plus issuance of independent T1C trust anchors (no self-anchoring from file hashes).",
-      "Explicit T0 pre-signing execution gate release after T1C independent verification (key_access_authorized_now=false, signing_authorized_now=false, and push_performed=false remain in effect until then).",
-      "Controlled local offline signing ceremony under scrubbed environment and zero network calls (retaining existing plaintext PEM with zero unauthorized deletion), sealing 12 core bundle files + 4 governance annex files, followed by zero-secret CI + fresh strict Trivy scan and T1C cryptographic/policy review."
+      "Independent T1C post-ceremony cryptographic and provenance verification of the 12-file sealed core bundle and 3 governance records (owner-offline-signing-approval.json, custody-and-operator-acceptance.json, ceremony-execution-receipt.json), issuing t1c-independent-ceremony-verification.json, sealing GOVERNANCE_ANNEX_SHA256SUMS.txt, and pinning the 6 verifier trust anchors.",
+      "Execute zero-secret CI (.github/workflows/p4-offline-signed-verify.yml --mode official) with live Trivy DB freshness <= 24h after independent T1C anchors are issued."
     ],
     "g04_status_changed": false,
     "g23_verdict": "NO-GO"
+  },
+  "stage3_post_ceremony_handoff": {
+    "ceremony_id": "CER-B0089DD3-20261204-01",
+    "pre_ceremony_commit_sha": "b5952810ae24d09a9be06906b51317a04efbc925",
+    "t0_gate_release_at_utc": "2026-12-04T01:50:29Z",
+    "t1c_pre_ceremony_anchors_sha256": "579d656a35014e338fa4d5ad3f58fef7e29df3307c89bf33f004606f64c6217d",
+    "core_bundle_12_files_sealed": true,
+    "core_bundle_sums_sha256_integrity_only": "726846723855a2ebf5a3faa4d81d4eaf0fa481cdd984140550f251a1f327d7e5",
+    "manifest_sha256_integrity_only": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713",
+    "signature_sha256_integrity_only": "7980c9c8888c049e5b1c47fa9de5bfc685953e5b6a757685b6146f6814fc46dd",
+    "envelope_sha256_integrity_only": "8965aa2f1ee31a5f45dc41e60e592527272aea8129eff9b39f9d227c022c5045",
+    "governance_files_staged_count": 3,
+    "governance_owner_approval_sha256_integrity_only": "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0",
+    "governance_custody_acceptance_sha256_integrity_only": "90eaf4b442a2cdf0a867937816c03f8708ed4cc9b8b24a9002813fc55c73dd26",
+    "governance_ceremony_receipt_sha256_integrity_only": "ffdd13a0cba8cc7fdb610a281f5130ff30deeecc0a60df8b5b72bfe5a6a25331",
+    "execution_evidence_sums_sha256": "ba51f1fb4abad48010365c7fdca6beeb9a304377487f0ba7c742435fe413c925",
+    "authority_anchors_self_asserted": false,
+    "awaiting_t1c_independent_post_verification": true,
+    "push_performed": false,
+    "deploy_to_staging": false
   }
 }

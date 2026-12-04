@@ -1,0 +1,9 @@
+{
+  "schema_version": "cskh-p4-signed-manifest-envelope-v1",
+  "signature_algorithm": "ed25519",
+  "payload_sha256": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713",
+  "public_key_fingerprint_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+  "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPuhgeEIUYrKlAx8OOsC0xaFq2o1PwDDOyINqOILJV4A=\n-----END PUBLIC KEY-----",
+  "signature_base64": "0nzkH4IQBEssWuB9M+OVa46KbPaqse8jNIz4iGuVsrxbixC4z72gwnB2eqKpCFoFyJIsbYc6yuGtAIaawC/nAA==",
+  "signed_at_utc": "2026-12-04T03:58:51.034611+00:00"
+}

@@ -50,6 +50,10 @@ T1C_VERIFICATION_SCHEMA = "cskh-p4-offline-signing-t1c-verification-v1"
 
 STAGE_1_PHASE = "STAGE_1_PRE_SIGNING_DOSSIER_AND_TEMPLATES"
 STAGE_2_PHASE = "STAGE_2_POPULATED_PRE_CEREMONY"
+STAGE_3_UNANCHORED_STATUS = "CEREMONY_EXECUTED_AWAITING_T1C_POST_VERIFICATION"
+STAGE_3_POLICY_APPROVAL_STATUS = (
+    "PRE_CEREMONY_APPROVED_BY_T0_AWAITING_T1C_POST_VERIFICATION"
+)
 
 OWNER_TEMPLATE_FILE = "owner-offline-signing-approval.template.json"
 CUSTODY_TEMPLATE_FILE = "custody-and-operator-acceptance.template.json"
@@ -545,7 +549,12 @@ def validate_policy_metadata_and_amendment(
 
     if mode == "public-inputs":
         _require(
-            status in ("INPUTS_VALIDATED_NOT_SIGNED", "SIGNED_AND_SEALED"),
+            status
+            in (
+                "INPUTS_VALIDATED_NOT_SIGNED",
+                STAGE_3_UNANCHORED_STATUS,
+                "SIGNED_AND_SEALED",
+            ),
             f"Unexpected policy_metadata.status in public-inputs mode: {status!r}",
         )
         if status == "INPUTS_VALIDATED_NOT_SIGNED":
@@ -570,6 +579,28 @@ def validate_policy_metadata_and_amendment(
             _require(
                 g_state.get("annex_sealed") is False,
                 "Unsigned policy_metadata must have governance_annex_state.annex_sealed == false",
+            )
+        elif status == STAGE_3_UNANCHORED_STATUS:
+            _require(
+                approval_status == STAGE_3_POLICY_APPROVAL_STATUS,
+                f"Stage 3 policy_metadata must have policy_approval_status == {STAGE_3_POLICY_APPROVAL_STATUS!r}",
+            )
+            _require(
+                b_state.get("signed_ceremony_files_present") is True
+                and b_state.get("final_signed_bundle_sums_sha256") is None,
+                "Stage 3 policy_metadata must record signed_ceremony_files_present=true "
+                "while keeping final_signed_bundle_sums_sha256=null until T1C post-verification",
+            )
+            _require(
+                g_state.get("annex_sealed") is False
+                and g_state.get("governance_annex_sums_sha256") is None
+                and g_state.get("owner_approval_sha256") is None
+                and g_state.get("custody_acceptance_sha256") is None
+                and g_state.get("ceremony_receipt_sha256") is None
+                and g_state.get("t1c_verification_sha256") is None
+                and g_state.get("authorized_owner_identity") is None
+                and g_state.get("authorized_operator_identity") is None,
+                "Stage 3 policy_metadata must keep annex_sealed=false and all T1C trust-anchor slots null",
             )
     elif mode == "official":
         _require(
@@ -1103,6 +1134,7 @@ def validate_pre_ceremony_staging_dossier(
     expected_migration_revision: str,
     expected_kpi_version: str,
     expected_build_url: str,
+    expected_manifest_artifacts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Validates staged pre-ceremony artifacts (Stage 1 templates OR Stage 2 populated records)."""
     _require(
@@ -1199,6 +1231,13 @@ def validate_pre_ceremony_staging_dossier(
     parse_strict_utc_timestamp(
         manifest_doc.get("created_at_utc"), "staged_unsigned_manifest.created_at_utc"
     )
+    if expected_manifest_artifacts is not None:
+        art_hashes = manifest_doc.get("artifacts") or {}
+        for k, exp_h in expected_manifest_artifacts.items():
+            _require(
+                art_hashes.get(k) == exp_h,
+                f"Staged unsigned manifest artifacts.{k} mismatch: {art_hashes.get(k)!r} != {exp_h!r}",
+            )
     staged_arts = dossier_doc.get("staged_artifacts")
     _require(
         isinstance(staged_arts, dict), "pre_ceremony_dossier.staged_artifacts missing"
@@ -1370,6 +1409,282 @@ def validate_pre_ceremony_staging_dossier(
         }
 
     raise ValueError(f"Unsupported pre-ceremony dossier staging_phase: {phase!r}")
+
+
+def _validate_ceremony_execution_receipt(
+    *,
+    ceremony_doc: dict[str, Any],
+    owner_sha: str,
+    custody_sha: str,
+    amend_sha: str,
+    expected: CandidateBinding,
+    expected_release_id: str,
+    expected_core_bundle_sums_sha: str,
+    manifest_doc: dict[str, Any],
+    envelope_doc: dict[str, Any],
+    manifest_sha: str,
+    signature_sha: str,
+    envelope_sha: str,
+    operator_ident: str,
+    owner_dt: datetime,
+    custody_dt: datetime,
+    owner_custody_info: dict[str, Any],
+) -> dict[str, Any]:
+    _require(
+        ceremony_doc.get("schema_version") == CEREMONY_RECEIPT_SCHEMA,
+        f"Unexpected {CEREMONY_RECEIPT_FILE} schema_version: {ceremony_doc.get('schema_version')!r}",
+    )
+    ceremony_id = str(ceremony_doc.get("ceremony_id") or "").strip()
+    _require(len(ceremony_id) >= 6, "ceremony_receipt.ceremony_id must be non-empty")
+    ceremony_operator = validate_concrete_human_identity(
+        ceremony_doc.get("executed_by_operator_identity"),
+        "ceremony_receipt.executed_by_operator_identity",
+    )
+    _require(
+        ceremony_operator == operator_ident,
+        f"Ceremony operator ({ceremony_operator!r}) != authorized operator ({operator_ident!r})",
+    )
+    _require(
+        ceremony_doc.get("deploy_to_staging") is False,
+        "ceremony_receipt.deploy_to_staging must be false",
+    )
+    _require(
+        ceremony_doc.get("owner_approval_sha256") == owner_sha,
+        "ceremony_receipt.owner_approval_sha256 mismatch",
+    )
+    _require(
+        ceremony_doc.get("custody_acceptance_sha256") == custody_sha,
+        "ceremony_receipt.custody_acceptance_sha256 mismatch",
+    )
+    _require(
+        ceremony_doc.get("adr_amendment_document_id") == ADR_AMENDMENT_DOC_ID,
+        "ceremony_receipt.adr_amendment_document_id mismatch",
+    )
+    _require(
+        ceremony_doc.get("adr_amendment_sha256") == amend_sha,
+        "ceremony_receipt.adr_amendment_sha256 mismatch",
+    )
+    _validate_candidate_block(
+        ceremony_doc.get("candidate"), expected, "ceremony_receipt"
+    )
+    _require(
+        ceremony_doc.get("release_id") == expected_release_id,
+        "ceremony_receipt.release_id mismatch",
+    )
+    _require(
+        ceremony_doc.get("previous_release_id") is None,
+        "ceremony_receipt.previous_release_id must be null",
+    )
+
+    ceremony_start_dt = parse_strict_utc_timestamp(
+        ceremony_doc.get("ceremony_started_at_utc"),
+        "ceremony_receipt.ceremony_started_at_utc",
+    )
+    manifest_created_dt = parse_strict_utc_timestamp(
+        manifest_doc.get("created_at_utc"), "release-manifest.created_at_utc"
+    )
+    receipt_manifest_dt = parse_strict_utc_timestamp(
+        ceremony_doc.get("manifest_created_at_utc"),
+        "ceremony_receipt.manifest_created_at_utc",
+    )
+    envelope_signed_dt = parse_strict_utc_timestamp(
+        envelope_doc.get("signed_at_utc"), "release-manifest.envelope.signed_at_utc"
+    )
+    receipt_signed_dt = parse_strict_utc_timestamp(
+        ceremony_doc.get("signed_at_utc"), "ceremony_receipt.signed_at_utc"
+    )
+    ceremony_done_dt = parse_strict_utc_timestamp(
+        ceremony_doc.get("ceremony_completed_at_utc"),
+        "ceremony_receipt.ceremony_completed_at_utc",
+    )
+
+    _require(
+        receipt_manifest_dt == manifest_created_dt,
+        "ceremony_receipt.manifest_created_at_utc != release-manifest.created_at_utc",
+    )
+    _require(
+        receipt_signed_dt == envelope_signed_dt,
+        "ceremony_receipt.signed_at_utc != release-manifest.envelope.signed_at_utc",
+    )
+    _require(
+        owner_dt < ceremony_start_dt,
+        f"Chronology violation: owner_approval.decided_at_utc ({owner_dt.isoformat()}) "
+        f"must strictly precede ceremony_started_at_utc ({ceremony_start_dt.isoformat()})",
+    )
+    _require(
+        custody_dt <= ceremony_start_dt,
+        f"Chronology violation: custody_acceptance.accepted_at_utc ({custody_dt.isoformat()}) "
+        f"must precede or equal ceremony_started_at_utc ({ceremony_start_dt.isoformat()})",
+    )
+    _require(
+        manifest_created_dt <= envelope_signed_dt <= ceremony_done_dt,
+        "Chronology violation: manifest_created_at_utc <= signed_at_utc <= ceremony_completed_at_utc violated",
+    )
+    _require(
+        ceremony_start_dt <= envelope_signed_dt,
+        "Chronology violation: ceremony_started_at_utc must precede or equal signed_at_utc",
+    )
+    if (
+        owner_custody_info["custody_mode"]
+        == "independent_owner_offline_backup_verified"
+    ):
+        _require(
+            owner_custody_info["restore_verified_at_utc"] <= ceremony_start_dt,
+            "Chronology violation: independent backup restore_verified_at_utc must precede ceremony_started_at_utc",
+        )
+
+    _require(
+        ceremony_doc.get("environment_scrubbed") is True,
+        "ceremony_receipt.environment_scrubbed must be true",
+    )
+    _require(
+        ceremony_doc.get("network_isolated") is True,
+        "ceremony_receipt.network_isolated must be true",
+    )
+    _require(
+        ceremony_doc.get("private_key_written_to_logs_or_repo") is False,
+        "ceremony_receipt.private_key_written_to_logs_or_repo must be false",
+    )
+    if not owner_custody_info.get(
+        "authorize_delete_plaintext_release_signing_key", False
+    ):
+        _require(
+            ceremony_doc.get("plaintext_pem_deleted") is False,
+            "ceremony_receipt.plaintext_pem_deleted cannot be true when PEM deletion was not authorized by Owner/T0",
+        )
+    _require(
+        ceremony_doc.get("manifest_sha256") == manifest_sha,
+        "ceremony_receipt.manifest_sha256 mismatch",
+    )
+    _require(
+        ceremony_doc.get("signature_sha256") == signature_sha,
+        "ceremony_receipt.signature_sha256 mismatch",
+    )
+    _require(
+        ceremony_doc.get("envelope_sha256") == envelope_sha,
+        "ceremony_receipt.envelope_sha256 mismatch",
+    )
+    _require(
+        ceremony_doc.get("core_bundle_sums_sha256") == expected_core_bundle_sums_sha,
+        "ceremony_receipt.core_bundle_sums_sha256 mismatch",
+    )
+
+    return {
+        "ceremony_id": ceremony_id,
+        "ceremony_start_dt": ceremony_start_dt,
+        "ceremony_done_dt": ceremony_done_dt,
+    }
+
+
+def validate_stage3_unanchored_ceremony(
+    *,
+    tooling_dir: Path,
+    annex_dir: Path,
+    staging_dir: Path,
+    expected: CandidateBinding,
+    expected_release_id: str,
+    expected_core_bundle_sums_sha: str,
+    manifest_doc: dict[str, Any],
+    envelope_doc: dict[str, Any],
+    manifest_sha: str,
+    signature_sha: str,
+    envelope_sha: str,
+) -> dict[str, Any]:
+    """Validates Stage 3 sealed core bundle + 3 governance records awaiting independent T1C post-verification."""
+    _require(
+        annex_dir.is_dir(),
+        f"Stage 3 governance directory missing: {annex_dir}",
+    )
+    actual_files = sorted(p.name for p in annex_dir.iterdir() if p.is_file())
+    expected_stage3_files = sorted(
+        [OWNER_APPROVAL_FILE, CUSTODY_ACCEPTANCE_FILE, CEREMONY_RECEIPT_FILE]
+    )
+    _require(
+        actual_files == expected_stage3_files,
+        f"Unanchored Stage 3 governance directory must contain exact 3 files "
+        f"{expected_stage3_files} (T1C post-verification & annex sums must remain absent), found {actual_files}",
+    )
+
+    amend_sha = _file_sha(tooling_dir / ADR_AMENDMENT_FILENAME)
+    owner_path = annex_dir / OWNER_APPROVAL_FILE
+    custody_path = annex_dir / CUSTODY_ACCEPTANCE_FILE
+    receipt_path = annex_dir / CEREMONY_RECEIPT_FILE
+
+    owner_sha = _file_sha(owner_path)
+    custody_sha = _file_sha(custody_path)
+    receipt_sha = _file_sha(receipt_path)
+
+    # Enforce byte-identical preservation of Stage 2 authorization & role-acceptance records
+    if staging_dir.is_dir():
+        st_owner = staging_dir / OWNER_APPROVAL_FILE
+        st_custody = staging_dir / CUSTODY_ACCEPTANCE_FILE
+        _require(
+            st_owner.is_file() and _file_sha(st_owner) == owner_sha,
+            "Governance owner-offline-signing-approval.json differs from Stage 2 pre-ceremony record",
+        )
+        _require(
+            st_custody.is_file() and _file_sha(st_custody) == custody_sha,
+            "Governance custody-and-operator-acceptance.json differs from Stage 2 pre-ceremony record",
+        )
+
+    owner_doc = load_strict_json_object(owner_path, "governance_owner_approval")
+    custody_doc = load_strict_json_object(custody_path, "governance_custody_acceptance")
+    ceremony_doc = load_strict_json_object(receipt_path, "governance_ceremony_receipt")
+
+    owner_res = _validate_owner_approval_record(
+        owner_doc=owner_doc,
+        amend_sha=amend_sha,
+        expected=expected,
+        expected_release_id=expected_release_id,
+    )
+    custody_res = _validate_custody_acceptance_record(
+        custody_doc=custody_doc,
+        owner_sha=owner_sha,
+        amend_sha=amend_sha,
+        expected=expected,
+        expected_release_id=expected_release_id,
+        appointed_custodian=owner_res["appointed_custodian"],
+        authorized_operator=owner_res["authorized_operator"],
+        owner_custody_mode=str(owner_doc.get("accepted_custody_mode")),
+        owner_dt=owner_res["owner_dt"],
+    )
+    receipt_res = _validate_ceremony_execution_receipt(
+        ceremony_doc=ceremony_doc,
+        owner_sha=owner_sha,
+        custody_sha=custody_sha,
+        amend_sha=amend_sha,
+        expected=expected,
+        expected_release_id=expected_release_id,
+        expected_core_bundle_sums_sha=expected_core_bundle_sums_sha,
+        manifest_doc=manifest_doc,
+        envelope_doc=envelope_doc,
+        manifest_sha=manifest_sha,
+        signature_sha=signature_sha,
+        envelope_sha=envelope_sha,
+        operator_ident=custody_res["operator_ident"],
+        owner_dt=owner_res["owner_dt"],
+        custody_dt=custody_res["custody_dt"],
+        owner_custody_info=owner_res["custody_info"],
+    )
+
+    return {
+        "status": STAGE_3_UNANCHORED_STATUS,
+        "core_bundle_files_verified": 12,
+        "core_bundle_sums_sha256_integrity_only": expected_core_bundle_sums_sha,
+        "governance_files_present": 3,
+        "governance_owner_approval_sha256_integrity_only": owner_sha,
+        "governance_custody_acceptance_sha256_integrity_only": custody_sha,
+        "governance_ceremony_receipt_sha256_integrity_only": receipt_sha,
+        "ceremony_id": receipt_res["ceremony_id"],
+        "operator_identity": custody_res["operator_ident"],
+        "custodian_identity": custody_res["custodian_ident"],
+        "ceremony_started_at_utc": receipt_res["ceremony_start_dt"].isoformat(),
+        "ceremony_completed_at_utc": receipt_res["ceremony_done_dt"].isoformat(),
+        "plaintext_pem_deleted": False,
+        "deploy_to_staging": False,
+        "authority_anchors_pinned": False,
+        "t1c_post_verification_status": "PENDING",
+    }
 
 
 def verify_official_governance_and_ceremony(
@@ -1545,145 +1860,27 @@ def verify_official_governance_and_ceremony(
     operator_ident = custody_res["operator_ident"]
     custody_dt = custody_res["custody_dt"]
 
-    _require(
-        ceremony_doc.get("schema_version") == CEREMONY_RECEIPT_SCHEMA,
-        f"Unexpected {CEREMONY_RECEIPT_FILE} schema_version: {ceremony_doc.get('schema_version')!r}",
+    receipt_res = _validate_ceremony_execution_receipt(
+        ceremony_doc=ceremony_doc,
+        owner_sha=annex_hashes[OWNER_APPROVAL_FILE],
+        custody_sha=annex_hashes[CUSTODY_ACCEPTANCE_FILE],
+        amend_sha=amend_sha,
+        expected=expected,
+        expected_release_id=expected_release_id,
+        expected_core_bundle_sums_sha=expected_core_bundle_sums_sha,
+        manifest_doc=manifest_doc,
+        envelope_doc=envelope_doc,
+        manifest_sha=manifest_sha,
+        signature_sha=signature_sha,
+        envelope_sha=envelope_sha,
+        operator_ident=operator_ident,
+        owner_dt=owner_dt,
+        custody_dt=custody_dt,
+        owner_custody_info=owner_custody_info,
     )
-    ceremony_id = str(ceremony_doc.get("ceremony_id") or "").strip()
-    _require(len(ceremony_id) >= 6, "ceremony_receipt.ceremony_id must be non-empty")
-    ceremony_operator = validate_concrete_human_identity(
-        ceremony_doc.get("executed_by_operator_identity"),
-        "ceremony_receipt.executed_by_operator_identity",
-    )
-    _require(
-        ceremony_operator == operator_ident,
-        f"Ceremony operator ({ceremony_operator!r}) != authorized operator ({operator_ident!r})",
-    )
-    _require(
-        ceremony_doc.get("deploy_to_staging") is False,
-        "ceremony_receipt.deploy_to_staging must be false",
-    )
-    _require(
-        ceremony_doc.get("owner_approval_sha256") == annex_hashes[OWNER_APPROVAL_FILE],
-        "ceremony_receipt.owner_approval_sha256 mismatch",
-    )
-    _require(
-        ceremony_doc.get("custody_acceptance_sha256")
-        == annex_hashes[CUSTODY_ACCEPTANCE_FILE],
-        "ceremony_receipt.custody_acceptance_sha256 mismatch",
-    )
-    _require(
-        ceremony_doc.get("adr_amendment_document_id") == ADR_AMENDMENT_DOC_ID,
-        "ceremony_receipt.adr_amendment_document_id mismatch",
-    )
-    _require(
-        ceremony_doc.get("adr_amendment_sha256") == amend_sha,
-        "ceremony_receipt.adr_amendment_sha256 mismatch",
-    )
-    _validate_candidate_block(
-        ceremony_doc.get("candidate"), expected, "ceremony_receipt"
-    )
-    _require(
-        ceremony_doc.get("release_id") == expected_release_id,
-        "ceremony_receipt.release_id mismatch",
-    )
-    _require(
-        ceremony_doc.get("previous_release_id") is None,
-        "ceremony_receipt.previous_release_id must be null",
-    )
-
-    ceremony_start_dt = parse_strict_utc_timestamp(
-        ceremony_doc.get("ceremony_started_at_utc"),
-        "ceremony_receipt.ceremony_started_at_utc",
-    )
-    manifest_created_dt = parse_strict_utc_timestamp(
-        manifest_doc.get("created_at_utc"), "release-manifest.created_at_utc"
-    )
-    receipt_manifest_dt = parse_strict_utc_timestamp(
-        ceremony_doc.get("manifest_created_at_utc"),
-        "ceremony_receipt.manifest_created_at_utc",
-    )
-    envelope_signed_dt = parse_strict_utc_timestamp(
-        envelope_doc.get("signed_at_utc"), "release-manifest.envelope.signed_at_utc"
-    )
-    receipt_signed_dt = parse_strict_utc_timestamp(
-        ceremony_doc.get("signed_at_utc"), "ceremony_receipt.signed_at_utc"
-    )
-    ceremony_done_dt = parse_strict_utc_timestamp(
-        ceremony_doc.get("ceremony_completed_at_utc"),
-        "ceremony_receipt.ceremony_completed_at_utc",
-    )
-
-    _require(
-        receipt_manifest_dt == manifest_created_dt,
-        "ceremony_receipt.manifest_created_at_utc != release-manifest.created_at_utc",
-    )
-    _require(
-        receipt_signed_dt == envelope_signed_dt,
-        "ceremony_receipt.signed_at_utc != release-manifest.envelope.signed_at_utc",
-    )
-    _require(
-        owner_dt < ceremony_start_dt,
-        f"Chronology violation: owner_approval.decided_at_utc ({owner_dt.isoformat()}) "
-        f"must strictly precede ceremony_started_at_utc ({ceremony_start_dt.isoformat()})",
-    )
-    _require(
-        custody_dt <= ceremony_start_dt,
-        f"Chronology violation: custody_acceptance.accepted_at_utc ({custody_dt.isoformat()}) "
-        f"must precede or equal ceremony_started_at_utc ({ceremony_start_dt.isoformat()})",
-    )
-    _require(
-        manifest_created_dt <= envelope_signed_dt <= ceremony_done_dt,
-        "Chronology violation: manifest_created_at_utc <= signed_at_utc <= ceremony_completed_at_utc violated",
-    )
-    _require(
-        ceremony_start_dt <= envelope_signed_dt,
-        "Chronology violation: ceremony_started_at_utc must precede or equal signed_at_utc",
-    )
-    if (
-        owner_custody_info["custody_mode"]
-        == "independent_owner_offline_backup_verified"
-    ):
-        _require(
-            owner_custody_info["restore_verified_at_utc"] <= ceremony_start_dt,
-            "Chronology violation: independent backup restore_verified_at_utc must precede ceremony_started_at_utc",
-        )
-
-    _require(
-        ceremony_doc.get("environment_scrubbed") is True,
-        "ceremony_receipt.environment_scrubbed must be true",
-    )
-    _require(
-        ceremony_doc.get("network_isolated") is True,
-        "ceremony_receipt.network_isolated must be true",
-    )
-    _require(
-        ceremony_doc.get("private_key_written_to_logs_or_repo") is False,
-        "ceremony_receipt.private_key_written_to_logs_or_repo must be false",
-    )
-    if not owner_custody_info.get(
-        "authorize_delete_plaintext_release_signing_key", False
-    ):
-        _require(
-            ceremony_doc.get("plaintext_pem_deleted") is False,
-            "ceremony_receipt.plaintext_pem_deleted cannot be true when PEM deletion was not authorized by Owner/T0",
-        )
-    _require(
-        ceremony_doc.get("manifest_sha256") == manifest_sha,
-        "ceremony_receipt.manifest_sha256 mismatch",
-    )
-    _require(
-        ceremony_doc.get("signature_sha256") == signature_sha,
-        "ceremony_receipt.signature_sha256 mismatch",
-    )
-    _require(
-        ceremony_doc.get("envelope_sha256") == envelope_sha,
-        "ceremony_receipt.envelope_sha256 mismatch",
-    )
-    _require(
-        ceremony_doc.get("core_bundle_sums_sha256") == expected_core_bundle_sums_sha,
-        "ceremony_receipt.core_bundle_sums_sha256 mismatch",
-    )
+    ceremony_id = receipt_res["ceremony_id"]
+    ceremony_start_dt = receipt_res["ceremony_start_dt"]
+    ceremony_done_dt = receipt_res["ceremony_done_dt"]
 
     _require(
         t1c_doc.get("schema_version") == T1C_VERIFICATION_SCHEMA,
@@ -1736,10 +1933,10 @@ def verify_official_governance_and_ceremony(
         t1c_doc.get("verified_at_utc"), "t1c_verification.verified_at_utc"
     )
     _require(
-        owner_dt <= t1c_pre_dt <= ceremony_start_dt,
-        f"Chronology violation: t1c_pre_signing_verified_at_utc ({t1c_pre_dt.isoformat()}) "
-        f"must fall between owner_approval.decided_at_utc ({owner_dt.isoformat()}) "
-        f"and ceremony_started_at_utc ({ceremony_start_dt.isoformat()})",
+        owner_dt <= custody_dt <= t1c_pre_dt <= ceremony_start_dt,
+        f"Chronology violation: owner_approval ({owner_dt.isoformat()}) <= custody_acceptance "
+        f"({custody_dt.isoformat()}) <= t1c_pre_signing_verified_at_utc ({t1c_pre_dt.isoformat()}) "
+        f"<= ceremony_started_at_utc ({ceremony_start_dt.isoformat()}) violated",
     )
     _require(
         ceremony_done_dt <= t1c_post_dt,

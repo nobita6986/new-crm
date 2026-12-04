@@ -1,0 +1,176 @@
+{
+  "schema_version": "cskh-p4-offline-pre-execution-recheck-v1",
+  "checked_at_utc": "2026-12-04T01:55:17Z",
+  "t0_gate_release_at_utc": "2026-12-04T01:50:29Z",
+  "t1c_pre_ceremony_anchors_file": "C:/Users/Admin/.gemini/antigravity/brain/7221202e-7ced-4391-b1f1-015142938603/b0089dd3/t1c-pre-ceremony-verification-and-anchors.json",
+  "t1c_pre_ceremony_anchors_sha256": "579d656a35014e338fa4d5ad3f58fef7e29df3307c89bf33f004606f64c6217d",
+  "status": "READY_FOR_HUMAN_OFFLINE_SIGNING_BY_DUONGLTVP95_LANG",
+  "key_access_performed_by_t1b": false,
+  "signing_performed_by_t1b": false,
+  "checks_passed": 27,
+  "checks_total": 27,
+  "checks": [
+    {
+      "check": "main_head_sha",
+      "ok": true,
+      "actual": "cca2d911d3e4903c84052870c46dacbc333daa51",
+      "expected": "cca2d911d3e4903c84052870c46dacbc333daa51"
+    },
+    {
+      "check": "origin_main_sha",
+      "ok": true,
+      "actual": "cca2d911d3e4903c84052870c46dacbc333daa51",
+      "expected": "cca2d911d3e4903c84052870c46dacbc333daa51"
+    },
+    {
+      "check": "main_root_tree_sha",
+      "ok": true,
+      "actual": "ef2815aa7cfb7d8356642288622b4cd5b5ae991b",
+      "expected": "ef2815aa7cfb7d8356642288622b4cd5b5ae991b"
+    },
+    {
+      "check": "main_apps_tree_sha",
+      "ok": true,
+      "actual": "9ef72338137eea0b5842a532a230feee86e8332b",
+      "expected": "9ef72338137eea0b5842a532a230feee86e8332b"
+    },
+    {
+      "check": "main_cskh_tree_sha",
+      "ok": true,
+      "actual": "320a84f3d972d89d8f89336984db93790c88e01c",
+      "expected": "320a84f3d972d89d8f89336984db93790c88e01c"
+    },
+    {
+      "check": "prep_head_sha",
+      "ok": true,
+      "actual": "b5952810ae24d09a9be06906b51317a04efbc925",
+      "expected": "b5952810ae24d09a9be06906b51317a04efbc925"
+    },
+    {
+      "check": "prep_worktree_dirty",
+      "ok": true,
+      "actual": "",
+      "expected": ""
+    },
+    {
+      "check": "t1c_verdict",
+      "ok": true,
+      "actual": "PRE_CEREMONY_VERIFIED_ANCHORS_ISSUED_NOT_SIGNED",
+      "expected": "PRE_CEREMONY_VERIFIED_ANCHORS_ISSUED_NOT_SIGNED"
+    },
+    {
+      "check": "t1c_verifier_identity",
+      "ok": true,
+      "actual": "antigravity-t1c:7221202e-7ced-4391-b1f1-015142938603",
+      "expected": "antigravity-t1c:7221202e-7ced-4391-b1f1-015142938603"
+    },
+    {
+      "check": "t1c_pre_signing_verified_at_utc",
+      "ok": true,
+      "actual": "2026-12-03T15:10:15Z",
+      "expected": "2026-12-03T15:10:15Z"
+    },
+    {
+      "check": "t1c_authorized_operator",
+      "ok": true,
+      "actual": "duongltvp95-lang",
+      "expected": "duongltvp95-lang"
+    },
+    {
+      "check": "t1c_appointed_custodian",
+      "ok": true,
+      "actual": "duongltvp95-lang",
+      "expected": "duongltvp95-lang"
+    },
+    {
+      "check": "adr_amendment_sha256",
+      "ok": true,
+      "actual": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97",
+      "expected": "5742e1de10f63d20970fa9dcd07e739aa397403001f81492d29c8da1424a9b97"
+    },
+    {
+      "check": "raw_t0_decision_01_sha256",
+      "ok": true,
+      "actual": "5090bbe8cfd082024612710fd2b6c8db62bc4bff8392030bc9deb77c4faac668",
+      "expected": "5090bbe8cfd082024612710fd2b6c8db62bc4bff8392030bc9deb77c4faac668"
+    },
+    {
+      "check": "raw_human_role_confirmation_02_sha256",
+      "ok": true,
+      "actual": "b06c548d17f2f366a581a72b7c79ab5ca3e986fed8d1d8963fa951b6e9a5aba2",
+      "expected": "b06c548d17f2f366a581a72b7c79ab5ca3e986fed8d1d8963fa951b6e9a5aba2"
+    },
+    {
+      "check": "raw_evidence_sums_sha256",
+      "ok": true,
+      "actual": "bb149e1595afe0d9bf903c5042ad36a975b3ac4b9f39267144a865bfdad18532",
+      "expected": "bb149e1595afe0d9bf903c5042ad36a975b3ac4b9f39267144a865bfdad18532"
+    },
+    {
+      "check": "normalized_owner_approval_sha256",
+      "ok": true,
+      "actual": "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0",
+      "expected": "356438bfb1152587be1e72d7960fd2bbfc2b19788e8424d931d8d4208a9452d0"
+    },
+    {
+      "check": "normalized_custody_acceptance_sha256",
+      "ok": true,
+      "actual": "90eaf4b442a2cdf0a867937816c03f8708ed4cc9b8b24a9002813fc55c73dd26",
+      "expected": "90eaf4b442a2cdf0a867937816c03f8708ed4cc9b8b24a9002813fc55c73dd26"
+    },
+    {
+      "check": "staged_unsigned_release_manifest_sha256",
+      "ok": true,
+      "actual": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713",
+      "expected": "05ac9d85baa975a469bb11b15a816d35e34a391531f49e3e5ebb2600f63aa713"
+    },
+    {
+      "check": "staged_pre_ceremony_dossier_sha256",
+      "ok": true,
+      "actual": "32b08a893797ecced648ada7bfd1e875d37b3169d01fa84392c62e513aaf1f89",
+      "expected": "32b08a893797ecced648ada7bfd1e875d37b3169d01fa84392c62e513aaf1f89"
+    },
+    {
+      "check": "policy_metadata_stage2_sha256",
+      "ok": true,
+      "actual": "63b69bcc01ca0db911f33ad4c71931e859a2dfb941535b67adbd2f17ad2b0fc7",
+      "expected": "63b69bcc01ca0db911f33ad4c71931e859a2dfb941535b67adbd2f17ad2b0fc7"
+    },
+    {
+      "check": "public_inputs_sums_sha256",
+      "ok": true,
+      "actual": "2bc48eeeb86e6d90509ac8965ee9d048f55e7f8ab78677199eb41c4c7ea3be5a",
+      "expected": "2bc48eeeb86e6d90509ac8965ee9d048f55e7f8ab78677199eb41c4c7ea3be5a"
+    },
+    {
+      "check": "bundle_file_count_before_signing",
+      "ok": true,
+      "actual": 10,
+      "expected": 10
+    },
+    {
+      "check": "governance_annex_absent_before_signing",
+      "ok": true,
+      "actual": false,
+      "expected": false
+    },
+    {
+      "check": "chronology_strictly_increasing",
+      "ok": true,
+      "actual": true,
+      "expected": true
+    },
+    {
+      "check": "host_principal_case_insensitive",
+      "ok": true,
+      "actual": "duongpc\\admin",
+      "expected": "duongpc\\admin"
+    },
+    {
+      "check": "forbidden_env_leaks",
+      "ok": true,
+      "actual": [],
+      "expected": []
+    }
+  ]
+}

@@ -45,10 +45,12 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from ceremony_provenance import (  # noqa: E402
+    STAGE_3_UNANCHORED_STATUS,
     CandidateBinding,
     GovernanceTrustAnchors,
     validate_policy_metadata_and_amendment,
     validate_pre_ceremony_staging_dossier,
+    validate_stage3_unanchored_ceremony,
     verify_official_governance_and_ceremony,
 )
 
@@ -578,246 +580,13 @@ def verify_registry(
     }
 
 
-def verify_public_inputs(
+def _validate_signed_manifest_and_envelope(
+    *,
     source_root: Path,
     bundle_dir: Path,
-    out_dir: Path,
-    *,
-    tooling_dir: Path = DEFAULT_TOOLING_DIR,
-    staging_dir: Path = DEFAULT_STAGING_DIR,
-    environ: dict[str, str] | None = None,
-    do_verify_registry: bool = False,
-    urlopen_fn: Callable[..., Any] = urllib.request.urlopen,
+    pub_fp: str,
 ) -> dict[str, Any]:
-    """Validates unsigned public inputs, policy amendment, and pre-ceremony staging dossier."""
-    env_map = dict(os.environ if environ is None else environ)
-    check_zero_privileged_env(env_map)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    git_state = verify_source_checkout(source_root)
-    pol_check = validate_policy_metadata_and_amendment(
-        source_root=source_root,
-        tooling_dir=tooling_dir,
-        expected=CANDIDATE_BINDING,
-        expected_release_id=PROPOSED_RELEASE_ID,
-        expected_migration_revision=EXPECTED_MIGRATION_REVISION,
-        expected_kpi_version=EXPECTED_KPI_VERSION,
-        expected_build_url=CANDIDATE_BUILD_RUN_URL,
-        expected_public_inputs_sums_sha=PUBLIC_INPUTS_SUMS_SHA,
-        mode="public-inputs",
-    )
-    staging_report: dict[str, Any] | None = None
-    if staging_dir.exists():
-        staging_report = validate_pre_ceremony_staging_dossier(
-            tooling_dir=tooling_dir,
-            staging_dir=staging_dir,
-            expected=CANDIDATE_BINDING,
-            expected_release_id=PROPOSED_RELEASE_ID,
-            expected_migration_revision=EXPECTED_MIGRATION_REVISION,
-            expected_kpi_version=EXPECTED_KPI_VERSION,
-            expected_build_url=CANDIDATE_BUILD_RUN_URL,
-        )
-
-    entries = _read_and_verify_sums_file(
-        bundle_dir, PUBLIC_INPUTS_SUMS_FILE, PUBLIC_INPUTS_SUMS_SHA
-    )
-    require(
-        set(entries.keys()) == set(PINNED_PUBLIC_INPUT_SHAS.keys()),
-        f"{PUBLIC_INPUTS_SUMS_FILE} must list exact 9 public inputs, got {sorted(entries.keys())}",
-    )
-
-    actual_files = sorted(p.name for p in bundle_dir.iterdir() if p.is_file())
-    allowed_unsigned = sorted(
-        [*PINNED_PUBLIC_INPUT_SHAS.keys(), PUBLIC_INPUTS_SUMS_FILE]
-    )
-    allowed_post_ceremony = sorted(
-        [
-            *PINNED_PUBLIC_INPUT_SHAS.keys(),
-            PUBLIC_INPUTS_SUMS_FILE,
-            *SIGNED_CEREMONY_FILES,
-            FINAL_BUNDLE_SUMS_FILE,
-        ]
-    )
-    require(
-        actual_files in (allowed_unsigned, allowed_post_ceremony),
-        f"Bundle directory contains unexpected/placeholder files: {actual_files}",
-    )
-
-    pub_fp = _verify_pinned_9_public_inputs(
-        bundle_dir,
-        entries,
-        expected_public_key_fp=OFFICIAL_FP,
-        environ=env_map,
-    )
-    scan_summary = _verify_candidate_artifact_contents(source_root, bundle_dir, out_dir)
-
-    # Dry-run unsigned manifest generation in a scratch temp dir (never touches keys or repo!)
-    with tempfile.TemporaryDirectory() as tmp:
-        dry_manifest_path = Path(tmp) / "dryrun-unsigned-release-manifest.json"
-        subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(source_root / "deploy/release/release_manifest.py"),
-                "generate",
-                "--release-id",
-                PROPOSED_RELEASE_ID,
-                "--previous-release-id",
-                PROPOSED_PREVIOUS_RELEASE_ID_INPUT,
-                "--environment-scope",
-                "production_candidate",
-                "--lock",
-                str(source_root / "deploy/images/release-lock.json"),
-                "--build-manifest",
-                str(bundle_dir / "build-manifest.json"),
-                "--image-inspect",
-                str(bundle_dir / "image-inspect-summary.json"),
-                "--sbom-cyclonedx",
-                str(bundle_dir / "sbom.cyclonedx.json"),
-                "--sbom-spdx",
-                str(bundle_dir / "sbom.spdx.json"),
-                "--security-scan",
-                str(bundle_dir / "security-scan-strict.json"),
-                "--exceptions",
-                str(bundle_dir / "cve-exceptions.json"),
-                "--build-url",
-                CANDIDATE_BUILD_RUN_URL,
-                "--test-report-url",
-                CANDIDATE_BUILD_RUN_URL,
-                "--out",
-                str(dry_manifest_path),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        dry_doc = json.loads(dry_manifest_path.read_text(encoding="utf-8"))
-        require(
-            dry_doc.get("git_sha") == CANDIDATE_SHA, "Dry-run manifest git_sha mismatch"
-        )
-        require(dry_doc.get("image") == IMAGE, "Dry-run manifest image mismatch")
-        require(
-            dry_doc.get("image_id") == IMAGE_ID, "Dry-run manifest image_id mismatch"
-        )
-        require(
-            dry_doc.get("release_id") == PROPOSED_RELEASE_ID,
-            "Dry-run manifest release_id mismatch",
-        )
-        require(
-            dry_doc.get("previous_release_id") is None,
-            "Dry-run manifest previous_release_id must be null",
-        )
-        require(
-            dry_doc.get("migration_revision") == EXPECTED_MIGRATION_REVISION,
-            "Dry-run manifest migration_revision mismatch",
-        )
-        require(
-            dry_doc.get("kpi_formula_version") == EXPECTED_KPI_VERSION,
-            "Dry-run manifest kpi_formula_version mismatch",
-        )
-
-    reg_report: dict[str, Any] = {"status": "SKIPPED"}
-    if do_verify_registry:
-        reg_report = verify_registry(out_dir / "registry", urlopen_fn=urlopen_fn)
-
-    report = {
-        "schema_version": "cskh-p4-offline-signing-verification-v2",
-        "mode": "public-inputs",
-        "status": "INPUTS_VALIDATED_NOT_SIGNED",
-        "signed": False,
-        "official_signature_verified": False,
-        "deploy_to_staging": False,
-        "verified_at_utc": datetime.now(timezone.utc).isoformat(),
-        "candidate_git_sha": CANDIDATE_SHA,
-        "git_trees": git_state,
-        "image": IMAGE,
-        "image_id": IMAGE_ID,
-        "official_public_key_der_spki_sha256": pub_fp,
-        "proposed_release_id": PROPOSED_RELEASE_ID,
-        "proposed_release_id_status": "PROPOSED",
-        "proposed_previous_release_id": None,
-        "proposed_previous_release_id_status": "PROPOSED",
-        "adr_amendment": pol_check["amendment"],
-        "policy_metadata_sha256": pol_check["policy_metadata_sha256"],
-        "public_inputs_verified": len(entries),
-        "public_inputs_sums_sha256": PUBLIC_INPUTS_SUMS_SHA,
-        "security_scan": scan_summary,
-        "pre_ceremony_staging_precheck": staging_report,
-        "registry": reg_report,
-        "g04_status_changed": False,
-        "g23_verdict": "NO-GO",
-    }
-    (out_dir / "public-inputs-verification-report.json").write_text(
-        json.dumps(report, indent=2) + "\n", encoding="utf-8"
-    )
-    return report
-
-
-def verify_official_bundle(
-    source_root: Path,
-    bundle_dir: Path,
-    out_dir: Path,
-    *,
-    tooling_dir: Path = DEFAULT_TOOLING_DIR,
-    annex_dir: Path = DEFAULT_ANNEX_DIR,
-    environ: dict[str, str] | None = None,
-    do_verify_registry: bool = False,
-    urlopen_fn: Callable[..., Any] = urllib.request.urlopen,
-    eval_now: datetime | None = None,
-    _expected_bundle_sums_sha: str | None = FINAL_BUNDLE_SUMS_SHA,
-    _expected_public_key_fp: str = OFFICIAL_FP,
-    _governance_anchors: GovernanceTrustAnchors | None = None,
-) -> dict[str, Any]:
-    """Fail-closed verifier for the final 12-file Ed25519-signed bundle + 4-file governance annex."""
-    env_map = dict(os.environ if environ is None else environ)
-    check_zero_privileged_env(env_map)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    require(
-        bool(
-            _expected_bundle_sums_sha and SHA256_HEX_RE.match(_expected_bundle_sums_sha)
-        ),
-        "Official bundle verification failed closed: FINAL_BUNDLE_SUMS_SHA is unset "
-        "(candidate b0089dd3 has NOT been signed yet)",
-    )
-    assert _expected_bundle_sums_sha is not None
-
-    for req_name in (*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES):
-        p = bundle_dir / req_name
-        require(
-            p.is_file() and p.stat().st_size > 0,
-            f"Missing or empty required ceremony file: {req_name}",
-        )
-
-    git_state = verify_source_checkout(source_root)
-    entries = _read_and_verify_sums_file(
-        bundle_dir, FINAL_BUNDLE_SUMS_FILE, _expected_bundle_sums_sha
-    )
-    expected_12 = {*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES}
-    require(
-        set(entries.keys()) == expected_12,
-        f"Official core bundle SHA256SUMS.txt must list exact 12 files, got {sorted(entries.keys())}",
-    )
-
-    actual_files = sorted(
-        p.name
-        for p in bundle_dir.iterdir()
-        if p.is_file()
-        and p.name not in (FINAL_BUNDLE_SUMS_FILE, PUBLIC_INPUTS_SUMS_FILE)
-    )
-    require(
-        actual_files == sorted(expected_12),
-        f"Official core bundle directory must contain exact 12 verified files, got {actual_files}",
-    )
-
-    pub_fp = _verify_pinned_9_public_inputs(
-        bundle_dir,
-        entries,
-        expected_public_key_fp=_expected_public_key_fp,
-        environ=env_map,
-    )
-    scan_summary = _verify_candidate_artifact_contents(source_root, bundle_dir, out_dir)
-
+    """Verifies signed core bundle manifest fields, envelope consistency, and canonical Ed25519 signature."""
     sig_b64 = (
         (bundle_dir / "release-manifest.json.sig").read_text(encoding="ascii").strip()
     )
@@ -952,6 +721,340 @@ def verify_official_bundle(
         f"{verify_proc.stderr.strip() or verify_proc.stdout.strip()}",
     )
 
+    return {
+        "manifest_doc": manifest_doc,
+        "envelope": envelope,
+        "manifest_sha": manifest_sha,
+        "signature_sha": file_sha(bundle_dir / "release-manifest.json.sig"),
+        "envelope_sha": envelope_sha,
+    }
+
+
+def verify_public_inputs(
+    source_root: Path,
+    bundle_dir: Path,
+    out_dir: Path,
+    *,
+    tooling_dir: Path = DEFAULT_TOOLING_DIR,
+    staging_dir: Path = DEFAULT_STAGING_DIR,
+    annex_dir: Path = DEFAULT_ANNEX_DIR,
+    environ: dict[str, str] | None = None,
+    do_verify_registry: bool = False,
+    urlopen_fn: Callable[..., Any] = urllib.request.urlopen,
+) -> dict[str, Any]:
+    """Validates public inputs, pre-ceremony staging dossier, and Stage 3 unanchored ceremony bundle."""
+    env_map = dict(os.environ if environ is None else environ)
+    check_zero_privileged_env(env_map)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    expected_art_map = {
+        "build_manifest_sha256": PINNED_PUBLIC_INPUT_SHAS["build-manifest.json"],
+        "image_inspect_summary_sha256": PINNED_PUBLIC_INPUT_SHAS[
+            "image-inspect-summary.json"
+        ],
+        "sbom_cyclonedx_sha256": PINNED_PUBLIC_INPUT_SHAS["sbom.cyclonedx.json"],
+        "sbom_spdx_sha256": PINNED_PUBLIC_INPUT_SHAS["sbom.spdx.json"],
+        "security_scan_sha256": PINNED_PUBLIC_INPUT_SHAS["security-scan-strict.json"],
+        "cve_exceptions_sha256": PINNED_PUBLIC_INPUT_SHAS["cve-exceptions.json"],
+    }
+
+    git_state = verify_source_checkout(source_root)
+    pol_check = validate_policy_metadata_and_amendment(
+        source_root=source_root,
+        tooling_dir=tooling_dir,
+        expected=CANDIDATE_BINDING,
+        expected_release_id=PROPOSED_RELEASE_ID,
+        expected_migration_revision=EXPECTED_MIGRATION_REVISION,
+        expected_kpi_version=EXPECTED_KPI_VERSION,
+        expected_build_url=CANDIDATE_BUILD_RUN_URL,
+        expected_public_inputs_sums_sha=PUBLIC_INPUTS_SUMS_SHA,
+        mode="public-inputs",
+    )
+    staging_report: dict[str, Any] | None = None
+    if staging_dir.exists():
+        staging_report = validate_pre_ceremony_staging_dossier(
+            tooling_dir=tooling_dir,
+            staging_dir=staging_dir,
+            expected=CANDIDATE_BINDING,
+            expected_release_id=PROPOSED_RELEASE_ID,
+            expected_migration_revision=EXPECTED_MIGRATION_REVISION,
+            expected_kpi_version=EXPECTED_KPI_VERSION,
+            expected_build_url=CANDIDATE_BUILD_RUN_URL,
+            expected_manifest_artifacts=expected_art_map,
+        )
+
+    entries = _read_and_verify_sums_file(
+        bundle_dir, PUBLIC_INPUTS_SUMS_FILE, PUBLIC_INPUTS_SUMS_SHA
+    )
+    require(
+        set(entries.keys()) == set(PINNED_PUBLIC_INPUT_SHAS.keys()),
+        f"{PUBLIC_INPUTS_SUMS_FILE} must list exact 9 public inputs, got {sorted(entries.keys())}",
+    )
+
+    actual_files = sorted(p.name for p in bundle_dir.iterdir() if p.is_file())
+    allowed_unsigned = sorted(
+        [*PINNED_PUBLIC_INPUT_SHAS.keys(), PUBLIC_INPUTS_SUMS_FILE]
+    )
+    allowed_post_ceremony = sorted(
+        [
+            *PINNED_PUBLIC_INPUT_SHAS.keys(),
+            PUBLIC_INPUTS_SUMS_FILE,
+            *SIGNED_CEREMONY_FILES,
+            FINAL_BUNDLE_SUMS_FILE,
+        ]
+    )
+    require(
+        actual_files in (allowed_unsigned, allowed_post_ceremony),
+        f"Bundle directory contains unexpected/placeholder files: {actual_files}",
+    )
+
+    pub_fp = _verify_pinned_9_public_inputs(
+        bundle_dir,
+        entries,
+        expected_public_key_fp=OFFICIAL_FP,
+        environ=env_map,
+    )
+    scan_summary = _verify_candidate_artifact_contents(source_root, bundle_dir, out_dir)
+
+    # Dry-run unsigned manifest generation in a scratch temp dir (never touches keys or repo!)
+    with tempfile.TemporaryDirectory() as tmp:
+        dry_manifest_path = Path(tmp) / "dryrun-unsigned-release-manifest.json"
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(source_root / "deploy/release/release_manifest.py"),
+                "generate",
+                "--release-id",
+                PROPOSED_RELEASE_ID,
+                "--previous-release-id",
+                PROPOSED_PREVIOUS_RELEASE_ID_INPUT,
+                "--environment-scope",
+                "production_candidate",
+                "--lock",
+                str(source_root / "deploy/images/release-lock.json"),
+                "--build-manifest",
+                str(bundle_dir / "build-manifest.json"),
+                "--image-inspect",
+                str(bundle_dir / "image-inspect-summary.json"),
+                "--sbom-cyclonedx",
+                str(bundle_dir / "sbom.cyclonedx.json"),
+                "--sbom-spdx",
+                str(bundle_dir / "sbom.spdx.json"),
+                "--security-scan",
+                str(bundle_dir / "security-scan-strict.json"),
+                "--exceptions",
+                str(bundle_dir / "cve-exceptions.json"),
+                "--build-url",
+                CANDIDATE_BUILD_RUN_URL,
+                "--test-report-url",
+                CANDIDATE_BUILD_RUN_URL,
+                "--out",
+                str(dry_manifest_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        dry_doc = json.loads(dry_manifest_path.read_text(encoding="utf-8"))
+        require(
+            dry_doc.get("git_sha") == CANDIDATE_SHA, "Dry-run manifest git_sha mismatch"
+        )
+        require(dry_doc.get("image") == IMAGE, "Dry-run manifest image mismatch")
+        require(
+            dry_doc.get("image_id") == IMAGE_ID, "Dry-run manifest image_id mismatch"
+        )
+        require(
+            dry_doc.get("release_id") == PROPOSED_RELEASE_ID,
+            "Dry-run manifest release_id mismatch",
+        )
+        require(
+            dry_doc.get("previous_release_id") is None,
+            "Dry-run manifest previous_release_id must be null",
+        )
+        require(
+            dry_doc.get("migration_revision") == EXPECTED_MIGRATION_REVISION,
+            "Dry-run manifest migration_revision mismatch",
+        )
+        require(
+            dry_doc.get("kpi_formula_version") == EXPECTED_KPI_VERSION,
+            "Dry-run manifest kpi_formula_version mismatch",
+        )
+
+    reg_report: dict[str, Any] = {"status": "SKIPPED"}
+    if do_verify_registry:
+        reg_report = verify_registry(out_dir / "registry", urlopen_fn=urlopen_fn)
+
+    stage3_report: dict[str, Any] | None = None
+    final_sums_path = bundle_dir / FINAL_BUNDLE_SUMS_FILE
+    policy_status = str(pol_check["policy_doc"].get("status") or "")
+    has_signed_bundle = (
+        actual_files == allowed_post_ceremony
+        and final_sums_path.is_file()
+        and policy_status == STAGE_3_UNANCHORED_STATUS
+    )
+    if policy_status == STAGE_3_UNANCHORED_STATUS:
+        require(
+            actual_files == allowed_post_ceremony and final_sums_path.is_file(),
+            "Stage 3 policy_metadata requires exact 12-file sealed core bundle and SHA256SUMS.txt",
+        )
+    if has_signed_bundle:
+        actual_core_sums_sha = file_sha(final_sums_path)
+        core_entries = _read_and_verify_sums_file(
+            bundle_dir, FINAL_BUNDLE_SUMS_FILE, actual_core_sums_sha
+        )
+        expected_12 = {*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES}
+        require(
+            set(core_entries.keys()) == expected_12,
+            f"Stage 3 core bundle SHA256SUMS.txt must list exact 12 files, got {sorted(core_entries.keys())}",
+        )
+        _verify_pinned_9_public_inputs(
+            bundle_dir,
+            core_entries,
+            expected_public_key_fp=OFFICIAL_FP,
+            environ=env_map,
+        )
+        sig_res = _validate_signed_manifest_and_envelope(
+            source_root=source_root,
+            bundle_dir=bundle_dir,
+            pub_fp=pub_fp,
+        )
+        if staging_dir.is_dir():
+            st_manifest = staging_dir / "release-manifest.json"
+            require(
+                st_manifest.is_file()
+                and file_sha(st_manifest) == sig_res["manifest_sha"],
+                "Core bundle release-manifest.json drifted from Stage 2 unsigned manifest",
+            )
+        stage3_report = validate_stage3_unanchored_ceremony(
+            tooling_dir=tooling_dir,
+            annex_dir=annex_dir,
+            staging_dir=staging_dir,
+            expected=CANDIDATE_BINDING,
+            expected_release_id=PROPOSED_RELEASE_ID,
+            expected_core_bundle_sums_sha=actual_core_sums_sha,
+            manifest_doc=sig_res["manifest_doc"],
+            envelope_doc=sig_res["envelope"],
+            manifest_sha=sig_res["manifest_sha"],
+            signature_sha=sig_res["signature_sha"],
+            envelope_sha=sig_res["envelope_sha"],
+        )
+
+    report = {
+        "schema_version": "cskh-p4-offline-signing-verification-v2",
+        "mode": "public-inputs",
+        "status": (
+            STAGE_3_UNANCHORED_STATUS
+            if stage3_report is not None
+            else "INPUTS_VALIDATED_NOT_SIGNED"
+        ),
+        "signed": stage3_report is not None,
+        "official_signature_verified": False,
+        "trust_anchors_pinned": False,
+        "deploy_to_staging": False,
+        "verified_at_utc": datetime.now(timezone.utc).isoformat(),
+        "candidate_git_sha": CANDIDATE_SHA,
+        "git_trees": git_state,
+        "image": IMAGE,
+        "image_id": IMAGE_ID,
+        "official_public_key_der_spki_sha256": pub_fp,
+        "proposed_release_id": PROPOSED_RELEASE_ID,
+        "proposed_release_id_status": "PROPOSED",
+        "proposed_previous_release_id": None,
+        "proposed_previous_release_id_status": "PROPOSED",
+        "adr_amendment": pol_check["amendment"],
+        "policy_metadata_sha256": pol_check["policy_metadata_sha256"],
+        "public_inputs_verified": len(entries),
+        "public_inputs_sums_sha256": PUBLIC_INPUTS_SUMS_SHA,
+        "security_scan": scan_summary,
+        "pre_ceremony_staging_precheck": staging_report,
+        "stage3_ceremony_precheck": stage3_report,
+        "registry": reg_report,
+        "g04_status_changed": False,
+        "g23_verdict": "NO-GO",
+    }
+    (out_dir / "public-inputs-verification-report.json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
+    return report
+
+
+def verify_official_bundle(
+    source_root: Path,
+    bundle_dir: Path,
+    out_dir: Path,
+    *,
+    tooling_dir: Path = DEFAULT_TOOLING_DIR,
+    annex_dir: Path = DEFAULT_ANNEX_DIR,
+    environ: dict[str, str] | None = None,
+    do_verify_registry: bool = False,
+    urlopen_fn: Callable[..., Any] = urllib.request.urlopen,
+    eval_now: datetime | None = None,
+    _expected_bundle_sums_sha: str | None = FINAL_BUNDLE_SUMS_SHA,
+    _expected_public_key_fp: str = OFFICIAL_FP,
+    _governance_anchors: GovernanceTrustAnchors | None = None,
+) -> dict[str, Any]:
+    """Fail-closed verifier for the final 12-file Ed25519-signed bundle + 4-file governance annex."""
+    env_map = dict(os.environ if environ is None else environ)
+    check_zero_privileged_env(env_map)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    require(
+        bool(
+            _expected_bundle_sums_sha and SHA256_HEX_RE.match(_expected_bundle_sums_sha)
+        ),
+        "Official bundle verification failed closed: FINAL_BUNDLE_SUMS_SHA is unset "
+        "(candidate b0089dd3 has NOT been signed yet)",
+    )
+    assert _expected_bundle_sums_sha is not None
+
+    for req_name in (*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES):
+        p = bundle_dir / req_name
+        require(
+            p.is_file() and p.stat().st_size > 0,
+            f"Missing or empty required ceremony file: {req_name}",
+        )
+
+    git_state = verify_source_checkout(source_root)
+    entries = _read_and_verify_sums_file(
+        bundle_dir, FINAL_BUNDLE_SUMS_FILE, _expected_bundle_sums_sha
+    )
+    expected_12 = {*PINNED_PUBLIC_INPUT_SHAS.keys(), *SIGNED_CEREMONY_FILES}
+    require(
+        set(entries.keys()) == expected_12,
+        f"Official core bundle SHA256SUMS.txt must list exact 12 files, got {sorted(entries.keys())}",
+    )
+
+    actual_files = sorted(
+        p.name
+        for p in bundle_dir.iterdir()
+        if p.is_file()
+        and p.name not in (FINAL_BUNDLE_SUMS_FILE, PUBLIC_INPUTS_SUMS_FILE)
+    )
+    require(
+        actual_files == sorted(expected_12),
+        f"Official core bundle directory must contain exact 12 verified files, got {actual_files}",
+    )
+
+    pub_fp = _verify_pinned_9_public_inputs(
+        bundle_dir,
+        entries,
+        expected_public_key_fp=_expected_public_key_fp,
+        environ=env_map,
+    )
+    scan_summary = _verify_candidate_artifact_contents(source_root, bundle_dir, out_dir)
+
+    sig_res = _validate_signed_manifest_and_envelope(
+        source_root=source_root,
+        bundle_dir=bundle_dir,
+        pub_fp=pub_fp,
+    )
+    manifest_doc = sig_res["manifest_doc"]
+    manifest_sha = sig_res["manifest_sha"]
+    envelope = sig_res["envelope"]
+    envelope_sha = sig_res["envelope_sha"]
+    signature_sha = sig_res["signature_sha"]
+
     effective_anchors = _governance_anchors or GovernanceTrustAnchors(
         governance_annex_sums_sha256=PINNED_GOVERNANCE_ANNEX_SUMS_SHA,
         owner_approval_sha256=PINNED_OWNER_APPROVAL_SHA256,
@@ -990,7 +1093,7 @@ def verify_official_bundle(
         manifest_doc=manifest_doc,
         envelope_doc=envelope,
         manifest_sha=manifest_sha,
-        signature_sha=file_sha(bundle_dir / "release-manifest.json.sig"),
+        signature_sha=signature_sha,
         envelope_sha=envelope_sha,
         anchors=effective_anchors,
         eval_now=eval_now,
