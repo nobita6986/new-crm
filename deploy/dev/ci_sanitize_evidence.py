@@ -48,7 +48,12 @@ REDACT_PATTERNS: list[tuple[re.Pattern, str]] = [
 EVIDENCE_EXTENSIONS: frozenset[str] = frozenset({".log", ".xml", ".json", ".txt"})
 
 
-def _load_secrets(env_file: Path, seed_file: Path) -> list[str]:
+def _load_secrets(
+    env_file: Path,
+    seed_file: Path,
+    *,
+    db_secret_file: Path | None = None,
+) -> list[str]:
     secrets: list[str] = []
 
     # Load from .env file
@@ -59,6 +64,16 @@ def _load_secrets(env_file: Path, seed_file: Path) -> list[str]:
                 key = key.strip()
                 if key in ("ADMIN_PASSWORD", "DB_ROOT_PASSWORD") and value.strip():
                     secrets.append(value.strip())
+
+    # Load from optional secret file and ephemeral env variables
+    if db_secret_file is not None and db_secret_file.is_file():
+        val = db_secret_file.read_text(encoding="utf-8").strip()
+        if val:
+            secrets.append(val)
+    for env_key in ("ADMIN_PASSWORD", "DB_ROOT_PASSWORD", "ADM_PW", "DB_PW"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            secrets.append(env_val)
 
     # Load SEED_PASSWORD from seed_demo.py
     if seed_file.exists():
@@ -172,6 +187,17 @@ def _self_test() -> None:
         assert condition_allows_upload("failure") is False
         print("  ✓ PASS: Branch 2 - If sanitize step fails, upload condition evaluates to FALSE (upload skipped)")
 
+        # Runtime digest propagation & db secret file redaction verification
+        db_sec = td / "db_pw.txt"
+        db_sec.write_text("EphemeralDbSecret99!\n", encoding="utf-8")
+        secrets_with_file = _load_secrets(env_file, seed_file, db_secret_file=db_sec)
+        assert "EphemeralDbSecret99!" in secrets_with_file
+        rt_sample = ev_dir / "sec.log"
+        rt_sample.write_text("pw=EphemeralDbSecret99!\n", encoding="utf-8")
+        assert _sanitize_file(rt_sample, secrets_with_file) > 0
+        assert "EphemeralDbSecret99!" not in rt_sample.read_text(encoding="utf-8")
+        print("  ✓ PASS: db_secret_file redaction works cleanly")
+
     print("[sanitize self-test] ALL CHECKS PASSED.")
 
 
@@ -180,7 +206,8 @@ def main() -> None:
     parser.add_argument("--evidence-dir", default="", help="Directory containing evidence files")
     parser.add_argument("--env-file", default="", help="Env file with secrets to redact")
     parser.add_argument("--seed-file", default="", help="seed_demo.py path for SEED_PASSWORD")
-    parser.add_argument("--job", default="", help="Job label (nt06/nt20/nt21)")
+    parser.add_argument("--db-secret-file", default="", help="Optional DB root password secret file to redact")
+    parser.add_argument("--job", default="", help="Job label (nt06/nt20/nt21/marketing-plan)")
     parser.add_argument("--commit-sha", default="unknown")
     parser.add_argument("--run-id", default="unknown")
     parser.add_argument("--step-outcomes", default="", help="Comma-separated key=value pairs")
@@ -191,13 +218,17 @@ def main() -> None:
         _self_test()
         sys.exit(0)
 
-    if not args.evidence_dir or not args.env_file or not args.seed_file or not args.job:
-        parser.error("--evidence-dir, --env-file, --seed-file, and --job are required when not running --self-test")
+    if not args.evidence_dir or not args.seed_file or not args.job:
+        parser.error("--evidence-dir, --seed-file, and --job are required when not running --self-test")
 
     root = Path(args.evidence_dir)
     root.mkdir(parents=True, exist_ok=True)
 
-    secrets = _load_secrets(Path(args.env_file), Path(args.seed_file))
+    secrets = _load_secrets(
+        Path(args.env_file) if args.env_file else Path("/nonexistent-env"),
+        Path(args.seed_file),
+        db_secret_file=Path(args.db_secret_file) if args.db_secret_file else None,
+    )
 
     total_redactions = 0
     for path in root.rglob("*"):
@@ -209,6 +240,30 @@ def main() -> None:
             continue
         total_redactions += _sanitize_file(path, secrets)
 
+    # Optional runtime image digest provenance from runtime-image-digest.json
+    rt_digest_path = root / "runtime-image-digest.json"
+    rt_summary: dict[str, object] | None = None
+    if rt_digest_path.is_file():
+        try:
+            rt_doc = json.loads(rt_digest_path.read_text(encoding="utf-8"))
+            rt_summary = {
+                "status": rt_doc.get("status"),
+                "expected_image": rt_doc.get("expected_image"),
+                "oci_config_digest": rt_doc.get("oci_config_digest"),
+                "pulled_image_id": rt_doc.get("pulled_image_id"),
+                "repo_digests": rt_doc.get("repo_digests"),
+                "containers": [
+                    {
+                        "service": c.get("service"),
+                        "container_id": c.get("container_id"),
+                        "runtime_image_id": c.get("runtime_image_id"),
+                    }
+                    for c in (rt_doc.get("containers") or [])
+                ],
+            }
+        except Exception:  # noqa: BLE001
+            rt_summary = None
+
     # Write metadata
     metadata = {
         "job": args.job,
@@ -216,8 +271,11 @@ def main() -> None:
         "run_id": args.run_id,
         "event_name": os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
         "pinned_app_sha": os.environ.get("PINNED_APP_SHA", args.commit_sha),
+        "pinned_app_image": os.environ.get("PINNED_APP_IMAGE", ""),
+        "pinned_oci_config_digest": os.environ.get("PINNED_OCI_CONFIG_DIGEST", ""),
         "pinned_apps_tree_sha": os.environ.get("PINNED_APPS_TREE_SHA", "unknown"),
         "pinned_cskh_tree_sha": os.environ.get("PINNED_CSKH_TREE_SHA", "unknown"),
+        "runtime_image_digest": rt_summary,
         "workflow_outcomes": _parse_step_outcomes(args.step_outcomes),
         "redaction_replacements": total_redactions,
     }
