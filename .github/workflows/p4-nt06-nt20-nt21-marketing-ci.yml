@@ -634,21 +634,107 @@ jobs:
               bench --site "$SITE" migrate
             '
 
-          "${compose[@]}" up -d --no-build
-          "${compose[@]}" restart backend queue-short scheduler websocket frontend
+          echo "[NT20][step5] Restarting backend and starting queue-short, scheduler, websocket (without frontend)..."
+          "${compose[@]}" restart backend
+          "${compose[@]}" up -d --no-build --no-deps queue-short scheduler websocket
 
-          ready=0
-          for _ in $(seq 1 60); do
-            if "${compose[@]}" exec -T backend /home/frappe/frappe-bench/env/bin/python -c \
-              "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/api/method/ping', headers={'Host':'$NT20_SITE'}); r=urllib.request.urlopen(req, timeout=2); assert r.status == 200 and b'pong' in r.read()" \
-              >/dev/null 2>&1 \
-              && curl -fsS -H "Host: $NT20_SITE" "http://127.0.0.1:${NT20_PORT}/api/method/ping" | grep -q "pong"; then
-              ready=1
+          backend_wait_sec=60
+          backend_ready=0
+          last_backend_err="not started"
+          for attempt in $(seq 1 "$backend_wait_sec"); do
+            if backend_probe_out="$("${compose[@]}" exec -T backend /home/frappe/frappe-bench/env/bin/python -c \
+              "import json, urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/api/method/ping', headers={'Host':'$NT20_SITE'}); r=urllib.request.urlopen(req, timeout=2); raw=r.read(); payload=json.loads(raw.decode('utf-8')); assert r.status == 200 and payload.get('message') == 'pong', f'status={r.status} body={raw[:120]!r}'" \
+              2>&1)"; then
+              backend_ready=1
+              echo "[NT20][step5] backend direct HTTP 200/pong ready (${attempt}/${backend_wait_sec}s)"
+              break
+            else
+              last_backend_err="$(printf '%s' "$backend_probe_out" | tr '\r\n' ' ' || true)"
+              last_backend_err="${last_backend_err:0:300}"
+            fi
+            sleep 1
+          done
+          if [ "$backend_ready" -ne 1 ]; then
+            echo "[NT20][FATAL] backend did not return HTTP 200/pong within ${backend_wait_sec}s: ${last_backend_err}" >&2
+            "${compose[@]}" ps -a >&2 || true
+            "${compose[@]}" logs --no-color --tail=80 backend >&2 || true
+            exit 1
+          fi
+
+          websocket_wait_sec=60
+          websocket_ready=0
+          last_ws_err="not started"
+          for attempt in $(seq 1 "$websocket_wait_sec"); do
+            ws_cid="$("${compose[@]}" ps -q websocket 2>/dev/null || true)"
+            qs_cid="$("${compose[@]}" ps -q queue-short 2>/dev/null || true)"
+            sc_cid="$("${compose[@]}" ps -q scheduler 2>/dev/null || true)"
+            if [ -n "$ws_cid" ]; then ws_state="$(docker inspect -f '{{.State.Status}}' "$ws_cid" 2>/dev/null || echo 'missing')"; else ws_state="missing"; fi
+            if [ -n "$qs_cid" ]; then qs_state="$(docker inspect -f '{{.State.Status}}' "$qs_cid" 2>/dev/null || echo 'missing')"; else qs_state="missing"; fi
+            if [ -n "$sc_cid" ]; then sc_state="$(docker inspect -f '{{.State.Status}}' "$sc_cid" 2>/dev/null || echo 'missing')"; else sc_state="missing"; fi
+            if [ "$ws_state" = "running" ] && [ "$qs_state" = "running" ] && [ "$sc_state" = "running" ]; then
+              if ws_probe_out="$("${compose[@]}" exec -T backend /home/frappe/frappe-bench/env/bin/python -c \
+                "import http.client, socket; s=socket.create_connection(('websocket',9000),timeout=2); s.close(); c=http.client.HTTPConnection('websocket',9000,timeout=2); c.request('GET','/socket.io/?EIO=4&transport=polling',headers={'Host':'$NT20_SITE'}); r=c.getresponse(); r.read(); c.close(); assert r.status < 500, f'status={r.status}'; print(f'http={r.status}')" \
+                2>&1)"; then
+                websocket_ready=1
+                echo "[NT20][step5] websocket ready (${ws_probe_out}) and queue-short/scheduler running (${attempt}/${websocket_wait_sec}s)"
+                break
+              else
+                last_ws_err="$(printf '%s' "$ws_probe_out" | tr '\r\n' ' ' || true)"
+                last_ws_err="${last_ws_err:0:300}"
+              fi
+            else
+              last_ws_err="container_states=(websocket=${ws_state}, queue-short=${qs_state}, scheduler=${sc_state})"
+              if [ "$ws_state" = "exited" ] || [ "$ws_state" = "dead" ] || [ "$qs_state" = "exited" ] || [ "$qs_state" = "dead" ] || [ "$sc_state" = "exited" ] || [ "$sc_state" = "dead" ]; then
+                last_ws_err="service terminated prematurely: ${last_ws_err}"
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$websocket_ready" -ne 1 ]; then
+            echo "[NT20][FATAL] websocket/background daemons not ready within ${websocket_wait_sec}s: ${last_ws_err}" >&2
+            "${compose[@]}" ps -a >&2 || true
+            "${compose[@]}" logs --no-color --tail=80 websocket queue-short scheduler >&2 || true
+            exit 1
+          fi
+
+          echo "[NT20][step5] Starting frontend after backend and websocket readiness..."
+          "${compose[@]}" up -d --no-build --no-deps frontend
+
+          frontend_wait_sec=60
+          frontend_ready=0
+          last_frontend_err="not started"
+          fe_body_file="$RUNNER_TEMP/nt20-secrets/frontend_ping.out"
+          fe_err_file="$RUNNER_TEMP/nt20-secrets/frontend_ping.err"
+          for attempt in $(seq 1 "$frontend_wait_sec"); do
+            : > "$fe_body_file"
+            : > "$fe_err_file"
+            fe_code="$(curl -sS --max-time 3 -o "$fe_body_file" -w "%{http_code}" -H "Host: $NT20_SITE" "http://127.0.0.1:${NT20_PORT}/api/method/ping" 2>"$fe_err_file" || true)"
+            fe_body="$(tr '\r\n' ' ' < "$fe_body_file" 2>/dev/null || true)"
+            fe_body="${fe_body:0:160}"
+            if [ "$fe_code" = "200" ] && python3 -c 'import json, sys; d=json.load(sys.stdin); assert d.get("message")=="pong"' < "$fe_body_file" >/dev/null 2>&1; then
+              frontend_ready=1
+              echo "[NT20][step5] frontend HTTP ${fe_code}/pong ready (${attempt}/${frontend_wait_sec}s)"
+              break
+            fi
+            fe_curl_err="$(tr '\r\n' ' ' < "$fe_err_file" 2>/dev/null || true)"
+            fe_curl_err="${fe_curl_err:0:160}"
+            fe_cid="$("${compose[@]}" ps -q frontend 2>/dev/null || true)"
+            if [ -n "$fe_cid" ]; then fe_state="$(docker inspect -f '{{.State.Status}}:{{.State.ExitCode}}' "$fe_cid" 2>/dev/null || echo 'missing')"; else fe_state="missing"; fi
+            last_frontend_err="http_code=${fe_code} container=${fe_state} curl_err=${fe_curl_err:-none} body=${fe_body:-empty}"
+            if [[ "$fe_state" == exited:* || "$fe_state" == dead:* ]]; then
+              last_frontend_err="frontend container exited while waiting for ping (${last_frontend_err})"
               break
             fi
             sleep 1
           done
-          test "$ready" -eq 1
+          rm -f "$fe_body_file" "$fe_err_file" || true
+          if [ "$frontend_ready" -ne 1 ]; then
+            echo "[NT20][FATAL] frontend failed HTTP 200/pong check within ${frontend_wait_sec}s: ${last_frontend_err}" >&2
+            "${compose[@]}" ps -a >&2 || true
+            "${compose[@]}" logs --no-color --tail=80 frontend backend websocket >&2 || true
+            exit 1
+          fi
 
           python3 -B deploy/dev/ci_marketing_runtime_audit.py \
             --compose-project "$NT20_PROJECT" \
