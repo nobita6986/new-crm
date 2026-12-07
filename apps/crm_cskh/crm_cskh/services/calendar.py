@@ -14,8 +14,9 @@ Provides:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from crm_cskh.services.errors import PolicyConflict
@@ -58,6 +59,40 @@ class ShiftWindow:
 		}
 
 
+@lru_cache(maxsize=64)
+def _cached_zoneinfo(timezone_name: str) -> ZoneInfo:
+	try:
+		return ZoneInfo(timezone_name)
+	except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+		raise InvalidCalendarError(f"Múi giờ lịch làm việc không hợp lệ: {timezone_name}") from exc
+
+
+@lru_cache(maxsize=256)
+def _validate_calendar_non_empty_cached(calendar: WorkingCalendarSpec) -> bool:
+	_cached_zoneinfo(calendar.timezone)
+	if not calendar.shifts:
+		raise InvalidCalendarError(
+			f"Lịch làm việc '{calendar.calendar_code}' không có ca làm việc nào được cấu hình."
+		)
+	has_positive = False
+	for sh in calendar.shifts:
+		if sh.weekday < 0 or sh.weekday > 6:
+			raise InvalidCalendarError("Thứ trong tuần của ca làm việc không hợp lệ.")
+		if sh.start_seconds < 0 or sh.start_seconds >= 86400:
+			raise InvalidCalendarError("Giờ bắt đầu ca làm việc phải nằm trong khoảng 00:00:00..23:59:59.")
+		if sh.end_seconds < 0 or sh.end_seconds > 86400:
+			raise InvalidCalendarError("Giờ kết thúc ca làm việc không hợp lệ.")
+		if sh.is_overnight or sh.end_seconds <= sh.start_seconds:
+			dur = (86400 - sh.start_seconds) + sh.end_seconds
+		else:
+			dur = sh.end_seconds - sh.start_seconds
+		if dur > 0:
+			has_positive = True
+	if not has_positive:
+		raise InvalidCalendarError(f"Lịch làm việc '{calendar.calendar_code}' có tổng thời lượng ca bằng 0.")
+	return True
+
+
 @dataclass(frozen=True)
 class WorkingCalendarSpec:
 	"""Immutable calendar snapshot stored on each `CSKH SLA Obligation`."""
@@ -68,37 +103,32 @@ class WorkingCalendarSpec:
 	holidays: frozenset[date]
 	holiday_list_name: str | None = None
 	clip_overnight_on_holiday: bool = False
+	_cached_hash: int = field(init=False, repr=False, compare=False)
+
+	def __post_init__(self) -> None:
+		object.__setattr__(
+			self,
+			"_cached_hash",
+			hash(
+				(
+					self.calendar_code,
+					self.timezone,
+					self.shifts,
+					self.holidays,
+					self.holiday_list_name,
+					self.clip_overnight_on_holiday,
+				)
+			),
+		)
+
+	def __hash__(self) -> int:
+		return self._cached_hash
 
 	def zoneinfo(self) -> ZoneInfo:
-		try:
-			return ZoneInfo(self.timezone)
-		except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-			raise InvalidCalendarError(f"Múi giờ lịch làm việc không hợp lệ: {self.timezone}") from exc
+		return _cached_zoneinfo(self.timezone)
 
 	def validate_non_empty(self) -> None:
-		self.zoneinfo()
-		if not self.shifts:
-			raise InvalidCalendarError(
-				f"Lịch làm việc '{self.calendar_code}' không có ca làm việc nào được cấu hình."
-			)
-		has_positive = False
-		for sh in self.shifts:
-			if sh.weekday < 0 or sh.weekday > 6:
-				raise InvalidCalendarError("Thứ trong tuần của ca làm việc không hợp lệ.")
-			if sh.start_seconds < 0 or sh.start_seconds >= 86400:
-				raise InvalidCalendarError(
-					"Giờ bắt đầu ca làm việc phải nằm trong khoảng 00:00:00..23:59:59."
-				)
-			if sh.end_seconds < 0 or sh.end_seconds > 86400:
-				raise InvalidCalendarError("Giờ kết thúc ca làm việc không hợp lệ.")
-			if sh.is_overnight or sh.end_seconds <= sh.start_seconds:
-				dur = (86400 - sh.start_seconds) + sh.end_seconds
-			else:
-				dur = sh.end_seconds - sh.start_seconds
-			if dur > 0:
-				has_positive = True
-		if not has_positive:
-			raise InvalidCalendarError(f"Lịch làm việc '{self.calendar_code}' có tổng thời lượng ca bằng 0.")
+		_validate_calendar_non_empty_cached(self)
 
 	def to_snapshot_dict(self) -> dict:
 		return {
@@ -290,7 +320,7 @@ def format_calendar_iso(dt_or_str: datetime | str | None, timezone: str = DEFAUL
 	"""Format naive site-local datetime as explicit ISO-8601 string with `+07:00` offset for APIs."""
 	if dt_or_str is None or dt_or_str == "":
 		return None
-	tz = ZoneInfo(timezone or DEFAULT_TIMEZONE)
+	tz = _cached_zoneinfo(timezone or DEFAULT_TIMEZONE)
 	if isinstance(dt_or_str, str):
 		raw = dt_or_str.strip()
 		if not raw:
@@ -307,10 +337,10 @@ def format_calendar_iso(dt_or_str: datetime | str | None, timezone: str = DEFAUL
 	return aware.isoformat(timespec="seconds")
 
 
-def _day_working_segments(day: date, calendar: WorkingCalendarSpec) -> list[tuple[datetime, datetime]]:
-	"""Return merged sorted `(seg_start, seg_end)` working intervals falling inside `[day 00:00, day+1 00:00]`."""
-	day_start = datetime.combine(day, time.min)
-	raw_segments: list[tuple[datetime, datetime]] = []
+@lru_cache(maxsize=2048)
+def _day_working_segments_seconds(day: date, calendar: WorkingCalendarSpec) -> tuple[tuple[int, int], ...]:
+	"""Return cached merged sorted `(start_sec, end_sec)` working intervals in `[0, 86400]` for `day`."""
+	raw_segments: list[tuple[int, int]] = []
 
 	# 1. Spillover tail `[00:00, end_time]` from an overnight shift started on `day - 1`
 	prev_day = day - timedelta(days=1)
@@ -320,7 +350,7 @@ def _day_working_segments(day: date, calendar: WorkingCalendarSpec) -> list[tupl
 		prev_wd = prev_day.weekday()
 		for sh in calendar.shifts:
 			if sh.weekday == prev_wd and sh.is_overnight and sh.end_seconds > 0:
-				raw_segments.append((day_start, day_start + timedelta(seconds=sh.end_seconds)))
+				raw_segments.append((0, sh.end_seconds))
 
 	# 2. Shifts starting on `day` itself (skipped when `day` is a holiday)
 	if not curr_is_holiday:
@@ -328,26 +358,32 @@ def _day_working_segments(day: date, calendar: WorkingCalendarSpec) -> list[tupl
 		for sh in calendar.shifts:
 			if sh.weekday != wd:
 				continue
-			seg_s = day_start + timedelta(seconds=sh.start_seconds)
-			if sh.is_overnight:
-				seg_e = day_start + timedelta(seconds=86400)
-			else:
-				seg_e = day_start + timedelta(seconds=sh.end_seconds)
+			seg_s = sh.start_seconds
+			seg_e = 86400 if sh.is_overnight else sh.end_seconds
 			if seg_e > seg_s:
 				raw_segments.append((seg_s, seg_e))
 
 	if not raw_segments:
-		return []
+		return ()
 
-	raw_segments.sort(key=lambda pair: (pair[0], pair[1]))
-	merged: list[tuple[datetime, datetime]] = [raw_segments[0]]
+	raw_segments.sort()
+	merged: list[tuple[int, int]] = [raw_segments[0]]
 	for s, e in raw_segments[1:]:
 		last_s, last_e = merged[-1]
 		if s <= last_e:
-			merged[-1] = (last_s, max(last_e, e))
+			merged[-1] = (last_s, e if e > last_e else last_e)
 		else:
 			merged.append((s, e))
-	return merged
+	return tuple(merged)
+
+
+def _day_working_segments(day: date, calendar: WorkingCalendarSpec) -> list[tuple[datetime, datetime]]:
+	"""Return merged sorted `(seg_start, seg_end)` working intervals falling inside `[day 00:00, day+1 00:00]`."""
+	sec_segs = _day_working_segments_seconds(day, calendar)
+	if not sec_segs:
+		return []
+	day_start = datetime.combine(day, time.min)
+	return [(day_start + timedelta(seconds=s), day_start + timedelta(seconds=e)) for s, e in sec_segs]
 
 
 def business_minutes_between(
@@ -357,23 +393,59 @@ def business_minutes_between(
 ) -> float:
 	"""Compute exact working minutes in `[start, end]` according to `calendar` (`>= 0.0`)."""
 	calendar.validate_non_empty()
-	s_dt = normalize_to_calendar_local(start, calendar)
-	e_dt = normalize_to_calendar_local(end, calendar)
+	s_dt = (
+		start
+		if isinstance(start, datetime) and start.tzinfo is None
+		else normalize_to_calendar_local(start, calendar)
+	)
+	e_dt = (
+		end
+		if isinstance(end, datetime) and end.tzinfo is None
+		else normalize_to_calendar_local(end, calendar)
+	)
 	if e_dt <= s_dt:
 		return 0.0
 
-	total_seconds = 0.0
-	cur_day = s_dt.date()
-	end_day = e_dt.date()
-	while cur_day <= end_day:
-		for seg_s, seg_e in _day_working_segments(cur_day, calendar):
-			overlap_s = s_dt if s_dt > seg_s else seg_s
-			overlap_e = e_dt if e_dt < seg_e else seg_e
-			if overlap_e > overlap_s:
-				total_seconds += (overlap_e - overlap_s).total_seconds()
-		cur_day += timedelta(days=1)
+	s_day = s_dt.date()
+	e_day = e_dt.date()
+	s_us = (s_dt.hour * 3600 + s_dt.minute * 60 + s_dt.second) * 1_000_000 + s_dt.microsecond
+	e_us = (e_dt.hour * 3600 + e_dt.minute * 60 + e_dt.second) * 1_000_000 + e_dt.microsecond
 
-	return round(total_seconds / 60.0, 6)
+	if s_day == e_day:
+		total_us = 0
+		for seg_s, seg_e in _day_working_segments_seconds(s_day, calendar):
+			seg_s_us = seg_s * 1_000_000
+			seg_e_us = seg_e * 1_000_000
+			ov_s = s_us if s_us > seg_s_us else seg_s_us
+			ov_e = e_us if e_us < seg_e_us else seg_e_us
+			if ov_e > ov_s:
+				total_us += ov_e - ov_s
+		return round(total_us / 60_000_000.0, 6)
+
+	total_us = 0
+	for seg_s, seg_e in _day_working_segments_seconds(s_day, calendar):
+		seg_s_us = seg_s * 1_000_000
+		seg_e_us = seg_e * 1_000_000
+		ov_s = s_us if s_us > seg_s_us else seg_s_us
+		if seg_e_us > ov_s:
+			total_us += seg_e_us - ov_s
+
+	cur_day = s_day + timedelta(days=1)
+	full_sec = 0
+	while cur_day < e_day:
+		for seg_s, seg_e in _day_working_segments_seconds(cur_day, calendar):
+			full_sec += seg_e - seg_s
+		cur_day += timedelta(days=1)
+	total_us += full_sec * 1_000_000
+
+	for seg_s, seg_e in _day_working_segments_seconds(e_day, calendar):
+		seg_s_us = seg_s * 1_000_000
+		seg_e_us = seg_e * 1_000_000
+		ov_e = e_us if e_us < seg_e_us else seg_e_us
+		if ov_e > seg_s_us:
+			total_us += ov_e - seg_s_us
+
+	return round(total_us / 60_000_000.0, 6)
 
 
 def add_business_minutes(

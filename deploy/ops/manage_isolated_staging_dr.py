@@ -4895,12 +4895,16 @@ def determine_safe_staging_vps_configuration(
 ) -> dict[str, Any]:
     """Determine which Staging VPS resource configuration(s) can be safely allocated without risking live."""
     load_per_cpu = round(loadavg_1m / cpu_cores, 3) if cpu_cores > 0 else 999.0
-    ordered_profiles = (
-        "s1_canonical_4x4",
-        "staging_vps_capped",
-        "staging_vps_capped_b_plus_2_5vcpu",
-        "staging_vps_capped_legacy_2x4",
-        "staging_dr_smoke_only",
+    ordered_profiles = tuple(
+        pid
+        for pid in (
+            "s1_canonical_4x4",
+            "staging_vps_capped",
+            "staging_vps_capped_b_plus_2_5vcpu",
+            "staging_vps_capped_legacy_2x4",
+            "staging_dr_smoke_only",
+        )
+        if pid in STAGING_VPS_RESOURCE_PROFILES
     )
     safe_profiles_allowed: list[str] = []
     profile_evaluations: dict[str, dict[str, Any]] = {}
@@ -10067,6 +10071,110 @@ def _peek_approval_single_profile(
     return None
 
 
+def _validate_s1_slo_v1_benchmark_config_evidence(
+    benchmark_report: dict[str, Any],
+    *,
+    resolved_profile: str | None,
+    bench_resource_profile: str,
+) -> tuple[list[str], dict[str, Any]]:
+    """Verify SLO v1 config-bound `config_spec_sha256` and `pre_acceptance_runtime_config_snapshot` verdict."""
+    errors: list[str] = []
+    cfg_profile_key = str(resolved_profile or bench_resource_profile or "").strip()
+    expected_cfg_sha: str | None = None
+    if cfg_profile_key in STAGING_VPS_RESOURCE_PROFILES:
+        cfg_spec = get_staging_resource_profile_spec(cfg_profile_key)
+        expected_cfg_sha = str(cfg_spec["config_spec_sha256"])
+        if cfg_spec.get("g18_s1_benchmark_capable") is not True:
+            errors.append(
+                f"configuration_profile_not_g18_s1_capable:{cfg_profile_key!r}"
+            )
+    elif cfg_profile_key:
+        errors.append(
+            f"unsupported_configuration_profile_for_slo_v1:{cfg_profile_key!r}"
+        )
+
+    raw_bench_cfg_sha = benchmark_report.get("config_spec_sha256")
+    bench_cfg_sha = (
+        raw_bench_cfg_sha.strip() if isinstance(raw_bench_cfg_sha, str) else ""
+    )
+    if raw_bench_cfg_sha is None or (
+        isinstance(raw_bench_cfg_sha, str) and not bench_cfg_sha
+    ):
+        errors.append("missing_config_spec_sha256_in_benchmark_report")
+    elif not isinstance(raw_bench_cfg_sha, str):
+        errors.append(
+            f"invalid_config_spec_sha256_type_in_benchmark_report:{type(raw_bench_cfg_sha).__name__}"
+        )
+    elif expected_cfg_sha and bench_cfg_sha != expected_cfg_sha:
+        errors.append(
+            f"benchmark_config_spec_sha256_mismatch:expected={expected_cfg_sha}:got={bench_cfg_sha}"
+        )
+
+    snap_verified = False
+    pre_snap = benchmark_report.get("pre_acceptance_runtime_config_snapshot")
+    if pre_snap is None:
+        errors.append(
+            "missing_pre_acceptance_runtime_config_snapshot_in_benchmark_report"
+        )
+    elif not isinstance(pre_snap, dict):
+        errors.append(
+            f"invalid_pre_acceptance_runtime_config_snapshot_type:{type(pre_snap).__name__}"
+        )
+    else:
+        ver_obj = pre_snap.get("verification_verdict")
+        if ver_obj is None:
+            errors.append(
+                "missing_pre_acceptance_runtime_config_snapshot_verification_verdict"
+            )
+        elif not isinstance(ver_obj, dict):
+            errors.append(
+                "invalid_pre_acceptance_runtime_config_snapshot_verification_verdict_type:"
+                f"{type(ver_obj).__name__}"
+            )
+        else:
+            verified_flag = ver_obj.get("verified")
+            if verified_flag is not True:
+                errors.append(
+                    f"pre_acceptance_runtime_config_snapshot_not_verified:verified={verified_flag!r}"
+                )
+            else:
+                snap_verified = True
+
+            allowed_profs = (
+                {cfg_profile_key, _resolve_slo_spec_profile_column(cfg_profile_key)}
+                if cfg_profile_key
+                else set()
+            )
+            for label, src in (("snapshot", pre_snap), ("verdict", ver_obj)):
+                inner_sha = src.get("config_spec_sha256")
+                if (
+                    isinstance(inner_sha, str)
+                    and inner_sha.strip()
+                    and expected_cfg_sha
+                    and inner_sha.strip() != expected_cfg_sha
+                ):
+                    snap_verified = False
+                    errors.append(
+                        f"pre_acceptance_runtime_config_{label}_config_spec_sha256_mismatch:"
+                        f"expected={expected_cfg_sha}:got={inner_sha.strip()}"
+                    )
+                inner_prof = str(
+                    src.get("profile_id") or src.get("profile_key") or ""
+                ).strip()
+                if inner_prof and allowed_profs and inner_prof not in allowed_profs:
+                    snap_verified = False
+                    errors.append(
+                        f"pre_acceptance_runtime_config_{label}_profile_mismatch:"
+                        f"expected={cfg_profile_key!r}:got={inner_prof!r}"
+                    )
+
+    return errors, {
+        "expected_config_spec_sha256": expected_cfg_sha,
+        "benchmark_config_spec_sha256": bench_cfg_sha or None,
+        "runtime_config_snapshot_verified": snap_verified,
+    }
+
+
 def reconcile_g18_benchmark_with_v1_4_slos(
     benchmark_report: dict[str, Any],
     *,
@@ -10345,6 +10453,14 @@ def reconcile_g18_benchmark_with_v1_4_slos(
 
     configuration_errors: list[str] = []
     configuration_matches = True
+    slo_v1_cfg_meta: dict[str, Any] = {
+        "expected_config_spec_sha256": None,
+        "benchmark_config_spec_sha256": str(
+            benchmark_report.get("config_spec_sha256") or ""
+        ).strip()
+        or None,
+        "runtime_config_snapshot_verified": None,
+    }
     if config_bound_mode:
         if not bench_resource_profile:
             configuration_matches = False
@@ -10357,6 +10473,17 @@ def reconcile_g18_benchmark_with_v1_4_slos(
             configuration_errors.append(
                 f"benchmark_resource_profile_mismatch:expected={resolved_profile!r}:got={bench_resource_profile!r}"
             )
+        if s1_slo_v1_mode:
+            cfg_ev_errors, slo_v1_cfg_meta = (
+                _validate_s1_slo_v1_benchmark_config_evidence(
+                    benchmark_report,
+                    resolved_profile=resolved_profile,
+                    bench_resource_profile=bench_resource_profile,
+                )
+            )
+            if cfg_ev_errors:
+                configuration_matches = False
+                configuration_errors.extend(cfg_ev_errors)
 
     # Step 1: 7-metric table pre-check
     precheck_spec = (
@@ -10531,6 +10658,11 @@ def reconcile_g18_benchmark_with_v1_4_slos(
         "config_bound_mode": config_bound_mode,
         "target_configuration_profile": resolved_profile,
         "benchmark_resource_profile": bench_resource_profile or None,
+        "expected_config_spec_sha256": slo_v1_cfg_meta["expected_config_spec_sha256"],
+        "benchmark_config_spec_sha256": slo_v1_cfg_meta["benchmark_config_spec_sha256"],
+        "runtime_config_snapshot_verified": slo_v1_cfg_meta[
+            "runtime_config_snapshot_verified"
+        ],
         "configuration_matches": configuration_matches,
         "configuration_validation_errors": configuration_errors,
         "t1c_candidate_confirmed": t1c_ok if t1c_check_enforced else None,
@@ -10689,8 +10821,11 @@ def _validate_premeasurement_g18_diag_report(
 HISTORICAL_23FD5E4_BENCHMARK_RUNNER_SHA256 = (
     "8585a63bcdff94e78c60ddc6136d54af5c3b9cf807b806b2cd3ed03558e89837"
 )
-LOCKED_P4_BENCHMARK_RUNNER_SHA256 = (
+HISTORICAL_8C9A59E_BENCHMARK_RUNNER_SHA256 = (
     "5283a0fdfec6d4bf2608aaf3d053fd060c9f811962b04582d934ae6f785044d2"
+)
+LOCKED_P4_BENCHMARK_RUNNER_SHA256 = (
+    "d8e5876365dbb08a453dcc63dcddf50d7f4f1feaed0e2c22f247b39e4aa151ed"
 )
 
 
@@ -13069,15 +13204,23 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
         else None
     )
 
-    b_g18 = json.loads(
-        BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes()
-        .replace(b"\r\n", b"\n")
-        .decode("utf-8")
+    b_g18 = (
+        json.loads(
+            BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        if BASELINE_23FD5E4_G18_RAW_JSON_PATH.is_file()
+        else {}
     )
-    b_slo = json.loads(
-        BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.read_bytes()
-        .replace(b"\r\n", b"\n")
-        .decode("utf-8")
+    b_slo = (
+        json.loads(
+            BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        if BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.is_file()
+        else {}
     )
     b_dom = b_g18.get("s1_domain_and_database_benchmark") or {}
     a_dom = after_g18_doc.get("s1_domain_and_database_benchmark") or {}
@@ -13946,26 +14089,41 @@ def build_baseline_602eb0e_before_after_comparison(
         after_s1_slo_eval=after_s1_slo_eval,
         resolved_profile=str(resolved_profile or BASELINE_602EB0E_RESOURCE_PROFILE),
     )
+    b602_raw_exists = BASELINE_602EB0E_G18_RAW_JSON_PATH.is_file()
+    b602_slo_exists = BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.is_file()
+    b602_missing_files: list[str] = []
+    if not b602_raw_exists:
+        b602_missing_files.append(
+            "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/06-g18-official-s1-benchmark-raw.json"
+        )
+    if not b602_slo_exists:
+        b602_missing_files.append(
+            "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/08c-evaluate-s1-slo-35-rules.json"
+        )
+    b602_raw_verified = bool(
+        b602_raw_exists
+        and hashlib.sha256(
+            BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        == BASELINE_602EB0E_G18_RAW_SHA256
+    )
+    b602_slo_verified = bool(
+        b602_slo_exists
+        and hashlib.sha256(
+            BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        == BASELINE_602EB0E_SLO_35_EVAL_SHA256
+    )
     return {
         "schema_version": "cskh-p4-baseline-602eb0e-before-after-v1",
         "comparison_mode": "official_g18_s1_full_benchmark",
         "latest_vps_baseline_commit_sha": BASELINE_602EB0E_COMMIT_SHA,
         "latest_vps_baseline_candidate_digest": BASELINE_602EB0E_CANDIDATE_DIGEST,
         "latest_baseline_raw_json": "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/06-g18-official-s1-benchmark-raw.json",
-        "latest_baseline_sha256_verified": (
-            hashlib.sha256(
-                BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
-            ).hexdigest()
-            == BASELINE_602EB0E_G18_RAW_SHA256
-        ),
-        "latest_baseline_slo_35_eval_sha256_verified": (
-            hashlib.sha256(
-                BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(
-                    b"\r\n", b"\n"
-                )
-            ).hexdigest()
-            == BASELINE_602EB0E_SLO_35_EVAL_SHA256
-        ),
+        "latest_baseline_available": bool(b602_raw_exists and b602_slo_exists),
+        "latest_baseline_missing_files": b602_missing_files,
+        "latest_baseline_sha256_verified": b602_raw_verified,
+        "latest_baseline_slo_35_eval_sha256_verified": b602_slo_verified,
         "historical_vps_baseline_commit_sha": BASELINE_23FD5E4_COMMIT_SHA,
         "historical_23fd5e4_sha256_verified": vs_hist_23["baseline_sha256_verified"],
         "configuration_parity": vs_602["configuration_parity"],

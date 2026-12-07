@@ -458,7 +458,7 @@ class TestFG18Runner4x4CgroupSync(unittest.TestCase):
             saved = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["status"], "EXECUTION_ERROR")
             self.assertEqual(
-                saved["failed_stage"], "pre_acceptance_runtime_config_verification"
+                saved["failed_stage"], "pre_s1_runtime_config_verification"
             )
             self.assertEqual(saved["error_code"], "RUNTIME_CPU_UNCAPPED_ZERO")
 
@@ -587,6 +587,428 @@ class TestFG18Runner4x4CgroupSync(unittest.TestCase):
         self.assertEqual(
             r4["decision"],
             "ESCALATE_TO_CONFIG_B_PLUS_2_5VCPU_4X4_WITH_MEASURED_JUSTIFICATION",
+        )
+
+    def test_bug1_post_migrate_clean_restart_stops_workers_cleans_stale_and_waits_for_per_queue_convergence(
+        self,
+    ) -> None:
+        compile(
+            bench.CLEAN_STOPPED_BOOTSTRAP_RQ_WORKERS_PY,
+            "<clean_stopped_bootstrap_rq>",
+            "exec",
+        )
+        compile(
+            g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY,
+            "<pre_acceptance_backend_db_rq_probe>",
+            "exec",
+        )
+
+        # 1. Verify exact ordered sequence: stop workers -> verify stopped -> clean stale -> restart web -> start workers
+        seen_cmds: list[list[str]] = []
+        ps_calls = {"n": 0}
+
+        def _fake_clean_restart(cmd, *args, **kwargs):
+            seen_cmds.append(list(cmd))
+            if "ps" in cmd and "--status" in cmd:
+                ps_calls["n"] += 1
+                if ps_calls["n"] == 1:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout="queue-long\n", stderr=""
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if kwargs.get("input") == bench.CLEAN_STOPPED_BOOTSTRAP_RQ_WORKERS_PY:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout='G18_RQ_CLEANUP_JSON:{"removed_stale_bootstrap_workers":["zombie-long-1"],"cleaned_started_registries":["home-frappe-frappe-bench:long"]}\n',
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(bench.subprocess, "run", side_effect=_fake_clean_restart),
+            mock.patch.object(bench.time, "sleep", return_value=None),
+        ):
+            audit = bench._clean_restart_services_after_bootstrap(
+                compose_base=["docker", "compose", "-p", "cskh-p4-bench-test"],
+                compose_env={},
+                site_name="p4-s1-bench.localhost",
+            )
+        self.assertTrue(audit["workers_confirmed_stopped"])
+        self.assertEqual(audit["removed_stale_bootstrap_workers"], ["zombie-long-1"])
+        self.assertIn("stop", seen_cmds[0])
+        self.assertIn("queue-long", seen_cmds[0])
+        self.assertIn("restart", seen_cmds[-2])
+        self.assertNotIn("queue-long", seen_cmds[-2])
+        self.assertIn("start", seen_cmds[-1])
+        self.assertIn("queue-long", seen_cmds[-1])
+
+        # 2. Fail-closed if worker container never stops within verify window
+        def _never_stops(cmd, *args, **kwargs):
+            if "ps" in cmd and "--status" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="queue-long\n", stderr=""
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(bench.subprocess, "run", side_effect=_never_stops),
+            mock.patch.object(bench.time, "sleep", return_value=None),
+        ):
+            with self.assertRaises(RuntimeError) as ctx_stop:
+                bench._clean_restart_services_after_bootstrap(
+                    compose_base=["docker", "compose", "-p", "cskh-p4-bench-test"],
+                    compose_env={},
+                    site_name="p4-s1-bench.localhost",
+                    stop_verify_wait_sec=0.0,
+                )
+            self.assertIn("queue-long", str(ctx_stop.exception))
+
+        # 3. Wait loop must NOT exit early when zombie queue-long makes len(rq_list)==3 (2 long + 1 short)
+        probe_calls = {"n": 0}
+
+        def _transient_zombie_subproc(cmd, *args, **kwargs):
+            handled = _handle_mock_runtime_topology_subproc(
+                cmd, kwargs, profile_key="staging_vps_capped"
+            )
+            if (
+                handled is not None
+                and kwargs.get("input")
+                == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
+            ):
+                probe_calls["n"] += 1
+                if probe_calls["n"] == 1:
+                    payload = json.loads(
+                        handled.stdout[len(g18_prof.RUNTIME_PROBE_MARKER) :]
+                    )
+                    payload["rq_workers"].append(
+                        {
+                            "name": "zombie-long-old",
+                            "state": "busy",
+                            "queues": ["home-frappe-frappe-bench:long"],
+                            "normalized_queues": ["long"],
+                        }
+                    )
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=g18_prof.RUNTIME_PROBE_MARKER
+                        + json.dumps(payload)
+                        + "\n",
+                        stderr="",
+                    )
+            return handled or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(
+                g18_prof.subprocess, "run", side_effect=_transient_zombie_subproc
+            ),
+            mock.patch.object(g18_prof.time, "sleep", return_value=None),
+        ):
+            snap = g18_prof.collect_pre_acceptance_runtime_snapshot(
+                compose_base=["docker", "compose", "-p", "cskh-p4-bench-test"],
+                compose_env={},
+                site_name="p4-s1-bench.localhost",
+                profile_key="staging_vps_capped",
+                worker_registration_wait_sec=5.0,
+            )
+        self.assertEqual(probe_calls["n"], 2)
+        verdict = g18_prof.verify_declared_vs_runtime_config_snapshot(
+            snap, profile_key="staging_vps_capped"
+        )
+        self.assertTrue(verdict["verified"])
+
+    def test_bug2_queue_short_missing_hash_queues_cross_check_and_fail_closed_guards(
+        self,
+    ) -> None:
+        # Case A (Exact 06-g18 failure reproduced): queue-short RQ hash lost `queues` field,
+        # but per-queue Redis registration (`short,default`) + live process + cmdline agree -> PASS
+        def _missing_hash_qs_subproc(cmd, *args, **kwargs):
+            handled = _handle_mock_runtime_topology_subproc(
+                cmd, kwargs, profile_key="staging_vps_capped"
+            )
+            if (
+                handled is not None
+                and kwargs.get("input")
+                == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
+            ):
+                payload = json.loads(
+                    handled.stdout[len(g18_prof.RUNTIME_PROBE_MARKER) :]
+                )
+                payload["rq_workers"] = [
+                    {
+                        "name": "e188e85680384360881d701742d4928b",
+                        "state": "idle",
+                        "queues": [],
+                        "normalized_queues": [],
+                        "hash_queues_present": False,
+                        "registry_queues": [
+                            "home-frappe-frappe-bench:default",
+                            "home-frappe-frappe-bench:short",
+                        ],
+                        "registry_normalized_queues": ["default", "short"],
+                    },
+                    {
+                        "name": "727e5cd283bb4f6e8f4aa9553a419de5",
+                        "state": "idle",
+                        "queues": ["home-frappe-frappe-bench:long"],
+                        "normalized_queues": ["long"],
+                        "hash_queues_present": True,
+                        "registry_queues": ["home-frappe-frappe-bench:long"],
+                        "registry_normalized_queues": ["long"],
+                    },
+                ]
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=g18_prof.RUNTIME_PROBE_MARKER + json.dumps(payload) + "\n",
+                    stderr="",
+                )
+            return handled or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.object(
+            g18_prof.subprocess, "run", side_effect=_missing_hash_qs_subproc
+        ):
+            snap_ok = g18_prof.collect_pre_acceptance_runtime_snapshot(
+                compose_base=["docker", "compose", "-p", "cskh-p4-bench-test"],
+                compose_env={},
+                site_name="p4-s1-bench.localhost",
+                profile_key="staging_vps_capped",
+                worker_registration_wait_sec=1.0,
+            )
+        qs_info = snap_ok["service_worker_inspection"]["queue-short"]
+        self.assertEqual(qs_info["registered_rq_worker_count"], 1)
+        self.assertEqual(qs_info["hash_queues_missing_reconciled_count"], 1)
+        self.assertEqual(
+            qs_info["registered_rq_workers"][0]["queue_resolution_source"],
+            "redis_queue_registry_cross_checked",
+        )
+        verdict = g18_prof.verify_declared_vs_runtime_config_snapshot(
+            snap_ok, profile_key="staging_vps_capped"
+        )
+        self.assertTrue(verdict["verified"])
+
+        # Case B: Fail-closed when hash queues missing AND live process count == 0
+        snap_dead = copy.deepcopy(snap_ok)
+        snap_dead["service_worker_inspection"]["queue-short"]["live_process_count"] = 0
+        with self.assertRaises(g18_prof.RuntimeConfigVerificationError) as ctx_dead:
+            g18_prof.verify_declared_vs_runtime_config_snapshot(
+                snap_dead, profile_key="staging_vps_capped"
+            )
+        self.assertEqual(ctx_dead.exception.code, "RUNTIME_WORKER_COUNT_MISMATCH")
+
+        # Case C: Fail-closed when hash queues missing AND live cmdline belongs to wrong queue (`--queue long`)
+        snap_wrong_cmd = copy.deepcopy(snap_ok)
+        snap_wrong_cmd["service_worker_inspection"]["queue-short"][
+            "matched_cmdlines"
+        ] = ["bench worker --queue long"]
+        with self.assertRaises(g18_prof.RuntimeConfigVerificationError) as ctx_cmd:
+            g18_prof.verify_declared_vs_runtime_config_snapshot(
+                snap_wrong_cmd, profile_key="staging_vps_capped"
+            )
+        self.assertEqual(ctx_cmd.exception.code, "RUNTIME_WORKER_COUNT_MISMATCH")
+
+        # Case D: Fail-closed when hash queues missing AND registry only has `["short"]` (missing `default`)
+        snap_partial_reg = copy.deepcopy(snap_ok)
+        snap_partial_reg["rq_workers"][0]["registry_normalized_queues"] = ["short"]
+        with self.assertRaises(g18_prof.RuntimeConfigVerificationError) as ctx_reg:
+            g18_prof.verify_declared_vs_runtime_config_snapshot(
+                snap_partial_reg, profile_key="staging_vps_capped"
+            )
+        self.assertEqual(ctx_reg.exception.code, "RUNTIME_WORKER_COUNT_MISMATCH")
+
+        # Case E: Fail-closed when extra duplicate queue-long worker exists (zombie not cleaned)
+        snap_extra = _make_valid_runtime_snapshot("staging_vps_capped")
+        snap_extra["rq_workers"].append(
+            {"name": "w-long-zombie", "normalized_queues": ["long"]}
+        )
+        with self.assertRaises(g18_prof.RuntimeConfigVerificationError) as ctx_extra:
+            g18_prof.verify_declared_vs_runtime_config_snapshot(
+                snap_extra, profile_key="staging_vps_capped"
+            )
+        self.assertEqual(ctx_extra.exception.code, "RUNTIME_WORKER_COUNT_MISMATCH")
+
+        # Case F: Fail-closed when worker belongs to wrong queue (`["short", "long"]`)
+        snap_wrong_q = _make_valid_runtime_snapshot("staging_vps_capped")
+        snap_wrong_q["rq_workers"][0]["normalized_queues"] = ["short", "long"]
+        with self.assertRaises(g18_prof.RuntimeConfigVerificationError) as ctx_wq:
+            g18_prof.verify_declared_vs_runtime_config_snapshot(
+                snap_wrong_q, profile_key="staging_vps_capped"
+            )
+        self.assertEqual(ctx_wq.exception.code, "RUNTIME_WORKER_COUNT_MISMATCH")
+
+    def test_dual_runtime_config_verification_pre_s1_and_pre_http_checkpoints(
+        self,
+    ) -> None:
+        spec_preview = bench.build_benchmark_specification(
+            profile_name="s1_suggested_mvp",
+            base_url="http://127.0.0.1:18880",
+            site_name="p4-s1-bench.localhost",
+            compose_project="cskh-p4-bench-dual",
+            confirm_isolated_target=True,
+        )
+        s1_payload, http_payload = _make_synthetic_s1_and_http(
+            callback_p95_ms=420.0,
+            dist_created=10_000,
+            dist_status="completed",
+            spec=spec_preview,
+        )
+        # Verify rq_short_50_job_burst remains untouched and separate diagnostic is emitted in script
+        self.assertIn('"rq_short_50_job_burst":', bench.S1_IN_CONTAINER_BENCH_SCRIPT)
+        self.assertIn(
+            '"rq_short_process_dirty_scopes_diagnostic":',
+            bench.S1_IN_CONTAINER_BENCH_SCRIPT,
+        )
+
+        # Case 1: Pre-S1 passes, then queue-short loses its worker before HTTP -> fail closed at pre-HTTP
+        rq_probe_calls = {"n": 0}
+
+        def _degrade_before_http(cmd, *args, **kwargs):
+            if "-" in cmd and kwargs.get("input") == bench.S1_IN_CONTAINER_BENCH_SCRIPT:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="S1_BENCH_JSON:" + json.dumps(s1_payload) + "\n",
+                    stderr="",
+                )
+            handled = _handle_mock_runtime_topology_subproc(
+                cmd, kwargs, profile_key="staging_vps_capped"
+            )
+            if (
+                handled is not None
+                and kwargs.get("input")
+                == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
+            ):
+                rq_probe_calls["n"] += 1
+                if rq_probe_calls["n"] >= 2:
+                    payload = json.loads(
+                        handled.stdout[len(g18_prof.RUNTIME_PROBE_MARKER) :]
+                    )
+                    payload["rq_workers"] = [
+                        w
+                        for w in payload["rq_workers"]
+                        if w["normalized_queues"] == ["long"]
+                    ]
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=g18_prof.RUNTIME_PROBE_MARKER
+                        + json.dumps(payload)
+                        + "\n",
+                        stderr="",
+                    )
+            return handled or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return None
+
+            def read(self) -> bytes:
+                return b'{"message":"pong"}'
+
+        http_mock = mock.Mock(return_value=http_payload)
+        with (
+            mock.patch.object(
+                bench,
+                "enforce_live_resource_headroom",
+                return_value={"headroom_ok": True},
+            ),
+            mock.patch.object(
+                bench.subprocess, "run", side_effect=_degrade_before_http
+            ),
+            mock.patch.object(
+                g18_prof.subprocess, "run", side_effect=_degrade_before_http
+            ),
+            mock.patch.object(g18_prof.time, "sleep", return_value=None),
+            mock.patch.object(
+                bench.urllib.request, "urlopen", return_value=_FakeResp()
+            ),
+            mock.patch.object(bench, "execute_isolated_benchmark", http_mock),
+        ):
+            # Force fast timeout on second checkpoint wait
+            orig_collect = bench.collect_pre_acceptance_runtime_snapshot
+
+            def _fast_collect(*args, **kwargs):
+                kwargs["worker_registration_wait_sec"] = 0.0
+                return orig_collect(*args, **kwargs)
+
+            with mock.patch.object(
+                bench,
+                "collect_pre_acceptance_runtime_snapshot",
+                side_effect=_fast_collect,
+            ):
+                with self.assertRaises(bench.BenchmarkExecutionError) as ctx_deg:
+                    bench.provision_and_execute_s1_benchmark(
+                        app_image=LOCKED_DIGEST,
+                        pull_policy="never",
+                        port=18880,
+                        resource_profile="staging_vps_capped",
+                        require_live_headroom=True,
+                    )
+        http_mock.assert_not_called()
+        rep = ctx_deg.exception.report
+        self.assertEqual(
+            rep["failed_stage"], "pre_acceptance_runtime_config_verification"
+        )
+        self.assertEqual(rep["error_code"], "RUNTIME_WORKER_COUNT_MISMATCH")
+        self.assertIsNotNone(rep["pre_s1_runtime_config_snapshot"])
+        self.assertTrue(
+            rep["pre_s1_runtime_config_snapshot"]["verification_verdict"]["verified"]
+        )
+        self.assertIsNone(rep["pre_http_runtime_config_snapshot"])
+        self.assertIsNone(rep["pre_acceptance_runtime_config_snapshot"])
+
+        # Case 2: Both pre-S1 and pre-HTTP pass -> both snapshots persisted
+        def _all_good(cmd, *args, **kwargs):
+            if "-" in cmd and kwargs.get("input") == bench.S1_IN_CONTAINER_BENCH_SCRIPT:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="S1_BENCH_JSON:" + json.dumps(s1_payload) + "\n",
+                    stderr="",
+                )
+            handled = _handle_mock_runtime_topology_subproc(
+                cmd, kwargs, profile_key="staging_vps_capped"
+            )
+            return handled or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(
+                bench,
+                "enforce_live_resource_headroom",
+                return_value={"headroom_ok": True},
+            ),
+            mock.patch.object(bench.subprocess, "run", side_effect=_all_good),
+            mock.patch.object(g18_prof.subprocess, "run", side_effect=_all_good),
+            mock.patch.object(
+                bench.urllib.request, "urlopen", return_value=_FakeResp()
+            ),
+            mock.patch.object(
+                bench, "execute_isolated_benchmark", return_value=http_payload
+            ),
+        ):
+            ok_rep = bench.provision_and_execute_s1_benchmark(
+                app_image=LOCKED_DIGEST,
+                pull_policy="never",
+                port=18880,
+                resource_profile="staging_vps_capped",
+                require_live_headroom=True,
+            )
+        self.assertIsNotNone(ok_rep["pre_s1_runtime_config_snapshot"])
+        self.assertIsNotNone(ok_rep["pre_http_runtime_config_snapshot"])
+        self.assertIsNotNone(ok_rep["pre_acceptance_runtime_config_snapshot"])
+        self.assertTrue(
+            ok_rep["pre_s1_runtime_config_snapshot"]["verification_verdict"]["verified"]
+        )
+        self.assertTrue(
+            ok_rep["pre_http_runtime_config_snapshot"]["verification_verdict"][
+                "verified"
+            ]
         )
 
 
