@@ -973,11 +973,11 @@ def list_work_items(
 	day_start = f"{today} 00:00:00"
 	next_day_start = f"{today + timedelta(days=1)} 00:00:00"
 
-	has_owner_close = frappe.db.has_column("CSKH Work Item", "owner_at_close")
+	has_owner_close = runtime_cache.has_column("CSKH Work Item", "owner_at_close")
 	owner_close_sql = (
 		"coalesce(nullif(wi.owner_at_close, ''), wi.closed_by)" if has_owner_close else "wi.closed_by"
 	)
-	has_dnc = frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
+	has_dnc = runtime_cache.has_column("CRM Lead", "cskh_do_not_contact")
 
 	def _empty_response() -> dict:
 		return {
@@ -1001,14 +1001,33 @@ def list_work_items(
 	clauses: list[str] = ["1=1"]
 	params: list = []
 
+	auth_include_active = status_val in ("all", "active") or status_val in OWNED_ACTIVE_WORK_ITEM_STATES
+	auth_include_closed = status_val in ("all", "closed")
 	if scope["scope"] in ("system", "all"):
 		pass
 	elif scope["scope"] == "team":
-		clauses.append(leader_authorized_work_item_sql(actor, "wi"))
+		leader_auth_sql = leader_authorized_work_item_sql(
+			actor,
+			"wi",
+			include_active=auth_include_active,
+			include_closed=auth_include_closed,
+		)
+		if leader_auth_sql == "1=0":
+			return _empty_response()
+		clauses.append(leader_auth_sql)
 	else:
-		clauses.append(staff_authorized_work_item_sql(actor, "wi"))
+		if not auth_include_active and not auth_include_closed:
+			return _empty_response()
+		clauses.append(
+			staff_authorized_work_item_sql(
+				actor,
+				"wi",
+				include_active=auth_include_active,
+				include_closed=auth_include_closed,
+			)
+		)
 
-	allowed_users = reporting._scope_users(scope)
+	allowed_users = reporting._scope_users(scope) if (assignee_val or owner_close_val) else None
 	if assignee_val:
 		if allowed_users is not None and assignee_val not in allowed_users:
 			return _empty_response()
@@ -1086,29 +1105,29 @@ def list_work_items(
 		else:
 			clauses.append("1=0")
 	elif care_val == "joining_scheduled":
-		if frappe.db.table_exists("CSKH Joining Appointment"):
+		if runtime_cache.table_exists("CSKH Joining Appointment"):
 			clauses.append(
 				"exists (select 1 from `tabCSKH Joining Appointment` ja "
 				"where ja.work_item = wi.name and ja.status = 'pending') "
 				"and not exists (select 1 from `tabCSKH Placement` pl where pl.work_item = wi.name)"
 			)
-		elif frappe.db.has_column("CSKH Work Item", "worker_stage"):
+		elif runtime_cache.has_column("CSKH Work Item", "worker_stage"):
 			clauses.append("wi.worker_stage = 'joining_scheduled'")
 		else:
 			clauses.append("1=0")
 	elif care_val == "post_join_monitoring":
-		if frappe.db.table_exists("CSKH Placement"):
+		if runtime_cache.table_exists("CSKH Placement"):
 			clauses.append(
 				"exists (select 1 from `tabCSKH Placement` pl "
 				"where pl.work_item = wi.name and pl.employment_status = 'working' "
 				"and coalesce(pl.has_effective_milestone, 0) = 0)"
 			)
-		elif frappe.db.has_column("CSKH Work Item", "worker_stage"):
+		elif runtime_cache.has_column("CSKH Work Item", "worker_stage"):
 			clauses.append("wi.worker_stage in ('working_care', 'working_monitoring')")
 		else:
 			clauses.append("1=0")
 	elif care_val == "milestone_verification_due":
-		if frappe.db.table_exists("CSKH Placement"):
+		if runtime_cache.table_exists("CSKH Placement"):
 			clauses.append(
 				"exists (select 1 from `tabCSKH Placement` pl "
 				"where pl.work_item = wi.name and coalesce(pl.has_effective_milestone, 0) = 0 "
@@ -1119,9 +1138,9 @@ def list_work_items(
 		else:
 			clauses.append("1=0")
 	elif care_val == "milestone_confirmed":
-		if frappe.db.has_column("CSKH Work Item", "has_gt7d_milestone"):
+		if runtime_cache.has_column("CSKH Work Item", "has_gt7d_milestone"):
 			clauses.append("coalesce(wi.has_gt7d_milestone, 0) = 1")
-		elif frappe.db.table_exists("CSKH Milestone Event"):
+		elif runtime_cache.table_exists("CSKH Milestone Event"):
 			clauses.append(
 				"exists (select 1 from `tabCSKH Milestone Event` me "
 				"where me.work_item = wi.name and me.status = 'effective')"
@@ -1129,13 +1148,13 @@ def list_work_items(
 		else:
 			clauses.append("1=0")
 	elif care_val == "resigned_before_milestone":
-		if frappe.db.table_exists("CSKH Placement"):
+		if runtime_cache.table_exists("CSKH Placement"):
 			clauses.append(
 				"exists (select 1 from `tabCSKH Placement` pl "
 				"where pl.work_item = wi.name and pl.closure_type = 'resigned_before_milestone' "
 				"and coalesce(pl.has_effective_milestone, 0) = 0)"
 			)
-		elif frappe.db.has_column("CSKH Work Item", "worker_stage"):
+		elif runtime_cache.has_column("CSKH Work Item", "worker_stage"):
 			clauses.append("wi.worker_stage in ('dropped_early', 'resigned_before_milestone')")
 		else:
 			clauses.append("1=0")
@@ -1147,7 +1166,7 @@ def list_work_items(
 		"completed_7_days",
 		"dropped_early",
 	):
-		if frappe.db.has_column("CSKH Work Item", "worker_stage"):
+		if runtime_cache.has_column("CSKH Work Item", "worker_stage"):
 			if care_val == "dropped_early":
 				clauses.append(
 					"wi.worker_stage in ('dropped_early', 'stopped', 'resigned_before_milestone') "
@@ -1198,13 +1217,12 @@ def list_work_items(
 			)
 			params.extend([like, like, like, like, like])
 
-	from_where = (
+	count_from_where = (
 		"from `tabCSKH Work Item` wi "
 		"inner join `tabCRM Lead` l on l.name = wi.lead "
-		"left join `tabCSKH Campaign` c on c.name = wi.campaign "
 		"where " + " and ".join(clauses)
 	)
-	total = int(frappe.db.sql(f"select count(*) {from_where}", tuple(params))[0][0] or 0)
+	total = int(frappe.db.sql(f"select count(*) {count_from_where}", tuple(params))[0][0] or 0)
 	if total == 0:
 		return _empty_response()
 
@@ -1214,8 +1232,8 @@ def list_work_items(
 	owner_close_select = (
 		"wi.owner_at_close as owner_at_close" if has_owner_close else "null as owner_at_close"
 	)
-	has_wi_stage = frappe.db.has_column("CSKH Work Item", "worker_stage")
-	has_wi_legacy_7d = frappe.db.has_column("CSKH Work Item", "legacy_7d_rule")
+	has_wi_stage = runtime_cache.has_column("CSKH Work Item", "worker_stage")
+	has_wi_legacy_7d = runtime_cache.has_column("CSKH Work Item", "legacy_7d_rule")
 	legacy_7d_sel = (
 		", coalesce(wi.legacy_7d_rule, 0) as legacy_7d_rule" if has_wi_legacy_7d else ", 0 as legacy_7d_rule"
 	)
@@ -1233,7 +1251,7 @@ def list_work_items(
 		"0 as workdays_completed, 8 as target_workdays, "
 		"null as last_workday_logged_on, null as completed_7d_at, 0 as legacy_7d_rule"
 	)
-	has_lead_byear = frappe.db.has_column("CRM Lead", "cskh_birth_year")
+	has_lead_byear = runtime_cache.has_column("CRM Lead", "cskh_birth_year")
 	lead_extra_sel = (
 		"l.cskh_birth_year as birth_year, l.cskh_gender as gender, "
 		"l.cskh_current_area as current_area, l.cskh_id_card_status as id_card_status, "
@@ -1242,8 +1260,8 @@ def list_work_items(
 		else "null as birth_year, null as gender, null as current_area, "
 		"null as id_card_status, null as worker_tags, null as zalo_phone"
 	)
-	has_camp_fac = frappe.db.has_column("CSKH Campaign", "factory_name")
-	has_camp_tw = frappe.db.has_column("CSKH Campaign", "target_workdays")
+	has_camp_fac = runtime_cache.has_column("CSKH Campaign", "factory_name")
+	has_camp_tw = runtime_cache.has_column("CSKH Campaign", "target_workdays")
 	camp_tw_sel = (
 		", c.target_workdays as camp_target_workdays" if has_camp_tw else ", null as camp_target_workdays"
 	)
@@ -1253,6 +1271,7 @@ def list_work_items(
 		else f"null as camp_factory_name, null as camp_industrial_zone{camp_tw_sel}"
 	)
 
+	prio_params = (now_dt, next_day_start) if sort_mode == "priority" else ()
 	rows = frappe.db.sql(
 		f"""
 		select wi.name as work_item, wi.lead as lead, wi.campaign as campaign,
@@ -1271,11 +1290,18 @@ def list_work_items(
 		       l.mobile_no as mobile_no, l.source as source, l.status as lead_status,
 		       {lead_extra_sel},
 		       {dnc_col}
-		{from_where}
+		from (
+		       select wi.name
+		       {count_from_where}
+		       order by {order_sql}, wi.name desc
+		       limit %s offset %s
+		) page_wi
+		inner join `tabCSKH Work Item` wi on wi.name = page_wi.name
+		inner join `tabCRM Lead` l on l.name = wi.lead
+		left join `tabCSKH Campaign` c on c.name = wi.campaign
 		order by {order_sql}, wi.name desc
-		limit %s offset %s
 		""",
-		(*params, *((now_dt, next_day_start) if sort_mode == "priority" else ()), limit, offset),
+		(*params, *prio_params, limit, offset, *prio_params),
 		as_dict=True,
 	)
 
@@ -1290,12 +1316,18 @@ def list_work_items(
 		m_bounds, actor_mgr_subtree = get_manager_hierarchy_users(actor, enabled_only=False)
 		actor_has_mgr_bounds = bool(m_bounds)
 
+	now_dt_cmp = now_dt if isinstance(now_dt, datetime) else get_datetime(now_dt)
 	items = []
 	for row in rows:
 		is_overdue = False
 		if row.status == "on_hold" and row.next_action_due:
 			try:
-				is_overdue = get_datetime(row.next_action_due) < get_datetime(now_dt)
+				due_cmp = (
+					row.next_action_due
+					if isinstance(row.next_action_due, datetime)
+					else get_datetime(row.next_action_due)
+				)
+				is_overdue = due_cmp < now_dt_cmp
 			except Exception:
 				is_overdue = False
 		conn_cnt = int(row.connected_attempt_count or 0)
