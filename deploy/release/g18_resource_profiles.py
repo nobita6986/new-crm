@@ -750,16 +750,50 @@ PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY = textwrap.dedent(
         mariadb_vars = {str(r[0]): str(r[1]) for r in var_rows}
 
         conn = get_redis_conn()
+        raw_workers_by_queue = {}
+        worker_registry_queues = {}
+        try:
+            for rkey in conn.keys("rq:workers:*"):
+                rkey_s = rkey.decode("utf-8", errors="ignore") if isinstance(rkey, bytes) else str(rkey)
+                if not rkey_s.startswith("rq:workers:"):
+                    continue
+                raw_q = rkey_s[len("rq:workers:"):]
+                norm_q = raw_q.rsplit(":", 1)[-1]
+                members = conn.smembers(rkey) or ()
+                live_members = []
+                for m in members:
+                    m_s = m.decode("utf-8", errors="ignore") if isinstance(m, bytes) else str(m)
+                    if not m_s.startswith("rq:worker:"):
+                        continue
+                    if not conn.exists(m_s):
+                        continue
+                    wname = m_s[len("rq:worker:"):]
+                    worker_registry_queues.setdefault(wname, set()).add(raw_q)
+                    live_members.append(wname)
+                if live_members:
+                    raw_workers_by_queue.setdefault(norm_q, set()).update(live_members)
+        except Exception:
+            raw_workers_by_queue = {}
+            worker_registry_queues = {}
+
+        rq_workers_by_queue = {
+            k: sorted(v) for k, v in sorted(raw_workers_by_queue.items())
+        }
         rq_workers = []
         for w in Worker.all(connection=conn):
             raw_qs = [q.name for q in w.queues]
             norm_qs = [q.rsplit(":", 1)[-1] for q in raw_qs]
+            reg_raw_qs = sorted(worker_registry_queues.get(w.name, set()))
+            reg_norm_qs = [q.rsplit(":", 1)[-1] for q in reg_raw_qs]
             rq_workers.append(
                 {
                     "name": w.name,
                     "state": w.get_state(),
                     "queues": raw_qs,
                     "normalized_queues": norm_qs,
+                    "hash_queues_present": bool(raw_qs),
+                    "registry_queues": reg_raw_qs,
+                    "registry_normalized_queues": reg_norm_qs,
                 }
             )
     finally:
@@ -786,6 +820,7 @@ PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY = textwrap.dedent(
         },
         "mariadb_variables": mariadb_vars,
         "rq_workers": rq_workers,
+        "rq_workers_by_queue": rq_workers_by_queue,
     }
     print("G18_RUNTIME_TOPOLOGY_JSON:" + json.dumps(payload))
     """
@@ -801,6 +836,195 @@ SERVICE_PROCESS_MATCHERS: dict[str, tuple[str, ...]] = {
     "redis-cache": ("redis-server",),
     "redis-queue": ("redis-server",),
 }
+
+EXPECTED_RQ_SERVICE_QUEUES: dict[str, tuple[str, ...]] = {
+    "queue-short": ("short", "default"),
+    "queue-long": ("long",),
+}
+
+
+def _parse_queue_tokens_from_args(args: list[str]) -> list[str]:
+    """Extract normalized queue names from `--queue <csv>` or `--queue=<csv>` tokens."""
+    found: list[str] = []
+    idx = 0
+    while idx < len(args):
+        tok = str(args[idx] or "").strip()
+        raw_csv = ""
+        if tok == "--queue" and idx + 1 < len(args):
+            raw_csv = str(args[idx + 1] or "").strip()
+            idx += 2
+        elif tok.startswith("--queue="):
+            raw_csv = tok[len("--queue=") :].strip()
+            idx += 1
+        else:
+            idx += 1
+            continue
+        for part in raw_csv.split(","):
+            norm = part.strip().rsplit(":", 1)[-1].strip()
+            if norm and norm not in found:
+                found.append(norm)
+    return found
+
+
+def _extract_service_configured_rq_queues(
+    *,
+    matched_cmdlines: list[str] | None = None,
+    container_cmd: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return `(live_cmdline_queues, container_cmd_queues)` parsed from process cmdlines and container Cmd."""
+    live_qs: list[str] = []
+    for ln in matched_cmdlines or ():
+        for q in _parse_queue_tokens_from_args(str(ln).split()):
+            if q not in live_qs:
+                live_qs.append(q)
+    cmd_qs = _parse_queue_tokens_from_args([str(x) for x in (container_cmd or ())])
+    return live_qs, cmd_qs
+
+
+def _resolve_and_classify_rq_workers(
+    rq_workers: list[dict[str, Any]],
+    *,
+    service_process_info: dict[str, dict[str, Any]],
+    cgroup_inspection: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Classify RQ workers per dedicated service with fail-closed cross-check when RQ hash omits `queues`.
+
+    When RQ 1.15.1 recreates an expired `rq:worker:<name>` hash via `heartbeat()` / `set_state()`,
+    the hash lacks the `queues` field (`normalized_queues == []`), while Redis queue-registration
+    sets (`rq:workers:<queue>`) and the live container process/command remain authoritative.
+    Fallback resolution is permitted ONLY when ALL four conditions hold:
+      1. Per-queue Redis registration set (`registry_normalized_queues`) matches the exact expected
+         queue set for the service (no missing, extra, or foreign queue).
+      2. Container inspection reports `running == True` and `oom_killed == False`.
+      3. Live process probe reports `probe_ok == True` and `live_process_count >= 1`.
+      4. Live process cmdline and/or container `Cmd` explicitly confirms the exact `--queue` binding
+         with zero contradiction.
+    Any missing, extra, or wrong-queue worker is retained in `unexpected_rq` so verification fails closed.
+    """
+    svc_meta: dict[str, dict[str, Any]] = {}
+    for svc, exp_qs in EXPECTED_RQ_SERVICE_QUEUES.items():
+        exp_set = set(exp_qs)
+        p_info = service_process_info.get(svc) or {}
+        cg = cgroup_inspection.get(svc) or {}
+        live_qs, cmd_qs = _extract_service_configured_rq_queues(
+            matched_cmdlines=p_info.get("matched_cmdlines"),
+            container_cmd=cg.get("cmd"),
+        )
+        live_mismatch = bool(live_qs) and set(live_qs) != exp_set
+        cmd_mismatch = bool(cmd_qs) and set(cmd_qs) != exp_set
+        explicit_config_match = (bool(live_qs) or bool(cmd_qs)) and not (
+            live_mismatch or cmd_mismatch
+        )
+        live_proc_ok = bool(p_info.get("probe_ok", True)) and (
+            int(p_info.get("live_process_count") or 0) >= 1
+        )
+        container_ok = (cg.get("running") is not False) and (
+            not bool(cg.get("oom_killed"))
+        )
+        svc_meta[svc] = {
+            "expected_queues": list(exp_qs),
+            "live_cmdline_queues": live_qs,
+            "container_cmd_queues": cmd_qs,
+            "config_queue_mismatch": bool(live_mismatch or cmd_mismatch),
+            "cross_check_eligible": bool(
+                live_proc_ok and container_ok and explicit_config_match
+            ),
+        }
+
+    short_rq: list[dict[str, Any]] = []
+    long_rq: list[dict[str, Any]] = []
+    unexpected_rq: list[dict[str, Any]] = []
+
+    for raw_w in rq_workers:
+        if not isinstance(raw_w, dict):
+            unexpected_rq.append(
+                {
+                    "raw": raw_w,
+                    "reason": "non_dict_rq_worker_entry",
+                }
+            )
+            continue
+        w = dict(raw_w)
+        hash_norm = [
+            str(q).strip()
+            for q in (w.get("normalized_queues") or [])
+            if str(q).strip()
+        ]
+        reg_norm = [
+            str(q).strip()
+            for q in (w.get("registry_normalized_queues") or [])
+            if str(q).strip()
+        ]
+        hash_present = bool(w.get("hash_queues_present", bool(hash_norm)))
+        hash_set = set(hash_norm)
+        reg_set = set(reg_norm)
+
+        if hash_norm:
+            if reg_norm and reg_set != hash_set:
+                w["queue_resolution_source"] = "conflict_hash_vs_registry"
+                w["reason"] = (
+                    f"hash_queues={sorted(hash_set)} != registry_queues={sorted(reg_set)}"
+                )
+                unexpected_rq.append(w)
+                continue
+            if hash_set == set(EXPECTED_RQ_SERVICE_QUEUES["queue-short"]):
+                w["queue_resolution_source"] = "rq_worker_hash"
+                w["hash_queues_missing_reconciled"] = False
+                short_rq.append(w)
+            elif hash_set == set(EXPECTED_RQ_SERVICE_QUEUES["queue-long"]):
+                w["queue_resolution_source"] = "rq_worker_hash"
+                w["hash_queues_missing_reconciled"] = False
+                long_rq.append(w)
+            else:
+                w["queue_resolution_source"] = "rq_worker_hash"
+                w["reason"] = f"unexpected_queue_binding:{sorted(hash_set)}"
+                unexpected_rq.append(w)
+            continue
+
+        # Hash has no `queues` field: allow cross-checked fallback ONLY when per-queue Redis
+        # registration matches an expected dedicated service AND live process + config agree.
+        if (not hash_present) and reg_norm:
+            matched_svc: str | None = None
+            for svc, exp_qs in EXPECTED_RQ_SERVICE_QUEUES.items():
+                if reg_set == set(exp_qs):
+                    matched_svc = svc
+                    break
+            if matched_svc is not None and svc_meta[matched_svc]["cross_check_eligible"]:
+                w["queue_resolution_source"] = "redis_queue_registry_cross_checked"
+                w["hash_queues_missing_reconciled"] = True
+                w["cross_check_verified"] = True
+                w["effective_normalized_queues"] = list(
+                    EXPECTED_RQ_SERVICE_QUEUES[matched_svc]
+                )
+                w["live_cmdline_queues"] = svc_meta[matched_svc]["live_cmdline_queues"]
+                w["container_cmd_queues"] = svc_meta[matched_svc][
+                    "container_cmd_queues"
+                ]
+                if matched_svc == "queue-short":
+                    short_rq.append(w)
+                else:
+                    long_rq.append(w)
+                continue
+            w["queue_resolution_source"] = "redis_queue_registry_rejected"
+            w["hash_queues_missing_reconciled"] = False
+            w["reason"] = (
+                f"unverified_or_wrong_queue_registry:{sorted(reg_set)}:"
+                f"matched_svc={matched_svc}"
+            )
+            unexpected_rq.append(w)
+            continue
+
+        w["queue_resolution_source"] = "unresolved_empty_queues"
+        w["hash_queues_missing_reconciled"] = False
+        w["reason"] = "missing_both_hash_and_registry_queues"
+        unexpected_rq.append(w)
+
+    return {
+        "short_rq": short_rq,
+        "long_rq": long_rq,
+        "unexpected_rq": unexpected_rq,
+        "service_meta": svc_meta,
+    }
 
 
 def _count_service_processes_in_container(
@@ -907,7 +1131,20 @@ def collect_pre_acceptance_runtime_snapshot(
             "cmd": cfg.get("Cmd") or [],
         }
 
+    daemon_proc_info: dict[str, dict[str, Any]] = {}
+    for svc in VERIFY_DAEMON_SERVICES:
+        if svc == "backend" or svc not in cids:
+            continue
+        daemon_proc_info[svc] = _count_service_processes_in_container(
+            cids[svc], svc, compose_env
+        )
+
     backend_db_rq: dict[str, Any] = {}
+    rq_cls: dict[str, Any] = _resolve_and_classify_rq_workers(
+        [],
+        service_process_info=daemon_proc_info,
+        cgroup_inspection=cgroup_inspection,
+    )
     if "backend" in cids:
         deadline = time.monotonic() + max(0.0, float(worker_registration_wait_sec))
         while True:
@@ -939,24 +1176,30 @@ def collect_pre_acceptance_runtime_snapshot(
                     backend_db_rq = json.loads(markers[-1])
             rq_list = list(backend_db_rq.get("rq_workers") or [])
             be_rt = backend_db_rq.get("backend_runtime") or {}
+            rq_cls = _resolve_and_classify_rq_workers(
+                rq_list,
+                service_process_info=daemon_proc_info,
+                cgroup_inspection=cgroup_inspection,
+            )
             if (
-                len(rq_list) >= 2
+                len(rq_cls["short_rq"]) == 1
+                and len(rq_cls["long_rq"]) == 1
+                and len(rq_cls["unexpected_rq"]) == 0
                 and int(be_rt.get("live_gunicorn_worker_count") or 0) == exp_gw
             ) or time.monotonic() >= deadline:
                 break
             time.sleep(1.0)
+            for rq_svc in ("queue-short", "queue-long"):
+                if rq_svc in cids:
+                    daemon_proc_info[rq_svc] = _count_service_processes_in_container(
+                        cids[rq_svc], rq_svc, compose_env
+                    )
 
     rq_workers = list(backend_db_rq.get("rq_workers") or [])
-    short_rq = [
-        w
-        for w in rq_workers
-        if isinstance(w, dict) and w.get("normalized_queues") == ["short", "default"]
-    ]
-    long_rq = [
-        w
-        for w in rq_workers
-        if isinstance(w, dict) and w.get("normalized_queues") == ["long"]
-    ]
+    short_rq = rq_cls["short_rq"]
+    long_rq = rq_cls["long_rq"]
+    unexpected_rq = rq_cls["unexpected_rq"]
+    rq_svc_meta = rq_cls["service_meta"]
 
     service_worker_inspection: dict[str, dict[str, Any]] = {}
     if "backend_runtime" in backend_db_rq:
@@ -969,7 +1212,7 @@ def collect_pre_acceptance_runtime_snapshot(
     for svc in VERIFY_DAEMON_SERVICES:
         if svc == "backend" or svc not in cids:
             continue
-        p_info = _count_service_processes_in_container(cids[svc], svc, compose_env)
+        p_info = daemon_proc_info[svc]
         entry: dict[str, Any] = {
             "worker_model": "rq_worker"
             if svc in ("queue-short", "queue-long")
@@ -979,9 +1222,23 @@ def collect_pre_acceptance_runtime_snapshot(
         if svc == "queue-short":
             entry["registered_rq_worker_count"] = len(short_rq)
             entry["registered_rq_workers"] = short_rq
+            entry["expected_queues"] = rq_svc_meta[svc]["expected_queues"]
+            entry["live_cmdline_queues"] = rq_svc_meta[svc]["live_cmdline_queues"]
+            entry["container_cmd_queues"] = rq_svc_meta[svc]["container_cmd_queues"]
+            entry["config_queue_mismatch"] = rq_svc_meta[svc]["config_queue_mismatch"]
+            entry["hash_queues_missing_reconciled_count"] = sum(
+                1 for w in short_rq if w.get("hash_queues_missing_reconciled")
+            )
         elif svc == "queue-long":
             entry["registered_rq_worker_count"] = len(long_rq)
             entry["registered_rq_workers"] = long_rq
+            entry["expected_queues"] = rq_svc_meta[svc]["expected_queues"]
+            entry["live_cmdline_queues"] = rq_svc_meta[svc]["live_cmdline_queues"]
+            entry["container_cmd_queues"] = rq_svc_meta[svc]["container_cmd_queues"]
+            entry["config_queue_mismatch"] = rq_svc_meta[svc]["config_queue_mismatch"]
+            entry["hash_queues_missing_reconciled_count"] = sum(
+                1 for w in long_rq if w.get("hash_queues_missing_reconciled")
+            )
         service_worker_inspection[svc] = entry
 
     return {
@@ -1006,6 +1263,8 @@ def collect_pre_acceptance_runtime_snapshot(
         "service_worker_inspection": service_worker_inspection,
         "mariadb_variables": backend_db_rq.get("mariadb_variables") or {},
         "rq_workers": rq_workers,
+        "rq_workers_by_queue": backend_db_rq.get("rq_workers_by_queue") or {},
+        "unexpected_rq_workers": unexpected_rq,
     }
 
 
@@ -1161,10 +1420,54 @@ def verify_declared_vs_runtime_config_snapshot(
             details={"backend_worker_inspection": be_w},
         )
 
-    # Check dedicated RQ workers (queue-short = 1, queue-long = 1) and daemon processes
+    # Check dedicated RQ workers (queue-short = 1, queue-long = 1), exact per-queue binding,
+    # zero extra/wrong-queue workers, and daemon processes (strictly fail-closed).
+    unexpected_rq = snapshot.get("unexpected_rq_workers") or []
+    if unexpected_rq:
+        raise RuntimeConfigVerificationError(
+            "RUNTIME_WORKER_COUNT_MISMATCH",
+            f"Unexpected or wrong-queue RQ worker(s) detected: {unexpected_rq}",
+            details={"unexpected_rq_workers": unexpected_rq},
+        )
+
+    raw_rq_list = snapshot.get("rq_workers")
+    if isinstance(raw_rq_list, list) and raw_rq_list:
+        rechecked = _resolve_and_classify_rq_workers(
+            raw_rq_list,
+            service_process_info=workers,
+            cgroup_inspection=cgroups,
+        )
+        if rechecked["unexpected_rq"]:
+            raise RuntimeConfigVerificationError(
+                "RUNTIME_WORKER_COUNT_MISMATCH",
+                f"RQ worker queue verification rejected worker(s): {rechecked['unexpected_rq']}",
+                details={"unexpected_rq_workers": rechecked["unexpected_rq"]},
+            )
+        if len(rechecked["short_rq"]) != 1:
+            raise RuntimeConfigVerificationError(
+                "RUNTIME_WORKER_COUNT_MISMATCH",
+                f"queue-short expected exactly 1 verified RQ worker (short,default), got {len(rechecked['short_rq'])}: {rechecked['short_rq']}",
+                details={"short_rq_workers": rechecked["short_rq"]},
+            )
+        if len(rechecked["long_rq"]) != 1:
+            raise RuntimeConfigVerificationError(
+                "RUNTIME_WORKER_COUNT_MISMATCH",
+                f"queue-long expected exactly 1 verified RQ worker (long), got {len(rechecked['long_rq'])}: {rechecked['long_rq']}",
+                details={"long_rq_workers": rechecked["long_rq"]},
+            )
+        for rq_svc in ("queue-short", "queue-long"):
+            if rechecked["service_meta"][rq_svc]["config_queue_mismatch"]:
+                raise RuntimeConfigVerificationError(
+                    "RUNTIME_WORKER_COUNT_MISMATCH",
+                    f"{rq_svc} live/configured --queue binding mismatch: {rechecked['service_meta'][rq_svc]}",
+                    details={"service": rq_svc, "queue_meta": rechecked["service_meta"][rq_svc]},
+                )
+
     qs_w = workers["queue-short"]
     if (
-        int(qs_w.get("registered_rq_worker_count") or 0) != 1
+        not bool(qs_w.get("probe_ok", True))
+        or bool(qs_w.get("config_queue_mismatch"))
+        or int(qs_w.get("registered_rq_worker_count") or 0) != 1
         or int(qs_w.get("live_process_count") or 0) < 1
     ):
         raise RuntimeConfigVerificationError(
@@ -1175,7 +1478,9 @@ def verify_declared_vs_runtime_config_snapshot(
 
     ql_w = workers["queue-long"]
     if (
-        int(ql_w.get("registered_rq_worker_count") or 0) != 1
+        not bool(ql_w.get("probe_ok", True))
+        or bool(ql_w.get("config_queue_mismatch"))
+        or int(ql_w.get("registered_rq_worker_count") or 0) != 1
         or int(ql_w.get("live_process_count") or 0) < 1
     ):
         raise RuntimeConfigVerificationError(

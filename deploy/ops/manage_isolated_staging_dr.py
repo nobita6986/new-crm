@@ -10821,8 +10821,11 @@ def _validate_premeasurement_g18_diag_report(
 HISTORICAL_23FD5E4_BENCHMARK_RUNNER_SHA256 = (
     "8585a63bcdff94e78c60ddc6136d54af5c3b9cf807b806b2cd3ed03558e89837"
 )
-LOCKED_P4_BENCHMARK_RUNNER_SHA256 = (
+HISTORICAL_8C9A59E_BENCHMARK_RUNNER_SHA256 = (
     "5283a0fdfec6d4bf2608aaf3d053fd060c9f811962b04582d934ae6f785044d2"
+)
+LOCKED_P4_BENCHMARK_RUNNER_SHA256 = (
+    "d8e5876365dbb08a453dcc63dcddf50d7f4f1feaed0e2c22f247b39e4aa151ed"
 )
 
 
@@ -13201,15 +13204,23 @@ def build_t1b_focused_comparison_table_vs_23fd5e4(
         else None
     )
 
-    b_g18 = json.loads(
-        BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes()
-        .replace(b"\r\n", b"\n")
-        .decode("utf-8")
+    b_g18 = (
+        json.loads(
+            BASELINE_23FD5E4_G18_RAW_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        if BASELINE_23FD5E4_G18_RAW_JSON_PATH.is_file()
+        else {}
     )
-    b_slo = json.loads(
-        BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.read_bytes()
-        .replace(b"\r\n", b"\n")
-        .decode("utf-8")
+    b_slo = (
+        json.loads(
+            BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.read_bytes()
+            .replace(b"\r\n", b"\n")
+            .decode("utf-8")
+        )
+        if BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH.is_file()
+        else {}
     )
     b_dom = b_g18.get("s1_domain_and_database_benchmark") or {}
     a_dom = after_g18_doc.get("s1_domain_and_database_benchmark") or {}
@@ -14078,26 +14089,41 @@ def build_baseline_602eb0e_before_after_comparison(
         after_s1_slo_eval=after_s1_slo_eval,
         resolved_profile=str(resolved_profile or BASELINE_602EB0E_RESOURCE_PROFILE),
     )
+    b602_raw_exists = BASELINE_602EB0E_G18_RAW_JSON_PATH.is_file()
+    b602_slo_exists = BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.is_file()
+    b602_missing_files: list[str] = []
+    if not b602_raw_exists:
+        b602_missing_files.append(
+            "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/06-g18-official-s1-benchmark-raw.json"
+        )
+    if not b602_slo_exists:
+        b602_missing_files.append(
+            "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/08c-evaluate-s1-slo-35-rules.json"
+        )
+    b602_raw_verified = bool(
+        b602_raw_exists
+        and hashlib.sha256(
+            BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        == BASELINE_602EB0E_G18_RAW_SHA256
+    )
+    b602_slo_verified = bool(
+        b602_slo_exists
+        and hashlib.sha256(
+            BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        == BASELINE_602EB0E_SLO_35_EVAL_SHA256
+    )
     return {
         "schema_version": "cskh-p4-baseline-602eb0e-before-after-v1",
         "comparison_mode": "official_g18_s1_full_benchmark",
         "latest_vps_baseline_commit_sha": BASELINE_602EB0E_COMMIT_SHA,
         "latest_vps_baseline_candidate_digest": BASELINE_602EB0E_CANDIDATE_DIGEST,
         "latest_baseline_raw_json": "deploy/ops/evidence/p4-g18-acceptance-d139f4a8-capped-20261117/06-g18-official-s1-benchmark-raw.json",
-        "latest_baseline_sha256_verified": (
-            hashlib.sha256(
-                BASELINE_602EB0E_G18_RAW_JSON_PATH.read_bytes().replace(b"\r\n", b"\n")
-            ).hexdigest()
-            == BASELINE_602EB0E_G18_RAW_SHA256
-        ),
-        "latest_baseline_slo_35_eval_sha256_verified": (
-            hashlib.sha256(
-                BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH.read_bytes().replace(
-                    b"\r\n", b"\n"
-                )
-            ).hexdigest()
-            == BASELINE_602EB0E_SLO_35_EVAL_SHA256
-        ),
+        "latest_baseline_available": bool(b602_raw_exists and b602_slo_exists),
+        "latest_baseline_missing_files": b602_missing_files,
+        "latest_baseline_sha256_verified": b602_raw_verified,
+        "latest_baseline_slo_35_eval_sha256_verified": b602_slo_verified,
         "historical_vps_baseline_commit_sha": BASELINE_23FD5E4_COMMIT_SHA,
         "historical_23fd5e4_sha256_verified": vs_hist_23["baseline_sha256_verified"],
         "configuration_parity": vs_602["configuration_parity"],

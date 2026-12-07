@@ -928,6 +928,188 @@ class TestG18PreflightAndReconcile(unittest.TestCase):
         self.assertTrue(res_cfg_v14_pass["configuration_matches"])
         self.assertEqual(res_cfg_v14_pass["configuration_validation_errors"], [])
 
+    def test_runner_sha256_locked_in_sync_with_disk_and_ab_evaluator(self) -> None:
+        import evaluate_vps_ab_and_g18 as ab_eval
+
+        runner_path = RELEASE_DIR / "benchmark_p4_isolated.py"
+        actual_sha = hashlib.sha256(
+            runner_path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        self.assertEqual(misd.LOCKED_P4_BENCHMARK_RUNNER_SHA256, actual_sha)
+        self.assertEqual(ab_eval.LOCKED_RUNNER_SHA256, actual_sha)
+
+    def test_bug3_missing_602eb0e_baseline_files_never_crash_wrapper_and_preserve_status_and_evidence(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            missing_dir = td_path / "nonexistent-baseline-evidence"
+            missing_602_raw = missing_dir / "06-g18-official-s1-benchmark-raw.json"
+            missing_602_slo = missing_dir / "08c-evaluate-s1-slo-35-rules.json"
+            missing_23_raw = missing_dir / "23-06-g18-official-s1-benchmark-raw.json"
+            missing_23_slo = missing_dir / "23-08c-evaluate-s1-slo-35-rules.json"
+
+            passing_rep = _make_passing_s1_slo_v1_report(
+                profile="staging_vps_capped", digest=CANDIDATE_B0089DD3_DIGEST
+            )
+            failed_exec_rep = {
+                "schema_version": "cskh-p4-isolated-benchmark-v2",
+                "status": "EXECUTION_ERROR",
+                "failed_stage": "pre_acceptance_runtime_config_verification",
+                "error_code": "RUNTIME_WORKER_COUNT_MISMATCH",
+                "error_message": "simulated runtime mismatch",
+                "app_image_tested": CANDIDATE_B0089DD3_DIGEST,
+                "resource_profile": "staging_vps_capped",
+                "config_spec_sha256": CONFIG_B_SHA256,
+            }
+
+            with (
+                mock.patch.object(
+                    misd, "BASELINE_602EB0E_G18_RAW_JSON_PATH", missing_602_raw
+                ),
+                mock.patch.object(
+                    misd, "BASELINE_602EB0E_SLO_35_EVAL_JSON_PATH", missing_602_slo
+                ),
+                mock.patch.object(
+                    misd, "BASELINE_23FD5E4_G18_RAW_JSON_PATH", missing_23_raw
+                ),
+                mock.patch.object(
+                    misd, "BASELINE_23FD5E4_SLO_35_EVAL_JSON_PATH", missing_23_slo
+                ),
+            ):
+                cmp_602 = misd.build_baseline_602eb0e_before_after_comparison(
+                    passing_rep, resolved_profile="staging_vps_capped"
+                )
+                self.assertFalse(cmp_602["latest_baseline_available"])
+                self.assertFalse(cmp_602["latest_baseline_sha256_verified"])
+                self.assertFalse(cmp_602["latest_baseline_slo_35_eval_sha256_verified"])
+                self.assertEqual(len(cmp_602["latest_baseline_missing_files"]), 2)
+
+                tbl_23 = misd.build_t1b_focused_comparison_table_vs_23fd5e4(
+                    passing_rep, resolved_profile="staging_vps_capped"
+                )
+                self.assertEqual(
+                    tbl_23["after_candidate_digest"], CANDIDATE_B0089DD3_DIGEST
+                )
+
+                # End-to-end `run-staging-vps-g18` CLI when baseline 602eb0e is missing:
+                # 1) Failing benchmark (rc=1 -> CLI rc=2) still persists enriched summary + stdout JSON
+                # 2) Passing benchmark (rc=0 -> CLI rc=0) still persists enriched summary + stdout JSON
+                vps_receipts, t1c_doc, owner_doc = (
+                    _make_valid_vps_receipts_and_approvals(
+                        profile="staging_vps_capped", digest=CANDIDATE_B0089DD3_DIGEST
+                    )
+                )
+                receipts_dir = td_path / "receipts"
+                receipts_dir.mkdir()
+                file_map = {
+                    "summary": "vps-g03-g05-summary.json",
+                    "readonly_vps_preflight": "readonly-vps-preflight.json",
+                    "candidate_pull_inspect_receipt": "candidate-registry-pull-inspect-receipt.json",
+                    "runtime_isolation_audit_g03": "staging-dr-runtime-isolation-audit.json",
+                    "https_wss_smoke_g05": "https-wss-smoke-receipt.json",
+                    "live_preservation_before_after": "live-preservation-before-after.json",
+                }
+                for rk, rfname in file_map.items():
+                    (receipts_dir / rfname).write_text(
+                        json.dumps(vps_receipts[rk]), encoding="utf-8"
+                    )
+                (receipts_dir / "t1c-candidate-confirmation-receipt.json").write_text(
+                    json.dumps(t1c_doc), encoding="utf-8"
+                )
+                owner_path = td_path / "owner-approval.json"
+                owner_path.write_text(json.dumps(owner_doc), encoding="utf-8")
+
+                for label, payload, bench_rc, exp_cli_rc, exp_status in (
+                    (
+                        "fail",
+                        failed_exec_rep,
+                        1,
+                        2,
+                        "FAIL_MISSING_MEASUREMENTS",
+                    ),
+                    (
+                        "pass",
+                        passing_rep,
+                        0,
+                        0,
+                        "PASS",
+                    ),
+                ):
+                    bench_out = td_path / f"bench-{label}.json"
+                    rec_out = td_path / f"rec-{label}.json"
+
+                    def _fake_bench_run(cmd, *args, _pl=payload, _rc=bench_rc, _bo=bench_out, **kwargs):
+                        _bo.write_text(json.dumps(_pl), encoding="utf-8")
+                        return SimpleNamespace(returncode=_rc, stdout="", stderr="bench stderr\n")
+
+                    fake_live_snap = {
+                        "status": "CAPTURED",
+                        "project_name": "crm-cskh-vps-staging",
+                        "all_running": True,
+                        "container_count": 10,
+                        "containers": [],
+                    }
+                    fake_live_cmp = {
+                        "status": "PASS",
+                        "zero_live_mutation": True,
+                        "deltas": [],
+                    }
+                    buf = io.StringIO()
+                    with (
+                        mock.patch.object(
+                            misd, "run_sub", side_effect=_fake_bench_run
+                        ),
+                        mock.patch.object(
+                            misd,
+                            "capture_readonly_live_stack_snapshot",
+                            return_value=fake_live_snap,
+                        ),
+                        mock.patch.object(
+                            misd,
+                            "compare_live_stack_preservation",
+                            return_value=fake_live_cmp,
+                        ),
+                        redirect_stdout(buf),
+                    ):
+                        cli_rc = misd.main(
+                            [
+                                "run-staging-vps-g18",
+                                "--vps-receipt-dir",
+                                str(receipts_dir),
+                                "--expected-digest",
+                                CANDIDATE_B0089DD3_DIGEST,
+                                "--target-config-profile",
+                                "staging_vps_capped",
+                                "--thresholds-json",
+                                str(SLO_SPEC_PATH),
+                                "--owner-approval-json",
+                                str(owner_path),
+                                "--t1c-confirmation-json",
+                                str(receipts_dir / "t1c-candidate-confirmation-receipt.json"),
+                                "--benchmark-out",
+                                str(bench_out),
+                                "--reconcile-out",
+                                str(rec_out),
+                            ]
+                        )
+                    self.assertEqual(cli_rc, exp_cli_rc, label)
+                    stdout_doc = json.loads(buf.getvalue())
+                    saved_doc = json.loads(rec_out.read_text(encoding="utf-8"))
+                    for doc in (stdout_doc, saved_doc):
+                        self.assertEqual(doc["status"], exp_status)
+                        self.assertTrue(doc["benchmark_executed"])
+                        self.assertEqual(doc["benchmark_exit_code"], bench_rc)
+                        self.assertTrue(doc["benchmark_runner_sha256_verified"])
+                        self.assertEqual(
+                            doc["g18_live_preservation_before_after"]["status"], "PASS"
+                        )
+                        self.assertFalse(
+                            doc["baseline_602eb0e_before_after_comparison"][
+                                "latest_baseline_available"
+                            ]
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()
