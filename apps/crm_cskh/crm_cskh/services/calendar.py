@@ -79,9 +79,7 @@ def _validate_calendar_non_empty_cached(calendar: WorkingCalendarSpec) -> bool:
 		if sh.weekday < 0 or sh.weekday > 6:
 			raise InvalidCalendarError("Thứ trong tuần của ca làm việc không hợp lệ.")
 		if sh.start_seconds < 0 or sh.start_seconds >= 86400:
-			raise InvalidCalendarError(
-				"Giờ bắt đầu ca làm việc phải nằm trong khoảng 00:00:00..23:59:59."
-			)
+			raise InvalidCalendarError("Giờ bắt đầu ca làm việc phải nằm trong khoảng 00:00:00..23:59:59.")
 		if sh.end_seconds < 0 or sh.end_seconds > 86400:
 			raise InvalidCalendarError("Giờ kết thúc ca làm việc không hợp lệ.")
 		if sh.is_overnight or sh.end_seconds <= sh.start_seconds:

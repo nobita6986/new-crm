@@ -2218,66 +2218,66 @@ class _ScopeAccumulator:
 	"""Single-pass streaming KPI accumulator matching `_aggregate_bucket` + `_build_trend_series` bit-for-bit."""
 
 	__slots__ = (
-		"track_trend",
 		"assigned_iv_cnt",
-		"unique_assigned_wis",
 		"assigned_iv_ids",
+		"attempted_cnt",
+		"biz_latencies",
+		"breach_cnt",
+		"canceled_validly_cnt",
+		"cb_completed_num",
+		"complete_cnt",
+		"conn_iv_cnt",
+		"connected_cnt",
+		"connected_wis",
+		"converted_wis_cand",
+		"corrected_or_voided_cnt",
 		"cov_elig_cnt",
 		"cov_ok_cnt",
-		"tried_iv_cnt",
-		"conn_iv_cnt",
-		"dnc_ivs_cnt",
-		"inv_ivs_cnt",
-		"biz_latencies",
-		"wall_latencies",
-		"invalid_phone_wis",
-		"converted_wis_cand",
-		"fa_num",
-		"fa_den",
-		"wi_fa_flags",
-		"fu_num",
-		"fu_den",
-		"cb_completed_num",
-		"distinct_fu_tasks",
-		"resched_tasks",
-		"fc_num",
-		"fc_den",
-		"min_num",
-		"min_den",
-		"overdue_backlog_wis",
-		"open_fu_overdue_cnt",
-		"breach_cnt",
-		"waived_cnt",
-		"canceled_validly_cnt",
-		"unknown_ob_cnt",
-		"fallback_ob_wis",
-		"fallback_ob_ivs",
-		"attempted_cnt",
-		"connected_cnt",
-		"verified_cnt",
 		"disputed_cnt",
-		"complete_cnt",
-		"connected_wis",
-		"touched_wis",
-		"touched_intervals",
-		"raw_cnt",
-		"voided_cnt",
-		"corrected_or_voided_cnt",
-		"violated_intervals",
+		"distinct_fu_tasks",
+		"dnc_ivs_cnt",
+		"fa_den",
+		"fa_num",
+		"fallback_ob_ivs",
+		"fallback_ob_wis",
+		"fc_den",
+		"fc_num",
+		"fu_den",
+		"fu_num",
+		"inv_ivs_cnt",
+		"invalid_phone_wis",
+		"min_den",
+		"min_num",
+		"open_fu_overdue_cnt",
+		"overdue_backlog_wis",
 		"qa_rand_cnt",
 		"qa_rand_pass",
-		"qa_rand_pts_num",
 		"qa_rand_pts_den",
+		"qa_rand_pts_num",
 		"qa_targ_cnt",
 		"qa_targ_pass",
+		"raw_cnt",
+		"resched_tasks",
+		"touched_intervals",
+		"touched_wis",
 		"tr_att",
 		"tr_conn_att",
-		"tr_tried_iv",
 		"tr_conn_iv",
-		"tr_fa_num",
 		"tr_fa_den",
-		"tr_fu_num",
+		"tr_fa_num",
 		"tr_fu_den",
+		"tr_fu_num",
+		"tr_tried_iv",
+		"track_trend",
+		"tried_iv_cnt",
+		"unique_assigned_wis",
+		"unknown_ob_cnt",
+		"verified_cnt",
+		"violated_intervals",
+		"voided_cnt",
+		"waived_cnt",
+		"wall_latencies",
+		"wi_fa_flags",
 	)
 
 	def __init__(self, track_trend: bool = False) -> None:
@@ -2658,9 +2658,7 @@ class _ScopeAccumulator:
 				else None
 			)
 			conn_rate = (
-				round_half_up_2(Decimal(conn_iv_c * 100) / Decimal(tried_iv_c))
-				if tried_iv_c > 0
-				else None
+				round_half_up_2(Decimal(conn_iv_c * 100) / Decimal(tried_iv_c)) if tried_iv_c > 0 else None
 			)
 			series.append(
 				{
@@ -2751,16 +2749,12 @@ class _ScopeAccumulator:
 
 		conv_elig_wis = self.unique_assigned_wis - self.invalid_phone_wis
 		converted_wis_in_scope = self.converted_wis_cand & conv_elig_wis
-		conversion_rate = make_rate_metric(
-			"CONVERSION_RATE", len(converted_wis_in_scope), len(conv_elig_wis)
-		)
+		conversion_rate = make_rate_metric("CONVERSION_RATE", len(converted_wis_in_scope), len(conv_elig_wis))
 
 		valid_outcome_logging = make_rate_metric(
 			"VALID_OUTCOME_LOGGING_RATE", self.complete_cnt, self.attempted_cnt
 		)
-		correction_rate = make_rate_metric(
-			"CORRECTION_RATE", self.corrected_or_voided_cnt, self.raw_cnt
-		)
+		correction_rate = make_rate_metric("CORRECTION_RATE", self.corrected_or_voided_cnt, self.raw_cnt)
 		void_attempt_rate = make_rate_metric("VOID_ATTEMPT_RATE", self.voided_cnt, self.raw_cnt)
 
 		eval_interval_ids = self.assigned_iv_ids | self.touched_intervals
@@ -2769,9 +2763,7 @@ class _ScopeAccumulator:
 		dnc_compliance = make_rate_metric("DNC_COMPLIANCE_RATE", dnc_num, dnc_den)
 
 		overdue_backlog_metric = make_count_metric("OVERDUE_BACKLOG", len(self.overdue_backlog_wis))
-		open_followups_overdue_metric = make_count_metric(
-			"OPEN_FOLLOWUPS_OVERDUE", self.open_fu_overdue_cnt
-		)
+		open_followups_overdue_metric = make_count_metric("OPEN_FOLLOWUPS_OVERDUE", self.open_fu_overdue_cnt)
 		breach_count_metric = make_count_metric("SLA_BREACH_COUNT", self.breach_cnt)
 		sla_waiver_count_metric = make_count_metric("SLA_WAIVER_COUNT", self.waived_cnt)
 
@@ -3449,9 +3441,7 @@ def compute_period_snapshots(
 				iv_s = _fast_dt(ex_own_s or ex_ev_at)
 				iv_e = _fast_dt(ex_own_e) if ex_own_e else None
 				t_node, a_stat = (
-					(ex_team_raw, str(ex_attr_raw))
-					if ex_attr_raw
-					else _fast_team_as_of(ex_to_user, iv_s)
+					(ex_team_raw, str(ex_attr_raw)) if ex_attr_raw else _fast_team_as_of(ex_to_user, iv_s)
 				)
 				is_open = iv_s <= as_of_dt and (iv_e is None or iv_e > as_of_dt)
 				iv_meta_by_id[ex_name] = (iv_e, is_open, ex_to_user)
@@ -3691,9 +3681,7 @@ def compute_period_snapshots(
 					if eh_attr:
 						hist_team_map[eh_name] = (eh_team, str(eh_attr))
 					else:
-						hist_team_map[eh_name] = _fast_team_as_of(
-							eh_to_user, _fast_dt(eh_own_s or eh_ev_at)
-						)
+						hist_team_map[eh_name] = _fast_team_as_of(eh_to_user, _fast_dt(eh_own_s or eh_ev_at))
 
 	# Interval attempt summary maps computed during the single attempt streaming pass
 	min_asof_occ_by_iv: dict[str, datetime] = {}
@@ -3739,7 +3727,9 @@ def compute_period_snapshots(
 		eff_code = att_code
 		eff_note = att_note or ""
 		is_ca = bool(att_is_ca_raw) if isinstance(att_is_ca_raw, int) else bool(_fast_int(att_is_ca_raw))
-		is_conn = bool(att_is_conn_raw) if isinstance(att_is_conn_raw, int) else bool(_fast_int(att_is_conn_raw))
+		is_conn = (
+			bool(att_is_conn_raw) if isinstance(att_is_conn_raw, int) else bool(_fast_int(att_is_conn_raw))
+		)
 		is_dnc = bool(att_is_dnc_raw) if isinstance(att_is_dnc_raw, int) else bool(_fast_int(att_is_dnc_raw))
 		is_conv_flag = (
 			(bool(att_conv_raw) if isinstance(att_conv_raw, int) else bool(_fast_int(att_conv_raw)))
@@ -3844,8 +3834,10 @@ def compute_period_snapshots(
 			unknown_att_cnt += 1
 
 		if in_eff_window and not is_voided and is_ca:
-			has_note_ok = (not has_req_note_codes) or (eff_code_str not in requires_note_codes) or bool(
-				str(eff_note).strip()
+			has_note_ok = (
+				(not has_req_note_codes)
+				or (eff_code_str not in requires_note_codes)
+				or bool(str(eff_note).strip())
 			)
 			code_valid = (not has_valid_codes) or (eff_code_str in valid_outcome_codes)
 			channel_valid = bool(str(eff_chan or "").strip())
@@ -3969,7 +3961,9 @@ def compute_period_snapshots(
 		iv_meta = iv_meta_by_id.get(ob_iv_evt or "")
 		iv_end = iv_meta[0] if iv_meta is not None else None
 
-		if ob_status == "canceled_validly" and (not ob_closed_at_raw or _fast_dt(ob_closed_at_raw) <= as_of_dt):
+		if ob_status == "canceled_validly" and (
+			not ob_closed_at_raw or _fast_dt(ob_closed_at_raw) <= as_of_dt
+		):
 			as_of_status = "canceled_validly"
 			f_dt: datetime | None = None
 		elif ob_status == "waived" and (not ob_waived_at_raw or _fast_dt(ob_waived_at_raw) <= as_of_dt):
@@ -4213,9 +4207,7 @@ def compute_period_snapshots(
 						qr_status, qr_cohort, passed_int, qr_pts, qr_max
 					)
 				else:
-					_get_emp_unattr_acc(qr_staff).add_qa(
-						qr_status, qr_cohort, passed_int, qr_pts, qr_max
-					)
+					_get_emp_unattr_acc(qr_staff).add_qa(qr_status, qr_cohort, passed_int, qr_pts, qr_max)
 			if qr_camp:
 				_get_camp_acc(qr_camp).add_qa(qr_status, qr_cohort, passed_int, qr_pts, qr_max)
 
@@ -4294,7 +4286,9 @@ def compute_period_snapshots(
 
 	# 3. `employee` snapshots (reuse single-team slice directly; merge disjoint slices for transferred/unattributed staff)
 	for uid in all_emp_ids:
-		emp_team = user_primary_team.get(uid, "") or emp_last_iv_team.get(uid, "") or emp_last_ob_team.get(uid, "")
+		emp_team = (
+			user_primary_team.get(uid, "") or emp_last_iv_team.get(uid, "") or emp_last_ob_team.get(uid, "")
+		)
 		slices = emp_slices_by_uid.get(uid)
 		if not slices:
 			e_acc = _ScopeAccumulator(track_trend=False)

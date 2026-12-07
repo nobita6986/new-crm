@@ -673,7 +673,8 @@ class TestFG18Runner4x4CgroupSync(unittest.TestCase):
             )
             if (
                 handled is not None
-                and kwargs.get("input") == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
+                and kwargs.get("input")
+                == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
             ):
                 probe_calls["n"] += 1
                 if probe_calls["n"] == 1:
@@ -728,7 +729,8 @@ class TestFG18Runner4x4CgroupSync(unittest.TestCase):
             )
             if (
                 handled is not None
-                and kwargs.get("input") == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
+                and kwargs.get("input")
+                == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
             ):
                 payload = json.loads(
                     handled.stdout[len(g18_prof.RUNTIME_PROBE_MARKER) :]
@@ -874,7 +876,8 @@ class TestFG18Runner4x4CgroupSync(unittest.TestCase):
             )
             if (
                 handled is not None
-                and kwargs.get("input") == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
+                and kwargs.get("input")
+                == g18_prof.PRE_ACCEPTANCE_BACKEND_DB_RQ_PROBE_PY
             ):
                 rq_probe_calls["n"] += 1
                 if rq_probe_calls["n"] >= 2:
@@ -935,7 +938,9 @@ class TestFG18Runner4x4CgroupSync(unittest.TestCase):
                 return orig_collect(*args, **kwargs)
 
             with mock.patch.object(
-                bench, "collect_pre_acceptance_runtime_snapshot", side_effect=_fast_collect
+                bench,
+                "collect_pre_acceptance_runtime_snapshot",
+                side_effect=_fast_collect,
             ):
                 with self.assertRaises(bench.BenchmarkExecutionError) as ctx_deg:
                     bench.provision_and_execute_s1_benchmark(

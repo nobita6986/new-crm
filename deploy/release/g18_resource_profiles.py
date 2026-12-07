@@ -946,9 +946,7 @@ def _resolve_and_classify_rq_workers(
             continue
         w = dict(raw_w)
         hash_norm = [
-            str(q).strip()
-            for q in (w.get("normalized_queues") or [])
-            if str(q).strip()
+            str(q).strip() for q in (w.get("normalized_queues") or []) if str(q).strip()
         ]
         reg_norm = [
             str(q).strip()
@@ -989,7 +987,10 @@ def _resolve_and_classify_rq_workers(
                 if reg_set == set(exp_qs):
                     matched_svc = svc
                     break
-            if matched_svc is not None and svc_meta[matched_svc]["cross_check_eligible"]:
+            if (
+                matched_svc is not None
+                and svc_meta[matched_svc]["cross_check_eligible"]
+            ):
                 w["queue_resolution_source"] = "redis_queue_registry_cross_checked"
                 w["hash_queues_missing_reconciled"] = True
                 w["cross_check_verified"] = True
@@ -1460,7 +1461,10 @@ def verify_declared_vs_runtime_config_snapshot(
                 raise RuntimeConfigVerificationError(
                     "RUNTIME_WORKER_COUNT_MISMATCH",
                     f"{rq_svc} live/configured --queue binding mismatch: {rechecked['service_meta'][rq_svc]}",
-                    details={"service": rq_svc, "queue_meta": rechecked["service_meta"][rq_svc]},
+                    details={
+                        "service": rq_svc,
+                        "queue_meta": rechecked["service_meta"][rq_svc],
+                    },
                 )
 
     qs_w = workers["queue-short"]
