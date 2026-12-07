@@ -46,7 +46,13 @@ def _user_ancestor_nodes(user: str) -> list[str]:
 	return [n["name"] for n in snap["ordered"] if n["lft"] <= lft and n["rgt"] >= rgt]
 
 
-def leader_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
+def leader_authorized_work_item_sql(
+	user: str,
+	wi_alias: str = "wi",
+	*,
+	include_active: bool = True,
+	include_closed: bool = True,
+) -> str:
 	"""SQL predicate on `tabCSKH Work Item` `wi_alias` for a `Sales Manager` (`user`).
 
 	Grants read access when:
@@ -54,16 +60,30 @@ def leader_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
 	  2. `wi.status = 'closed'` and `wi.assigned_to is null`, the item was closed/worked by `user`'s team
 	     (or belongs to `user`'s private team campaign), AND the underlying `CRM Lead` has NOT moved to
 	     another team's active ownership, claim, or private queue (`L-23` / `SEC2-03`).
+
+	Optional `include_active` / `include_closed` flags allow callers with an already-known
+	`wi.status` filter to omit the logically impossible disjunct so MariaDB can use composite
+	`(assigned_to, status, next_action_due)` / `(status, owner_at_close, closed_at)` indexes
+	without evaluating redundant `OR` / correlated subqueries.
 	"""
 	bounds = _team_bounds(user)
 	if not bounds:
 		return f"`{wi_alias}`.`assigned_to` = {_escape(user)}"
+	if not include_active and not include_closed:
+		return "1=0"
 	lft_sql = _escape(bounds[0])
 	rgt_sql = _escape(bounds[1])
 	team_users_subq = (
 		f"(select `m`.`user` from `tabCRM Sales Hierarchy` `m` "
 		f"where `m`.`lft` >= {lft_sql} and `m`.`rgt` <= {rgt_sql} and `m`.`user` is not null)"
 	)
+	active_sql = (
+		f"(`{wi_alias}`.`status` in ('assigned', 'in_progress', 'on_hold') "
+		f"and `{wi_alias}`.`assigned_to` in {team_users_subq})"
+	)
+	if include_active and not include_closed:
+		return active_sql
+
 	team_nodes_subq = (
 		f"(select `n`.`name` from `tabCRM Sales Hierarchy` `n` "
 		f"where `n`.`lft` >= {lft_sql} and `n`.`rgt` <= {rgt_sql})"
@@ -104,10 +124,8 @@ def leader_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
 	else:
 		closed_affil_sql = legacy_closed_affil
 
-	return (
-		f"((`{wi_alias}`.`status` in ('assigned', 'in_progress', 'on_hold') "
-		f"and `{wi_alias}`.`assigned_to` in {team_users_subq}) "
-		f"or (`{wi_alias}`.`status` = 'closed' and `{wi_alias}`.`assigned_to` is null "
+	closed_sql = (
+		f"(`{wi_alias}`.`status` = 'closed' and `{wi_alias}`.`assigned_to` is null "
 		f"and not exists (select 1 from `tabCSKH Campaign` `c_for` "
 		f"where `c_for`.`name` = `{wi_alias}`.`campaign` "
 		f"and `c_for`.`team_scope` is not null and `c_for`.`team_scope` != '' "
@@ -126,11 +144,20 @@ def leader_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
 		f"and exists (select 1 from `tabCRM Lead` `l_for` "
 		f"where `l_for`.`name` = `{wi_alias}`.`lead` "
 		f"and (`l_for`.`lead_owner` is null or `l_for`.`lead_owner` in ('', 'Administrator') "
-		f"or `l_for`.`lead_owner` in {team_users_subq}))))"
+		f"or `l_for`.`lead_owner` in {team_users_subq})))"
 	)
+	if not include_active:
+		return closed_sql
+	return f"({active_sql} or {closed_sql})"
 
 
-def staff_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
+def staff_authorized_work_item_sql(
+	user: str,
+	wi_alias: str = "wi",
+	*,
+	include_active: bool = True,
+	include_closed: bool = True,
+) -> str:
 	"""SQL predicate on `tabCSKH Work Item` `wi_alias` for a `Sales User` (`user`).
 
 	Grants read access when:
@@ -140,7 +167,16 @@ def staff_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
 	     AND the underlying `CRM Lead` has NOT moved to any other user or active claim
 	     (`SEC2-07`, `F-P2-04`, `docs/api-contract-p2.md` §3).
 	"""
+	if not include_active and not include_closed:
+		return "1=0"
 	u_sql = _escape(user)
+	active_sql = (
+		f"(`{wi_alias}`.`status` in ('assigned', 'in_progress', 'on_hold') "
+		f"and `{wi_alias}`.`assigned_to` = {u_sql})"
+	)
+	if include_active and not include_closed:
+		return active_sql
+
 	if runtime_cache.has_column("CSKH Work Item", "owner_at_close"):
 		closed_owner_pred = (
 			f"(coalesce(nullif(`{wi_alias}`.`owner_at_close`, ''), `{wi_alias}`.`closed_by`) = {u_sql} "
@@ -148,10 +184,8 @@ def staff_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
 		)
 	else:
 		closed_owner_pred = f"`{wi_alias}`.`closed_by` = {u_sql}"
-	return (
-		f"((`{wi_alias}`.`status` in ('assigned', 'in_progress', 'on_hold') "
-		f"and `{wi_alias}`.`assigned_to` = {u_sql}) "
-		f"or (`{wi_alias}`.`status` = 'closed' and `{wi_alias}`.`assigned_to` is null "
+	closed_sql = (
+		f"(`{wi_alias}`.`status` = 'closed' and `{wi_alias}`.`assigned_to` is null "
 		f"and {closed_owner_pred} "
 		f"and not exists (select 1 from `tabCSKH Work Item` `wi_for` "
 		f"where `wi_for`.`lead` = `{wi_alias}`.`lead` "
@@ -162,8 +196,11 @@ def staff_authorized_work_item_sql(user: str, wi_alias: str = "wi") -> str:
 		f"and exists (select 1 from `tabCRM Lead` `l_for` "
 		f"where `l_for`.`name` = `{wi_alias}`.`lead` "
 		f"and (`l_for`.`lead_owner` is null "
-		f"or `l_for`.`lead_owner` in ('', 'Administrator', {u_sql})))))"
+		f"or `l_for`.`lead_owner` in ('', 'Administrator', {u_sql}))))"
 	)
+	if not include_active:
+		return closed_sql
+	return f"({active_sql} or {closed_sql})"
 
 
 def is_work_item_readable_for_workflow(work_item_doc_or_name, user: str | None = None) -> bool:
