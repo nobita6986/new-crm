@@ -1,0 +1,76 @@
+{
+  "schema_version": "cskh-image-inspect-v1",
+  "local_image_tag": "ghcr.io/nobita6986/crm-cskh:0.0.1-cand-d99c0bfbbccc",
+  "local_image_id": "sha256:361e8b1bd7d2ce4c1dd4fe037e806f3c09bfdfa0cd2b19598833436d2fbb1e22",
+  "repo_tags": [
+    "ghcr.io/nobita6986/crm-cskh:0.0.1-cand-d99c0bfbbccc"
+  ],
+  "repo_digests": [
+    "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3"
+  ],
+  "architecture": "amd64",
+  "os": "linux",
+  "size_bytes": 3213636190,
+  "user": "frappe",
+  "working_dir": "/home/frappe/frappe-bench",
+  "entrypoint": [
+    "/usr/local/bin/entrypoint.sh"
+  ],
+  "cmd": [
+    "start.sh"
+  ],
+  "volumes": [
+    "/home/frappe/frappe-bench/logs",
+    "/home/frappe/frappe-bench/sites"
+  ],
+  "labels": {
+    "io.cskh.apps_tree_sha": "846816fc6147489147b89b0c1f9df0233cb80630",
+    "io.cskh.baseline_main_sha": "467830195358b2431ac772486530ab935887a518",
+    "io.cskh.crm_cskh_tree_sha": "15a425d463fe221090ae527ed35435a57a5434c4",
+    "io.cskh.crm_sha": "0d3910b456ef4fb913e77b29db011b3debc4f778",
+    "io.cskh.crm_tag": "v1.87.0",
+    "io.cskh.frappe_docker_sha": "61d35da827ebc04d01b64c9e78385597ccebc9d8",
+    "io.cskh.frappe_sha": "53bae3ef2550ca96320f036f581446783cd11b72",
+    "io.cskh.frappe_tag": "v15.126.0",
+    "org.opencontainers.image.description": "CRM-CSKH immutable production image (Frappe + Frappe CRM + crm_cskh)",
+    "org.opencontainers.image.revision": "d99c0bfbbccc1b2f0dc751660e611e9e9b2a7ee8",
+    "org.opencontainers.image.source": "https://github.com/nobita6986/new-crm",
+    "org.opencontainers.image.title": "crm-cskh"
+  },
+  "rootfs_layers": [
+    "sha256:dd57f90311a2567b55ff22eeacff1602fd04ad7566e315957731359eab173b90",
+    "sha256:cd9a29aa43e014bda7a7815521ab51a3ababf2bceb4de66302701ac217ff26fb",
+    "sha256:961adfab8c074ba37b3fa0c54bb96911f8648a1788176a864bfb0750cfdef155",
+    "sha256:688ef2053b5da5e0048efd435dace328a25d5d4c8cb5e2cd1a7a92c697c586d5",
+    "sha256:758d7bf4c8c25eaa6879d2618491837cfa4ab3b1b05830a903883beda4f1d851",
+    "sha256:45f921537ae46e0b48e812a67a1d910e525d12714c0c0b1b9f9dba148f3c1c64",
+    "sha256:68b7ff900d358349f84a2383428ccf8b106473d08cabbd0b30c7e0df6042b14c",
+    "sha256:4d150769c4a2351aba81bad4f08783c7ebd48529d0c69e76b72a57709ec82481",
+    "sha256:8994212176f6f34df7fc2bc97ad8acb03b39d6c837c5c4a206c3ebcf2e827e89",
+    "sha256:f663b44f1ca2de34042f52f6e7b5987970a7aaf9c585121c4221307abc1352c5",
+    "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+    "sha256:c51fbc9801e685ebe2d2fd5a128fa0653ff6e094a61cba9a812124da4d40dd48",
+    "sha256:61649ac572da2712e591a62bc829151cc671f38b5e87307a01e4038b2848b097",
+    "sha256:b0cd61ce27c3417722186c67c2f698749b094bcec76b9c63235740c18b5cf904",
+    "sha256:1ebb05d0d62d1e1520703b7487888a39bfe111e3e0c63409044d67ea2d1e5812"
+  ],
+  "registry_verification": {
+    "status": "VERIFIED",
+    "approved_registry_repo_digest": "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3",
+    "blocker": null
+  },
+  "identifier_taxonomy": {
+    "local_image_id_class": "oci_image_config_sha256",
+    "local_image_id": "sha256:361e8b1bd7d2ce4c1dd4fe037e806f3c09bfdfa0cd2b19598833436d2fbb1e22",
+    "registry_manifest_digest_class": "oci_distribution_manifest_sha256",
+    "registry_manifest_digest": "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3",
+    "note": "local_image_id (OCI config JSON SHA-256) and registry_manifest_digest (OCI distribution manifest JSON SHA-256) hash different OCI objects of the same image and are never equal by specification; only compare same-class identifiers across stages, and never compare against unrelated live images."
+  },
+  "compose_handoff": {
+    "APP_IMAGE_for_remote_deploy": "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3",
+    "APP_IMAGE_for_local_isolated_smoke": "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3",
+    "LOCAL_TAG_REFERENCE": "ghcr.io/nobita6986/crm-cskh:0.0.1-cand-d99c0bfbbccc",
+    "PULL_POLICY_local": "never",
+    "PULL_POLICY_staging_prod": "always"
+  }
+}

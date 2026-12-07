@@ -1,0 +1,28 @@
+{
+  "schema_version": "cskh-p4-release-manifest-v1",
+  "release_id": "crm-cskh-20261207-001",
+  "environment_scope": "production_candidate",
+  "created_at_utc": "2026-12-07T13:19:19.640761+00:00",
+  "git_sha": "d99c0bfbbccc1b2f0dc751660e611e9e9b2a7ee8",
+  "apps_tree_sha": "846816fc6147489147b89b0c1f9df0233cb80630",
+  "crm_cskh_tree_sha": "15a425d463fe221090ae527ed35435a57a5434c4",
+  "frappe_framework_ref": "v15.126.0@53bae3ef2550ca96320f036f581446783cd11b72",
+  "frappe_crm_ref": "v1.87.0@0d3910b456ef4fb913e77b29db011b3debc4f778",
+  "crm_cskh_ref": "d99c0bfbbccc1b2f0dc751660e611e9e9b2a7ee8 (tree:15a425d463fe221090ae527ed35435a57a5434c4)",
+  "image": "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3",
+  "image_id": "sha256:361e8b1bd7d2ce4c1dd4fe037e806f3c09bfdfa0cd2b19598833436d2fbb1e22",
+  "migration_revision": "crm_cskh.patches.v6_0.marketing_crm_lifecycle",
+  "kpi_formula_version": "cskh-metrics-v2",
+  "previous_release_id": null,
+  "build_url": "https://github.com/nobita6986/new-crm/actions/runs/47825734847",
+  "test_report_url": "https://github.com/nobita6986/new-crm/actions/runs/47825734847",
+  "approved_by": [],
+  "artifacts": {
+    "build_manifest_sha256": "4629583805fcfb9480a0ce231759975439f38975d0741bed990061360da789ed",
+    "image_inspect_summary_sha256": "8e01e54331a711ce9409c340f4aab789d42e0261ef174b6eef6a967acdffd858",
+    "sbom_cyclonedx_sha256": "160afb2ec83745ea2951b450a3301b20b5b07745b39b61094bbd895b7cc7ec9f",
+    "security_scan_sha256": "57306224e89e6597c5ccc15b6c3a1563b730c489ce4cc5e0f19db17027f51c9e",
+    "sbom_spdx_sha256": "e811f0f4cdc1c9ce30c29d449d3fccd310fb86fddb6182a1ef7f3c1a814d733c",
+    "cve_exceptions_sha256": "2e00aa50e874968800238413568a691c8f21f33d2a29c41123ab475acac6eacd"
+  }
+}

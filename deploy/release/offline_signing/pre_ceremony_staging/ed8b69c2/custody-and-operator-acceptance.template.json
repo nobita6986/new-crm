@@ -1,0 +1,69 @@
+{
+  "schema_version": "cskh-p4-offline-signing-custody-acceptance-template-v1",
+  "target_executed_schema_version": "cskh-p4-offline-signing-custody-acceptance-v1",
+  "target_executed_filename": "custody-and-operator-acceptance.json",
+  "template_status": "UNEXECUTED_TEMPLATE_AWAITING_HUMAN_ROLE_CONFIRMATION",
+  "is_unexecuted_template": true,
+  "human_acceptance_confirmed": false,
+  "key_access_authorized_now": false,
+  "signing_authorized_now": false,
+  "deploy_to_staging": false,
+  "previous_b0089dd3_authorization_reused": false,
+  "candidate": {
+    "source_commit_sha": "d99c0bfbbccc1b2f0dc751660e611e9e9b2a7ee8",
+    "root_tree_sha": "443e311508c097f898d42125303ef12ad19d7e68",
+    "apps_tree_sha": "846816fc6147489147b89b0c1f9df0233cb80630",
+    "crm_cskh_tree_sha": "15a425d463fe221090ae527ed35435a57a5434c4",
+    "image": "ghcr.io/nobita6986/crm-cskh@sha256:ed8b69c25a96b6a6b07ab265db75ee79caa50847062c26e8deac53157df9f4e3",
+    "oci_config_image_id": "sha256:361e8b1bd7d2ce4c1dd4fe037e806f3c09bfdfa0cd2b19598833436d2fbb1e22",
+    "key_id": "cskh-prod-ed25519-20261119",
+    "official_public_key_der_spki_sha256": "b1ed6b9e26baa2ef6e415e96a99456d59020111c434c70a7bb73b96ca0627931",
+    "official_public_key_pem_sha256": "6354f031f1128495f06227e21a0afe9bdba7d33c6f42487841ba7e6b53edd308"
+  },
+  "proposed_release_metadata": {
+    "proposal_status": "PROPOSED",
+    "release_id": "crm-cskh-20261207-001",
+    "release_id_status": "PROPOSED",
+    "previous_release_id": null,
+    "previous_release_id_status": "PROPOSED",
+    "previous_release_id_basis": {
+      "repository": "nobita6986/new-crm",
+      "git_tags_count": 0,
+      "github_releases_count": 0,
+      "p4_release_workflow_runs_count": 0,
+      "p4_production_workflow_runs_count": 0,
+      "prior_production_promoted_signed_p4_release_exists": false,
+      "summary": "GitHub evidence records no release tags, GitHub Releases or P4 release/production workflow runs. Candidate b0089dd3 (crm-cskh-20261203-001) was officially signed and passed Verify-Only with deploy_to_staging=false. No promotion was recorded in this repository. Production history remains unresolved; no prior candidate authorizations apply to ed8b69c2.",
+      "prior_signed_p4_production_candidate_exists": true
+    },
+    "deploy_to_staging": false
+  },
+  "role_confirmation_fields_to_populate_by_human": {
+    "acceptance_id": null,
+    "human_acceptance_confirmed": false,
+    "custodian_identity": null,
+    "operator_identity": null,
+    "execution_host_principal": null,
+    "github_account_ownership_confirmed_by_human": false,
+    "key_custodian_role_confirmed": false,
+    "offline_signer_role_confirmed": false,
+    "accepted_at_utc": null,
+    "owner_approval_sha256": null,
+    "accepted_custody_mode": null
+  },
+  "custody_and_ceremony_obligations": {
+    "same_machine_acl_or_dpapi_is_independent_backup": false,
+    "retain_existing_key_material": true,
+    "authorize_delete_plaintext_release_signing_key": false,
+    "deploy_to_staging": false,
+    "mandatory_ceremony_controls": [
+      "Do not access release-signing.key or DPAPI store until new Owner/T0 decision and T1C pre-signing review are issued specifically for d99c0bfb / ed8b69c2.",
+      "Prior signing authorization for b0089dd3 is strictly non-transferable and does NOT authorize signing ed8b69c2.",
+      "Execute signing offline in a scrubbed environment with zero privileged env vars and zero network calls during signing.",
+      "Never print, copy, commit, or upload any private key material to logs, repository, or CI artifacts.",
+      "Record immediate SHA-256 checksums of release-manifest.json, release-manifest.json.sig, release-manifest.envelope.json, and ceremony-execution-receipt.json."
+    ]
+  },
+  "adr_amendment_document_id": "P4-ADR-03-AMENDMENT-ED8B69C2",
+  "adr_amendment_sha256": "10860410affdcacaa19c9d2e97e075ae5dbb4c06c27915de5736dd43a23462c5"
+}
