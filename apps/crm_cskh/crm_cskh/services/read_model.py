@@ -911,6 +911,10 @@ def list_work_items(
 	assignee: str | None = None,
 	owner_at_close: str | None = None,
 	closed_by: str | None = None,
+	source: str | None = None,
+	source_group: str | None = None,
+	source_detail: str | None = None,
+	source_mode: str | None = None,
 	search: str | None = None,
 	actor: str | None = None,
 	sort: str | None = None,
@@ -948,7 +952,7 @@ def list_work_items(
 	elif care_val in ("on_hold", "followup_due", "due_today", "followup_overdue"):
 		status_val = "on_hold"
 	elif care_val == "unassigned_pool":
-		status_val = "unassigned"
+		status_val = "queued"
 	elif care_val in ("do_not_contact", "dropped_early", "milestone_confirmed", "resigned_before_milestone"):
 		status_val = "all"
 	else:
@@ -965,6 +969,24 @@ def list_work_items(
 				"Tham số followup_filter chỉ chấp nhận overdue | today | upcoming | has_open | none."
 			)
 	search_val = parse_optional_str(search, "Tham số search không hợp lệ.")
+	src_val = parse_optional_str(source, "Tham số source không hợp lệ.")
+	src_group_val = parse_optional_str(source_group, "Tham số source_group không hợp lệ.")
+	src_detail_val = parse_optional_str(source_detail, "Tham số source_detail không hợp lệ.")
+	src_mode_val = (parse_optional_str(source_mode, "Tham số source_mode không hợp lệ.") or "cycle").lower()
+	if src_mode_val not in ("cycle", "original"):
+		raise InvalidRequest("Tham số source_mode chỉ chấp nhận 'cycle' hoặc 'original'.")
+
+	eff_src_group: str | None = None
+	eff_src_detail: str | None = None
+	if src_val or src_group_val or src_detail_val:
+		from crm_cskh.services import lead_sources
+
+		eff_src_group, eff_src_detail = lead_sources.parse_unified_source_filter(
+			source=src_val,
+			source_group=src_group_val,
+			source_detail=src_detail_val,
+			strict_group=True,
+		)
 
 	scope = reporting._scope(actor)
 	scope_label = "all" if scope["scope"] in ("system", "all") else scope["scope"]
@@ -994,6 +1016,10 @@ def list_work_items(
 				"assignee": assignee_val,
 				"owner_at_close": owner_close_val,
 				"closed_by": closed_by_val,
+				"source": src_val,
+				"source_group": eff_src_group,
+				"source_detail": eff_src_detail,
+				"source_mode": src_mode_val,
 			},
 			"as_of": now_dt,
 		}
@@ -1076,7 +1102,7 @@ def list_work_items(
 		else:
 			clauses.append("wi.status in ('assigned', 'in_progress') and coalesce(wi.attempt_count, 0) = 0")
 	elif care_val == "unassigned_pool":
-		clauses.append("wi.status = 'unassigned' and coalesce(nullif(wi.assigned_to, ''), '') = ''")
+		clauses.append("wi.status = 'queued' and coalesce(nullif(wi.assigned_to, ''), '') = ''")
 	elif care_val == "attempted":
 		clauses.append("coalesce(wi.attempt_count, 0) > 0")
 	elif care_val == "attempted_not_connected":
@@ -1193,6 +1219,36 @@ def list_work_items(
 	elif fu_val == "none":
 		clauses.append("wi.open_callback_task is null")
 
+	if eff_src_group:
+		if src_mode_val == "original":
+			if runtime_cache.has_column("CRM Lead", "cskh_initial_source_group"):
+				clauses.append("coalesce(nullif(l.cskh_initial_source_group, ''), 'other') = %s")
+				params.append(eff_src_group)
+			else:
+				clauses.append("1=0")
+		else:
+			if runtime_cache.has_column("CSKH Work Item", "cycle_source_group"):
+				clauses.append("coalesce(nullif(wi.cycle_source_group, ''), 'other') = %s")
+				params.append(eff_src_group)
+			else:
+				clauses.append("1=0")
+
+	if eff_src_detail:
+		if src_mode_val == "original":
+			if runtime_cache.has_column("CRM Lead", "cskh_initial_source_detail"):
+				orig_expr = "coalesce(nullif(l.cskh_initial_source_detail, ''), l.source, '')"
+			else:
+				orig_expr = "coalesce(l.source, '')"
+			clauses.append(f"(trim({orig_expr}) = %s or lower(trim({orig_expr})) = %s)")
+			params.extend([eff_src_detail, eff_src_detail.lower()])
+		else:
+			if runtime_cache.has_column("CSKH Work Item", "acquisition_channel"):
+				cyc_expr = "coalesce(wi.acquisition_channel, '')"
+				clauses.append(f"(trim({cyc_expr}) = %s or lower(trim({cyc_expr})) = %s)")
+				params.extend([eff_src_detail, eff_src_detail.lower()])
+			else:
+				clauses.append("1=0")
+
 	if search_val:
 		like = f"%{search_val}%"
 		digits = search_val.lstrip("0") if search_val.startswith("0") and search_val[1:].isdigit() else ""
@@ -1231,6 +1287,22 @@ def list_work_items(
 	dnc_col = "coalesce(l.cskh_do_not_contact, 0) as do_not_contact" if has_dnc else "0 as do_not_contact"
 	owner_close_select = (
 		"wi.owner_at_close as owner_at_close" if has_owner_close else "null as owner_at_close"
+	)
+	has_wi_src_grp = runtime_cache.has_column("CSKH Work Item", "cycle_source_group")
+	has_wi_acq = runtime_cache.has_column("CSKH Work Item", "acquisition_channel")
+	wi_src_sel = (
+		", wi.cycle_source_group as cycle_source_group" if has_wi_src_grp else ", null as cycle_source_group"
+	) + (", wi.acquisition_channel as cycle_source_detail" if has_wi_acq else ", null as cycle_source_detail")
+	has_lead_init_grp = runtime_cache.has_column("CRM Lead", "cskh_initial_source_group")
+	has_lead_init_det = runtime_cache.has_column("CRM Lead", "cskh_initial_source_detail")
+	lead_src_sel = (
+		", l.cskh_initial_source_group as initial_source_group"
+		if has_lead_init_grp
+		else ", null as initial_source_group"
+	) + (
+		", coalesce(nullif(l.cskh_initial_source_detail, ''), l.source) as initial_source_detail"
+		if has_lead_init_det
+		else ", l.source as initial_source_detail"
 	)
 	has_wi_stage = runtime_cache.has_column("CSKH Work Item", "worker_stage")
 	has_wi_legacy_7d = runtime_cache.has_column("CSKH Work Item", "legacy_7d_rule")
@@ -1284,11 +1356,11 @@ def list_work_items(
 		       wi.last_connected_at as last_connected_at,
 		       wi.open_callback_task as open_callback_task, wi.next_action_due as next_action_due,
 		       wi.closed_at as closed_at, wi.closed_by as closed_by, {owner_close_select},
-		       {wi_extra_sel},
+		       {wi_extra_sel}{wi_src_sel},
 		       c.title as campaign_title, c.code as campaign_code, {camp_extra_sel},
 		       l.lead_name as lead_name, l.first_name as first_name,
 		       l.mobile_no as mobile_no, l.source as source, l.status as lead_status,
-		       {lead_extra_sel},
+		       {lead_extra_sel}{lead_src_sel},
 		       {dnc_col}
 		from (
 		       select wi.name
@@ -1347,6 +1419,10 @@ def list_work_items(
 				"worker_tags": row.get("worker_tags") or "",
 				"source": row.source,
 				"source_type": row.get("source_type") or "company_assigned",
+				"cycle_source_group": row.get("cycle_source_group") or "",
+				"cycle_source_detail": row.get("cycle_source_detail") or "",
+				"initial_source_group": row.get("initial_source_group") or "",
+				"initial_source_detail": row.get("initial_source_detail") or row.source or "",
 				"lead_status": row.lead_status,
 				"campaign": row.campaign,
 				"campaign_title": row.campaign_title,
@@ -1443,6 +1519,10 @@ def list_work_items(
 			"assignee": assignee_val,
 			"owner_at_close": owner_close_val,
 			"closed_by": closed_by_val,
+			"source": src_val,
+			"source_group": eff_src_group,
+			"source_detail": eff_src_detail,
+			"source_mode": src_mode_val,
 		},
 		"as_of": now_dt,
 	}

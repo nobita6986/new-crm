@@ -39,7 +39,8 @@
 	let activeDrillSearch = ''
 	let pendingRestoredTeam = ''
 	let pendingRestoredStaff = ''
-	let pendingRestoredCampaign = ''
+	let pendingRestoredSource = ''
+	let overviewLeadSources = []
 
 	const dateFromInput = document.getElementById('mkt-date-from')
 	const dateToInput = document.getElementById('mkt-date-to')
@@ -47,7 +48,6 @@
 	const staffSelect = document.getElementById('mkt-filter-staff')
 	const sourceModeSelect = document.getElementById('mkt-filter-source-mode')
 	const sourceInput = document.getElementById('mkt-filter-source')
-	const campaignSelect = document.getElementById('mkt-filter-campaign')
 	const referrerInput = document.getElementById('mkt-filter-referrer')
 	const companyInput = document.getElementById('mkt-filter-company')
 
@@ -139,29 +139,107 @@
 			staff: (staffSelect && staffSelect.value) || pendingRestoredStaff || '',
 			source_mode: (sourceModeSelect && sourceModeSelect.value) || 'cycle',
 			source: srcVal,
-			campaign: (campaignSelect && campaignSelect.value) || pendingRestoredCampaign || '',
 			referrer: (referrerInput && referrerInput.value.trim()) || '',
 			receiving_company: (companyInput && companyInput.value.trim()) || '',
 		}
+	}
+
+	const FALLBACK_GROUP_FILTER_MAP = {
+		facebook_ads: 'facebook_ads',
+		'facebook ads': 'facebook_ads',
+		'quang cao facebook': 'facebook_ads',
+		tiktok_ads: 'tiktok_ads',
+		'tiktok ads': 'tiktok_ads',
+		'quang cao tiktok': 'tiktok_ads',
+		ctv_referral: 'ctv_referral',
+		'ctv gioi thieu': 'ctv_referral',
+		'cong tac vien ctv': 'ctv_referral',
+		'cong tac vien': 'ctv_referral',
+		resigned_recare: 'resigned_recare',
+		'cham soc lai nld da nghi': 'resigned_recare',
+		'nld cu cham lai': 'resigned_recare',
+		'lao dong da nghi cham lai': 'resigned_recare',
+		self_sourced: 'self_sourced',
+		'cskh tu khai thac': 'self_sourced',
+		'nguon tu khai thac': 'self_sourced',
+		'tu khai thac': 'self_sourced',
+		other: 'other',
+		'nguon khac': 'other',
+	}
+
+	function classifyOverviewSource(rawValue) {
+		if (window.cskhP2Api && typeof window.cskhP2Api.classifySourceFilter === 'function') {
+			return window.cskhP2Api.classifySourceFilter(rawValue, overviewLeadSources)
+		}
+		const clean = String(rawValue || '').trim()
+		if (!clean) {
+			return { kind: null, value: '', source: '', source_group: '', source_detail: '' }
+		}
+		const low = clean.toLowerCase()
+		if (FALLBACK_GROUP_FILTER_MAP[low]) {
+			const code = FALLBACK_GROUP_FILTER_MAP[low]
+			return { kind: 'group', value: code, source: code, source_group: code, source_detail: '' }
+		}
+		const folded = clean
+			.replace(/đ/g, 'd')
+			.replace(/Đ/g, 'D')
+			.normalize('NFKD')
+			.replace(/[\u0300-\u036f]/g, '')
+			.replace(/[^a-zA-Z0-9\s_]/g, ' ')
+			.toLowerCase()
+			.replace(/\s+/g, ' ')
+			.trim()
+		if (FALLBACK_GROUP_FILTER_MAP[folded]) {
+			const code = FALLBACK_GROUP_FILTER_MAP[folded]
+			return { kind: 'group', value: code, source: code, source_group: code, source_detail: '' }
+		}
+		for (let i = 0; i < overviewLeadSources.length; i += 1) {
+			const it = overviewLeadSources[i]
+			const nm = String((it && (it.source_name || it.name)) || '').trim()
+			if (nm && nm.toLowerCase() === low) {
+				if (it.is_default_group_source === true || it.is_default === true) {
+					const code = String(it.source_group || 'other').trim() || 'other'
+					return { kind: 'group', value: code, source: code, source_group: code, source_detail: '' }
+				}
+				return { kind: 'detail', value: nm, source: nm, source_group: '', source_detail: nm }
+			}
+		}
+		return { kind: 'detail', value: clean, source: clean, source_group: '', source_detail: clean }
 	}
 
 	function buildCanonicalFilterParams(rawFilters) {
 		const f = rawFilters || readOverviewFilters()
 		const srcMode = f.source_mode || 'cycle'
 		const srcVal = f.source || ''
-		return {
-			date_from: f.date_from || '',
-			date_to: f.date_to || '',
-			team: f.team || '',
-			staff: f.staff || '',
-			source_mode: srcMode,
-			source: srcVal,
-			cycle_source_group: srcMode === 'original' ? '' : srcVal,
-			initial_source_group: srcMode === 'original' ? srcVal : '',
-			campaign: f.campaign || '',
-			referrer: f.referrer || '',
-			receiving_company: f.receiving_company || '',
-		}
+		const srcFields =
+			window.cskhP2Api && typeof window.cskhP2Api.buildReportingSourceParams === 'function'
+				? window.cskhP2Api.buildReportingSourceParams(srcVal, srcMode, overviewLeadSources)
+				: (function () {
+						const cl = classifyOverviewSource(srcVal)
+						const grp = cl.kind === 'group' ? cl.source_group : ''
+						const det = cl.kind === 'detail' ? cl.source_detail : ''
+						return {
+							source_mode: srcMode,
+							source: cl.source,
+							source_group: grp,
+							source_detail: det,
+							cycle_source_group: srcMode === 'original' ? '' : grp,
+							cycle_source_detail: srcMode === 'original' ? '' : det,
+							initial_source_group: srcMode === 'original' ? grp : '',
+							initial_source_detail: srcMode === 'original' ? det : '',
+						}
+					})()
+		return Object.assign(
+			{
+				date_from: f.date_from || '',
+				date_to: f.date_to || '',
+				team: f.team || '',
+				staff: f.staff || '',
+				referrer: f.referrer || '',
+				receiving_company: f.receiving_company || '',
+			},
+			srcFields
+		)
 	}
 
 	function syncUrlSearchParams(stateObj) {
@@ -175,7 +253,6 @@
 				'staff',
 				'source_mode',
 				'source',
-				'campaign',
 				'referrer',
 				'receiving_company',
 				'drill_metric',
@@ -219,7 +296,6 @@
 			staff: '',
 			source_mode: 'cycle',
 			source: '',
-			campaign: '',
 			referrer: '',
 			receiving_company: '',
 			drill_metric: '',
@@ -247,12 +323,15 @@
 		if (dateToInput) dateToInput.value = saved.date_to || def30.date_to
 		if (sourceModeSelect && saved.source_mode) sourceModeSelect.value = saved.source_mode
 		if (sourceInput) sourceInput.value = saved.source || ''
-		if (quickSourceSelect) quickSourceSelect.value = saved.source || ''
+		pendingRestoredSource = saved.source || ''
+		if (quickSourceSelect) {
+			const clSaved = classifyOverviewSource(saved.source || '')
+			quickSourceSelect.value = clSaved.source || ''
+		}
 		if (referrerInput && saved.referrer) referrerInput.value = saved.referrer
 		if (companyInput && saved.receiving_company) companyInput.value = saved.receiving_company
 		pendingRestoredTeam = saved.team || ''
 		pendingRestoredStaff = saved.staff || ''
-		pendingRestoredCampaign = saved.campaign || ''
 		activeDrillMetric = saved.drill_metric || ''
 		activeDrillStaff = saved.drill_staff || ''
 		activeDrillLabel = saved.drill_label || ''
@@ -627,21 +706,101 @@
 			if (prevStaff) staffSelect.value = prevStaff
 			pendingRestoredStaff = ''
 		}
-		if (campaignSelect) {
-			const prevCamp = currentFilters.campaign || pendingRestoredCampaign || campaignSelect.value
-			cskh.clear(campaignSelect)
-			campaignSelect.appendChild(el('option', { value: '', text: t('All') }))
-			;(filterOptions.campaigns || []).forEach(function (cp) {
-				campaignSelect.appendChild(el('option', { value: cp.campaign, text: cp.title || cp.campaign }))
+		function hydrateQuickSourceAndDatalist(catalogRows) {
+			const mergedCatalog = []
+			const seenCat = {}
+			;[].concat(filterOptions.lead_sources || [], catalogRows || []).forEach(function (raw) {
+				if (!raw) return
+				const norm =
+					window.cskhP2Api && typeof window.cskhP2Api.normalizeLeadSource === 'function'
+						? window.cskhP2Api.normalizeLeadSource(raw)
+						: {
+								source_name: String(raw.source_name || raw.name || raw || '').trim(),
+								source_group: String(raw.source_group || 'other').trim() || 'other',
+								source_group_label:
+									raw.source_group_label_vi ||
+									raw.source_group_label ||
+									SOURCE_LABELS[raw.source_group] ||
+									'Nguồn khác',
+								is_default: Boolean(raw.is_default_group_source || raw.is_default),
+								is_default_group_source: Boolean(raw.is_default_group_source || raw.is_default),
+							}
+				if (!norm || !norm.source_name) return
+				const key = norm.source_name.toLowerCase()
+				if (seenCat[key]) return
+				seenCat[key] = true
+				mergedCatalog.push(norm)
 			})
-			if (prevCamp) campaignSelect.value = prevCamp
-			pendingRestoredCampaign = ''
+			overviewLeadSources = mergedCatalog
+
+			if (quickSourceSelect) {
+				const prevRaw =
+					(sourceInput && sourceInput.value.trim()) ||
+					quickSourceSelect.value ||
+					pendingRestoredSource ||
+					''
+				const prevCl = classifyOverviewSource(prevRaw)
+				const wantVal = prevCl.source || prevRaw
+				cskh.clear(quickSourceSelect)
+				quickSourceSelect.appendChild(el('option', { value: '', text: 'Tất cả nguồn khai thác' }))
+				const groupSpecs = [
+					['facebook_ads', 'Nguồn: Facebook Ads'],
+					['tiktok_ads', 'Nguồn: TikTok Ads'],
+					['ctv_referral', 'Nguồn: CTV giới thiệu'],
+					['resigned_recare', 'Nguồn: NLĐ cũ chăm lại'],
+					['self_sourced', 'Nguồn: CSKH tự khai thác'],
+					['other', 'Nguồn: Nguồn khác'],
+				]
+				const groupOptGroup = el('optgroup', { label: 'Nhóm nguồn báo cáo' })
+				groupSpecs.forEach(function (pair) {
+					groupOptGroup.appendChild(el('option', { value: pair[0], text: pair[1] }))
+				})
+				quickSourceSelect.appendChild(groupOptGroup)
+
+				const manualSources = mergedCatalog.filter(function (s) {
+					return !s.is_default && !s.is_default_group_source && classifyOverviewSource(s.source_name).kind === 'detail'
+				})
+				if (manualSources.length) {
+					const detailOptGroup = el('optgroup', { label: 'Nguồn khai thác chi tiết' })
+					manualSources.forEach(function (s) {
+						const grpLbl = SOURCE_LABELS[s.source_group] || s.source_group_label || 'Nguồn khác'
+						detailOptGroup.appendChild(
+							el('option', {
+								value: s.source_name,
+								text: s.source_name + ' (' + grpLbl + ')',
+							})
+						)
+					})
+					quickSourceSelect.appendChild(detailOptGroup)
+				}
+				if (wantVal) {
+					const exists = Array.prototype.some.call(quickSourceSelect.options || [], function (o) {
+						return o.value === wantVal
+					})
+					if (!exists) {
+						quickSourceSelect.appendChild(el('option', { value: wantVal, text: wantVal }))
+					}
+					quickSourceSelect.value = wantVal
+				}
+				pendingRestoredSource = ''
+			}
+
+			const srcList = document.getElementById('mkt-sources-datalist')
+			if (srcList) {
+				cskh.clear(srcList)
+				const seenSources = {}
+				;[].concat(filterOptions.sources || [], mergedCatalog.map(function (s) { return s.source_name })).forEach(function (s) {
+					if (!s || seenSources[String(s).toLowerCase()]) return
+					seenSources[String(s).toLowerCase()] = true
+					srcList.appendChild(el('option', { value: s }))
+				})
+			}
 		}
-		const srcList = document.getElementById('mkt-sources-datalist')
-		if (srcList) {
-			cskh.clear(srcList)
-			;(filterOptions.sources || []).forEach(function (s) {
-				srcList.appendChild(el('option', { value: s }))
+
+		hydrateQuickSourceAndDatalist([])
+		if (window.cskhP2Api && cskhP2Api.loadSourceCatalogSafe) {
+			cskhP2Api.loadSourceCatalogSafe().then(function (cat) {
+				hydrateQuickSourceAndDatalist((cat && cat.items) || [])
 			})
 		}
 		const refList = document.getElementById('mkt-referrers-datalist')
@@ -1526,7 +1685,7 @@
 				iconColor: '#d97706',
 				value: resignedRecare,
 				valClass: 'is-amber',
-				leftFoot: 'Mở chiến dịch gọi lại ↗',
+				leftFoot: 'Mở danh sách chăm lại ↗',
 				leftFootStyle: 'color: #b45309; font-weight: 600;',
 				rightFoot: '',
 				metricKey: 'resigned_before_milestone_in_period',
@@ -2230,6 +2389,9 @@
 		if (byMap.self_sourced && Number(byMap.self_sourced.cycles_opened || 0) > 0) {
 			canonicalSources.push(['self_sourced', 'CSKH tự khai thác'])
 		}
+		if (byMap.other && Number(byMap.other.cycles_opened || 0) > 0) {
+			canonicalSources.push(['other', 'Nguồn khác'])
+		}
 
 		const groups = canonicalSources.map(function (pair) {
 			const row = byMap[pair[0]] || {}
@@ -2823,7 +2985,7 @@
 				emptyBanner.hidden = hasMarketingCard
 				cskh.clear(emptyBanner)
 				let emptyDetail = t(
-					'You currently have zero assigned care work items and zero open callbacks. New worker records will appear here once assigned from a care campaign.'
+					'You currently have zero assigned care work items and zero open callbacks. New worker records will appear here once assigned.'
 				)
 				if (!caps.pii) {
 					emptyDetail = t(
@@ -2831,7 +2993,7 @@
 					)
 				} else if (caps.leader || caps.admin) {
 					emptyDetail = t(
-						'There are currently zero active care work items in this scope. Open the worker contact pool or care campaigns to distribute records.'
+						'There are currently zero active care work items in this scope. Open Customer pool or Assignment to distribute records by source.'
 					)
 				}
 				emptyBanner.appendChild(
@@ -3226,38 +3388,19 @@
 		sourceInput.addEventListener('change', function () {
 			if (!quickSourceSelect) return
 			const raw = sourceInput.value.trim()
-			const norm = raw
-				.normalize('NFD')
-				.replace(/[đĐ]/g, 'd')
-				.replace(/[\u0300-\u036f]/g, '')
-				.toLowerCase()
 			if (!raw) {
 				quickSourceSelect.value = ''
-			} else if (SOURCE_LABELS[raw]) {
-				quickSourceSelect.value = raw
-			} else if (norm.indexOf('facebook') !== -1 || norm === 'fb' || norm === 'fb ads') {
-				quickSourceSelect.value = 'facebook_ads'
-			} else if (norm.indexOf('tiktok') !== -1 || norm.indexOf('tik tok') !== -1) {
-				quickSourceSelect.value = 'tiktok_ads'
-			} else if (
-				norm.indexOf('ctv') !== -1 ||
-				norm.indexOf('cong tac vien') !== -1 ||
-				norm.indexOf('gioi thieu') !== -1
-			) {
-				quickSourceSelect.value = 'ctv_referral'
-			} else if (
-				norm.indexOf('cham soc lai') !== -1 ||
-				norm.indexOf('cham lai') !== -1 ||
-				norm.indexOf('nld cu') !== -1 ||
-				norm.indexOf('da nghi') !== -1 ||
-				norm.indexOf('recare') !== -1
-			) {
-				quickSourceSelect.value = 'resigned_recare'
-			} else if (norm.indexOf('tu khai thac') !== -1 || norm.indexOf('self') !== -1) {
-				quickSourceSelect.value = 'self_sourced'
-			} else {
-				quickSourceSelect.value = ''
+				return
 			}
+			const cl = classifyOverviewSource(raw)
+			const targetVal = cl.source || raw
+			const hasOption = Array.prototype.some.call(quickSourceSelect.options || [], function (o) {
+				return o.value === targetVal
+			})
+			if (!hasOption && cl.kind === 'detail') {
+				quickSourceSelect.appendChild(el('option', { value: targetVal, text: targetVal }))
+			}
+			quickSourceSelect.value = hasOption || cl.kind === 'detail' ? targetVal : ''
 		})
 	}
 
@@ -3277,7 +3420,6 @@
 			if (sourceModeSelect) sourceModeSelect.value = 'cycle'
 			if (sourceInput) sourceInput.value = ''
 			if (quickSourceSelect) quickSourceSelect.value = ''
-			if (campaignSelect) campaignSelect.value = ''
 			if (referrerInput) referrerInput.value = ''
 			if (companyInput) companyInput.value = ''
 			activeDrillMetric = ''
@@ -3295,7 +3437,6 @@
 		teamSelect,
 		staffSelect,
 		sourceModeSelect,
-		campaignSelect,
 	].forEach(function (ctrl) {
 		if (!ctrl) return
 		ctrl.addEventListener('change', function () {

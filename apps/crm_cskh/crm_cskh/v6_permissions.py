@@ -135,6 +135,29 @@ def catalog_has_permission(doc, ptype: str = "read", user: str | None = None, **
 	return False
 
 
+def lead_source_query_conditions(user: str | None = None, **kwargs) -> str:
+	"""Safe catalog read scope on `CRM Lead Source` for Admin, Leader, Staff, and BOD (`0 PII`)."""
+	user = user or frappe.session.user
+	if not user or user == "Guest":
+		return "1=0"
+	if _is_v6_admin(user) or _is_leader(user) or _is_staff(user) or ROLE_BOD in _roles(user):
+		return ""
+	return "1=0"
+
+
+def lead_source_has_permission(doc, ptype: str = "read", user: str | None = None, **kwargs):
+	"""Read for Admin/Leader/Staff/BOD; write strictly gated by `can_manage_catalog` (`System Manager` or `CSKH CRM Admin`)."""
+	user = user or frappe.session.user
+	if not user or user == "Guest":
+		return False
+	eff_ptype = (ptype or "read").lower()
+	if eff_ptype in WRITE_PTYPES or eff_ptype not in READ_PTYPES:
+		return None if (_is_v6_admin(user) or is_v6_write_authorized()) else False
+	if _is_v6_admin(user) or _is_leader(user) or _is_staff(user) or ROLE_BOD in _roles(user):
+		return None
+	return False
+
+
 def worker_phone_query_conditions(user: str | None = None, **kwargs) -> str:
 	user = user or frappe.session.user
 	if _is_v6_admin(user):

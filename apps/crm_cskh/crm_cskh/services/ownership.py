@@ -340,6 +340,8 @@ def _capacity_limit(campaign, user):
 def _require_campaign_target_eligibility(campaign, target_user):
 	"""Enforce campaign status, `team_scope` subtree, latest rule state, and capacity (P1 7.1, 7.2, 7.6)."""
 	target_user = _require_target_eligibility(target_user)
+	if not campaign:
+		return target_user
 	campaign_doc = frappe.db.get_value(
 		"CSKH Campaign",
 		campaign,
@@ -665,7 +667,7 @@ def assign(work_item, target_user, actor=None, reason=None, request_id=None, dis
 		["work_item", "campaign"],
 		as_dict=True,
 	)
-	if claim and (claim.work_item != work_item or claim.campaign != item.campaign):
+	if claim and (claim.work_item != work_item or (claim.campaign or None) != (item.campaign or None)):
 		raise Conflict(
 			"The customer already has an active claim.",
 			code="ALREADY_ASSIGNED",

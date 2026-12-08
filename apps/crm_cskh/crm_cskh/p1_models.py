@@ -150,12 +150,14 @@ def _validate_target_workdays(doc, *, prev=None, is_legacy: bool = False) -> Non
 			)
 
 
-def assert_campaign_allows_new_cycle(campaign_id: str | None) -> int:
+def assert_campaign_allows_new_cycle(campaign_id: str | None, *, allow_empty: bool = False) -> int:
 	"""Verify `campaign_id` exists, is not `Closed`, and meets `target_workdays >= 8` before opening a new cycle."""
 	from crm_cskh.services.errors import Conflict, InvalidRequest, NotFound
 
 	camp_key = str(campaign_id or "").strip()
 	if not camp_key:
+		if allow_empty:
+			return MIN_TARGET_WORKDAYS
 		raise InvalidRequest("Mã chiến dịch chăm sóc là bắt buộc.")
 	cols = ["name", "status"]
 	has_tw = frappe.db.has_column("CSKH Campaign", "target_workdays")
@@ -318,7 +320,7 @@ class ActiveClaim(Document):
 		item = frappe.db.get_value(
 			"CSKH Work Item", self.work_item, ["lead", "campaign", "status"], as_dict=True
 		)
-		if not item or item.lead != self.lead or item.campaign != self.campaign:
+		if not item or item.lead != self.lead or (item.campaign or None) != (self.campaign or None):
 			frappe.throw(_("The active claim must reference the same lead and campaign as its work item."))
 		if item.status not in ACTIVE_WORK_ITEM_STATES:
 			frappe.throw(_("Only an active work item may hold an active claim."))

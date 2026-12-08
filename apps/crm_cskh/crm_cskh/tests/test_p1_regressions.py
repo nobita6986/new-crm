@@ -3776,10 +3776,15 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 				filters=[["preview_json", "like", "%L29%"]],
 				user=self.bod_user,
 			)
-		# Permitted projection APIs continue to work for BOD:
+		# Permitted projection APIs continue to work for BOD with 0-PII/identifier & staff email redaction (M4-01):
 		bod_proj = distribution_api.get_run(run_id=fx["run_shared"])
-		self.assertEqual(bod_proj["run_id"], fx["run_shared"])
-		self.assertEqual(bod_proj["assigned"], {self.staff_a: 1, self.staff_c: 1})
+		self.assertIsNone(bod_proj["run_id"])
+		self.assertEqual(bod_proj["assigned"], {})
+		self.assertEqual(bod_proj["created"], 2)
+		self.assertEqual(bod_proj["assignee_count"], 2)
+		self.assertFalse(bod_proj["allow_pii"])
+		self.assertNotIn(self.staff_a, json.dumps(bod_proj, default=str))
+		self.assertNotIn(self.staff_c, json.dumps(bod_proj, default=str))
 		self.assertNotIn("preview_json", bod_proj)
 		self.assertNotIn("state_json", bod_proj)
 		self.assertEqual(dashboard_api.distribution(campaign=fx["camp_shared"])["scope"], "all")

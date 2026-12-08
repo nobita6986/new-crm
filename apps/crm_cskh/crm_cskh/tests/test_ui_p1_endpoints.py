@@ -297,10 +297,10 @@ class TestUiP1Endpoints(P1TestCase):
 		self.assertEqual(len(bod_runs["items"]), 1)
 		ctx = frappe._dict()
 		cskh_context.build_context(
-			ctx, route="/cskh/campaigns", allowed_roles=cskh_context.CAMPAIGN_READ_ROLES
+			ctx, route="/cskh/phan-cong", allowed_roles=cskh_context.CAMPAIGN_READ_ROLES
 		)
 		nav_keys = [entry["key"] for entry in ctx.cskh_navigation]
-		self.assertIn("campaigns", nav_keys)
+		self.assertIn("assignments", nav_keys)
 		self.assertFalse(ctx.cskh_capabilities["pii"])
 
 		frappe.set_user(self.leader_a)
@@ -650,17 +650,35 @@ class TestUiP1Endpoints(P1TestCase):
 		self.assertNotIn(lead_skip_a, json.dumps(done_b, default=str))
 		self.assertNotIn(lead_skip_global, json.dumps(done_b, default=str))
 
-		# --- Admin & BOD positive controls ---
-		for full_actor in (self.admin_user, self.bod_user):
-			frappe.set_user(full_actor)
-			full_done = run_history.runs(run_id=run_done.name, page=1, page_size=1)["items"][0]
-			self.assertEqual(full_done["assigned"], {self.staff_a: 3, self.staff_c: 1})
-			self.assertEqual(full_done["created"], 4)
-			self.assertEqual(full_done["errors"], 3)
-			self.assertEqual(full_done["total"], 7)
-			self.assertEqual(full_done["progress"], 7)
-			self.assertEqual(full_done["preview"]["eligible_count"], 7)
-			self.assertNotIn("leads", full_done["preview"])
+		# --- Admin full control & BOD 0-PII/identifier-redacted aggregate control (M4-01) ---
+		frappe.set_user(self.admin_user)
+		full_done = run_history.runs(run_id=run_done.name, page=1, page_size=1)["items"][0]
+		self.assertEqual(full_done["assigned"], {self.staff_a: 3, self.staff_c: 1})
+		self.assertEqual(full_done["created"], 4)
+		self.assertEqual(full_done["errors"], 3)
+		self.assertEqual(full_done["total"], 7)
+		self.assertEqual(full_done["progress"], 7)
+		self.assertEqual(full_done["preview"]["eligible_count"], 7)
+		self.assertNotIn("leads", full_done["preview"])
+
+		frappe.set_user(self.bod_user)
+		bod_resp = run_history.runs(run_id=run_done.name, page=1, page_size=1)
+		self.assertFalse(bod_resp["allow_pii"])
+		self.assertTrue(bod_resp["pii_redacted"])
+		bod_done = bod_resp["items"][0]
+		self.assertEqual(bod_done["created"], 4)
+		self.assertEqual(bod_done["errors"], 3)
+		self.assertEqual(bod_done["total"], 7)
+		self.assertEqual(bod_done["progress"], 7)
+		self.assertEqual(bod_done["preview"]["eligible_count"], 7)
+		self.assertEqual(bod_done["assigned"], {})
+		self.assertEqual(bod_done["skipped"], [])
+		self.assertIsNone(bod_done["run_id"])
+		self.assertIsNone(bod_done["idempotency_key"])
+		self.assertIsNone(bod_done["selection_fingerprint"])
+		bod_dump = json.dumps(bod_done, default=str)
+		for hidden_tok in (self.staff_a, self.staff_b, self.staff_c, lead_skip_a, lead_skip_b, run_done.name):
+			self.assertNotIn(hidden_tok, bod_dump)
 
 	def test_l26_invalid_pagination_returns_400_and_assignees_applies_campaign_eligibility(
 		self,
@@ -1019,7 +1037,12 @@ class TestUiP1Endpoints(P1TestCase):
 		self.assertEqual(bod_lookup["status"], "completed")
 		self.assertEqual(bod_lookup["progress"], 2)
 		self.assertEqual(bod_lookup["total"], 2)
-		self.assertEqual(bod_lookup["assigned"], {self.staff_a: 1, self.staff_c: 1})
+		self.assertEqual(bod_lookup["created"], 2)
+		self.assertEqual(bod_lookup["assigned"], {})
+		self.assertIsNone(bod_lookup["run_id"])
+		self.assertIsNone(bod_lookup["selection_fingerprint"])
+		self.assertNotIn(self.staff_a, json.dumps(bod_lookup, default=str))
+		self.assertNotIn(self.staff_c, json.dumps(bod_lookup, default=str))
 
 		bod_assigned = ownership_ui.assigned_list()
 		self.assertEqual(bod_assigned["scope"], "all")

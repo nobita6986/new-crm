@@ -11,8 +11,6 @@
 (function () {
 	'use strict'
 
-	const caps = cskh.capabilities() || {}
-	const canLoadCampaignList = !!(caps.admin || caps.bod || caps.leader)
 	const reads = cskh.sequencer()
 
 	function metric(label, value) {
@@ -192,7 +190,6 @@
 	async function load() {
 		const loading = document.getElementById('prog-loading')
 		const alertBox = document.getElementById('prog-alert')
-		const campaign = document.getElementById('prog-campaign').value
 		const dateFrom = document.getElementById('prog-date-from').value
 		const dateTo = document.getElementById('prog-date-to').value
 
@@ -201,7 +198,6 @@
 		const token = reads.next()
 		try {
 			const data = await cskhP2Api.getProgressSummary({
-				campaign: campaign,
 				date_from: dateFrom,
 				date_to: dateTo,
 			})
@@ -215,37 +211,7 @@
 		}
 	}
 
-	async function loadCampaigns() {
-		const select = document.getElementById('prog-campaign')
-		const known = {}
-		try {
-			if (canLoadCampaignList) {
-				const data = await cskh.get('crm_cskh.api.dashboard.campaigns')
-				;((data && data.campaigns) || []).forEach(function (c) {
-					if (!c.campaign || known[c.campaign]) return
-					known[c.campaign] = true
-					select.appendChild(cskh.el('option', { value: c.campaign, text: c.title || c.code }))
-				})
-			} else {
-				const data = await cskhP2Api.listWorkItems({ page: 1, page_size: 100, status: 'all' })
-				;((data && data.items) || []).forEach(function (item) {
-					if (!item.campaign || known[item.campaign]) return
-					known[item.campaign] = true
-					select.appendChild(
-						cskh.el('option', {
-							value: item.campaign,
-							text: item.campaign_title || item.campaign_code || item.campaign,
-						})
-					)
-				})
-			}
-		} catch (_err) {
-			/* optional */
-		}
-	}
-
 	document.getElementById('prog-refresh').addEventListener('click', load)
-	document.getElementById('prog-campaign').addEventListener('change', load)
 	document.getElementById('prog-date-from').addEventListener('change', load)
 	document.getElementById('prog-date-to').addEventListener('change', load)
 	document.getElementById('prog-clear-dates').addEventListener('click', function () {
@@ -254,6 +220,5 @@
 		load()
 	})
 
-	loadCampaigns()
 	load()
 })()

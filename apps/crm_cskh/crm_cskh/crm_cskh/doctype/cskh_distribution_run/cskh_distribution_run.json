@@ -10,7 +10,7 @@
    "fieldtype": "Link",
    "label": "Campaign",
    "options": "CSKH Campaign",
-   "reqd": 1
+   "reqd": 0
   },
   {
    "fieldname": "idempotency_key",
@@ -94,6 +94,39 @@
    "default": "0",
    "permlevel": 1,
    "description": "Số lead trong danh sách tuyển chọn đã xử lý (điểm resume của một run bị gián đoạn)."
+  },
+  {
+   "fieldname": "source_group",
+   "fieldtype": "Data",
+   "label": "Source Group"
+  },
+  {
+   "fieldname": "source_detail",
+   "fieldtype": "Data",
+   "label": "Source Detail"
+  },
+  {
+   "fieldname": "import_batch",
+   "fieldtype": "Link",
+   "label": "Import Batch",
+   "options": "CSKH Import Batch"
+  },
+  {
+   "fieldname": "assignment_mode",
+   "fieldtype": "Data",
+   "label": "Assignment Mode"
+  },
+  {
+   "fieldname": "requested_by",
+   "fieldtype": "Link",
+   "label": "Requested By",
+   "options": "User"
+  },
+  {
+   "fieldname": "team_scope",
+   "fieldtype": "Link",
+   "label": "Team Scope",
+   "options": "CRM Sales Hierarchy"
   }
  ],
  "field_order": [
@@ -110,7 +143,13 @@
   "finished_at",
   "error",
   "lease_expires_at",
-  "progress"
+  "progress",
+  "source_group",
+  "source_detail",
+  "import_batch",
+  "assignment_mode",
+  "requested_by",
+  "team_scope"
  ],
  "permissions": [
   {

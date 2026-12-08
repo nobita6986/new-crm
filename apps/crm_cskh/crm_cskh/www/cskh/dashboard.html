@@ -1,17 +1,11 @@
 {% extends "templates/cskh/_shell.html" %}
 
 {% block cskh_title %}{{ _("Distribution dashboard") }}{% endblock %}
-{% block cskh_subtitle %}{{ _("Total pool, assigned, unassigned, per team, per user and per campaign.") }}{% endblock %}
+{% block cskh_subtitle %}{{ _("Total pool, assigned, unassigned, per team and per user.") }}{% endblock %}
 
 {% block cskh_body %}
 <div class="cskh-card">
 	<div class="cskh-actions">
-		<label class="cskh-field">
-			{{ _("Campaign") }}
-			<select id="dash-campaign" class="cskh-select">
-				<option value="">{{ _("All") }}</option>
-			</select>
-		</label>
 		<label class="cskh-field">
 			{{ _("From date") }}
 			<input id="dash-date-from" class="cskh-input" type="date">
@@ -78,14 +72,9 @@
 				{{ _("Current owners are counted from work items; assignment events come from the audit trail.") }}
 			</p>
 		</div>
-		<a class="cskh-btn is-small" href="/cskh/campaigns">{{ _("Distribution runs") }}</a>
+		<a class="cskh-btn is-small" href="/cskh/phan-cong">{{ _("Assignment") }}</a>
 	</div>
 	<div id="dash-table-wrap"></div>
-</div>
-
-<div class="cskh-card">
-	<h2>{{ _("Per campaign") }}</h2>
-	<div id="dash-campaigns"></div>
 </div>
 
 <div class="cskh-card">

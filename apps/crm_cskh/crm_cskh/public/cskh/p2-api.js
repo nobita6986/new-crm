@@ -75,8 +75,18 @@ window.cskhP2Api = (function () {
 		rollbackImportBatch: 'crm_cskh.api.marketing_crm.rollback_import_batch',
 		listPhoneConflicts: 'crm_cskh.api.marketing_crm.list_phone_conflicts',
 		resolvePhoneConflict: 'crm_cskh.api.marketing_crm.resolve_phone_conflict',
+		listLeadSources: 'crm_cskh.api.marketing_crm.list_lead_sources',
+		createLeadSource: 'crm_cskh.api.marketing_crm.create_lead_source',
+		saveLeadSource: 'crm_cskh.api.marketing_crm.create_lead_source',
+		listAssignableRecords: 'crm_cskh.api.marketing_crm.list_assignable_records',
+		assignBySource: 'crm_cskh.api.marketing_crm.assign_by_source',
+		assignRecords: 'crm_cskh.api.marketing_crm.assign_by_source',
+		listSourceAssignmentRuns: 'crm_cskh.api.marketing_crm.list_source_assignment_runs',
+		listImportBatches: 'crm_cskh.api.marketing_crm.list_import_batches',
+		poolList: 'crm_cskh.api.pool_ui.list',
 		transferCareCycle: 'crm_cskh.api.marketing_crm.transfer_care_cycle',
 		transferAssignees: 'crm_cskh.api.ownership_ui.transfer_assignees',
+		adminAssignees: 'crm_cskh.api.ownership_ui.assignees',
 		/* Legacy aliases preserved for backward compatibility:
 		   crm_cskh.api.worker_marketing_ui.lookup_phone
 		   crm_cskh.api.worker_marketing_ui.worker_profile
@@ -1304,6 +1314,381 @@ window.cskhP2Api = (function () {
 		return cskh.get(ENDPOINTS.transferAssignees, params || {})
 	}
 
+	const DEFAULT_SOURCE_GROUPS = [
+		{ code: 'facebook_ads', label_vi: 'Quảng cáo Facebook' },
+		{ code: 'tiktok_ads', label_vi: 'Quảng cáo TikTok' },
+		{ code: 'ctv_referral', label_vi: 'Cộng tác viên (CTV)' },
+		{ code: 'resigned_recare', label_vi: 'Lao động đã nghỉ chăm lại' },
+		{ code: 'self_sourced', label_vi: 'CSKH tự khai thác' },
+		{ code: 'other', label_vi: 'Nguồn khác' },
+	]
+
+	const DEFAULT_FALLBACK_SOURCES = [
+		{ name: 'Facebook Ads', source_name: 'Facebook Ads', source_group: 'facebook_ads', source_group_label: 'Quảng cáo Facebook', is_default: true, is_default_group_source: true },
+		{ name: 'TikTok Ads', source_name: 'TikTok Ads', source_group: 'tiktok_ads', source_group_label: 'Quảng cáo TikTok', is_default: true, is_default_group_source: true },
+		{ name: 'CTV giới thiệu', source_name: 'CTV giới thiệu', source_group: 'ctv_referral', source_group_label: 'Cộng tác viên (CTV)', is_default: true, is_default_group_source: true },
+		{ name: 'Lao động đã nghỉ chăm lại', source_name: 'Lao động đã nghỉ chăm lại', source_group: 'resigned_recare', source_group_label: 'Lao động đã nghỉ chăm lại', is_default: true, is_default_group_source: true },
+		{ name: 'CSKH tự khai thác', source_name: 'CSKH tự khai thác', source_group: 'self_sourced', source_group_label: 'CSKH tự khai thác', is_default: true, is_default_group_source: true },
+		{ name: 'Nguồn khác', source_name: 'Nguồn khác', source_group: 'other', source_group_label: 'Nguồn khác', is_default: true, is_default_group_source: true },
+	]
+
+	// Exact mirror of T1B `crm_cskh.services.lead_sources.DEFAULT_LEAD_SOURCE_GROUP_MAP` + `VALID_SOURCE_GROUPS`.
+	const DEFAULT_SOURCE_FILTER_GROUP_MAP = {
+		facebook_ads: 'facebook_ads',
+		'facebook ads': 'facebook_ads',
+		'quang cao facebook': 'facebook_ads',
+		tiktok_ads: 'tiktok_ads',
+		'tiktok ads': 'tiktok_ads',
+		'quang cao tiktok': 'tiktok_ads',
+		ctv_referral: 'ctv_referral',
+		'ctv gioi thieu': 'ctv_referral',
+		'cong tac vien ctv': 'ctv_referral',
+		'cong tac vien': 'ctv_referral',
+		resigned_recare: 'resigned_recare',
+		'cham soc lai nld da nghi': 'resigned_recare',
+		'nld cu cham lai': 'resigned_recare',
+		'lao dong da nghi cham lai': 'resigned_recare',
+		self_sourced: 'self_sourced',
+		'cskh tu khai thac': 'self_sourced',
+		'nguon tu khai thac': 'self_sourced',
+		'tu khai thac': 'self_sourced',
+		other: 'other',
+		'nguon khac': 'other',
+	}
+
+	function foldVnTokens(val) {
+		const raw = String(val || '').trim()
+		if (!raw) return ''
+		return raw
+			.replace(/đ/g, 'd')
+			.replace(/Đ/g, 'D')
+			.normalize('NFKD')
+			.replace(/[\u0300-\u036f]/g, '')
+			.replace(/[^a-zA-Z0-9\s_]/g, ' ')
+			.toLowerCase()
+			.replace(/\s+/g, ' ')
+			.trim()
+	}
+
+	/**
+	 * Shared T1A <-> T1B source-filter classifier (`classify_source_filter_value`).
+	 *
+	 * - Canonical group codes (`facebook_ads`, ..., `other`) and default-group labels
+	 *   (`"Facebook Ads"`, `"Quảng cáo Facebook"`, `"Nguồn khác"`, ...) classify as `kind: 'group'`
+	 *   so ALL detailed manual sources mapped into that group (e.g. `"Fanpage KCN VSIP"`) match.
+	 * - Specific manual source names (`"Fanpage KCN VSIP"`, `"Zalo OA"`, ...) classify as `kind: 'detail'`
+	 *   with `source_detail` set and `source_group` left empty so backend filters strictly on the detail name.
+	 */
+	function classifySourceFilter(rawValue, catalogItems) {
+		const clean = String(rawValue || '').trim()
+		if (!clean) {
+			return {
+				kind: null,
+				value: '',
+				source: '',
+				source_group: '',
+				source_detail: '',
+			}
+		}
+		const low = clean.toLowerCase()
+		if (DEFAULT_SOURCE_FILTER_GROUP_MAP[low]) {
+			const code = DEFAULT_SOURCE_FILTER_GROUP_MAP[low]
+			return {
+				kind: 'group',
+				value: code,
+				source: code,
+				source_group: code,
+				source_detail: '',
+			}
+		}
+		const folded = foldVnTokens(clean)
+		if (DEFAULT_SOURCE_FILTER_GROUP_MAP[folded]) {
+			const code = DEFAULT_SOURCE_FILTER_GROUP_MAP[folded]
+			return {
+				kind: 'group',
+				value: code,
+				source: code,
+				source_group: code,
+				source_detail: '',
+			}
+		}
+		const list = Array.isArray(catalogItems) ? catalogItems : []
+		for (let i = 0; i < list.length; i += 1) {
+			const it = list[i]
+			if (!it) continue
+			const nm = String(it.source_name || it.name || '').trim()
+			if (nm && nm.toLowerCase() === low) {
+				if (it.is_default_group_source === true || it.is_default === true) {
+					const code = String(it.source_group || 'other').trim() || 'other'
+					return {
+						kind: 'group',
+						value: code,
+						source: code,
+						source_group: code,
+						source_detail: '',
+					}
+				}
+				return {
+					kind: 'detail',
+					value: nm,
+					source: nm,
+					source_group: '',
+					source_detail: nm,
+				}
+			}
+		}
+		return {
+			kind: 'detail',
+			value: clean,
+			source: clean,
+			source_group: '',
+			source_detail: clean,
+		}
+	}
+
+	function buildReportingSourceParams(rawValue, sourceMode, catalogItems) {
+		const mode = String(sourceMode || 'cycle').toLowerCase() === 'original' ? 'original' : 'cycle'
+		const classified = classifySourceFilter(rawValue, catalogItems)
+		const grp = classified.kind === 'group' ? classified.source_group : ''
+		const det = classified.kind === 'detail' ? classified.source_detail : ''
+		return {
+			source_mode: mode,
+			source: classified.source,
+			source_group: grp,
+			source_detail: det,
+			cycle_source_group: mode === 'original' ? '' : grp,
+			cycle_source_detail: mode === 'original' ? '' : det,
+			initial_source_group: mode === 'original' ? grp : '',
+			initial_source_detail: mode === 'original' ? det : '',
+		}
+	}
+
+	const SOURCE_CATALOG_CACHE_KEY = 'cskh_lead_sources_updated_at'
+	let _sourceCatalogMemo = null
+	let _sourceCatalogMemoAt = 0
+
+	function sourceGroupLabel(code, groups) {
+		const clean = String(code || '').trim()
+		const list = Array.isArray(groups) && groups.length ? groups : DEFAULT_SOURCE_GROUPS
+		for (let i = 0; i < list.length; i += 1) {
+			if (list[i] && (list[i].code === clean || list[i].value === clean)) {
+				return list[i].label_vi || list[i].label || clean
+			}
+		}
+		return clean || 'Nguồn khác'
+	}
+
+	function normalizeLeadSource(raw, groups) {
+		if (!raw) return null
+		if (typeof raw === 'string') {
+			const clean = raw.trim()
+			if (!clean) return null
+			return {
+				name: clean,
+				source_name: clean,
+				source_group: 'other',
+				source_group_label: sourceGroupLabel('other', groups),
+				is_default: false,
+				created_at: '',
+			}
+		}
+		const sourceName = String(raw.source_name || raw.name || raw.label || '').trim()
+		if (!sourceName) return null
+		const groupCode = String(raw.source_group || raw.report_group || raw.group_code || 'other').trim() || 'other'
+		const groupLabel = String(
+			raw.source_group_label_vi ||
+				raw.source_group_label ||
+				raw.report_group_label ||
+				raw.group_label ||
+				sourceGroupLabel(groupCode, groups)
+		).trim()
+		const isDefault = toBool(
+			raw.is_default_group_source !== undefined
+				? raw.is_default_group_source
+				: raw.is_default || raw.is_system,
+			false
+		)
+		return {
+			name: String(raw.name || sourceName),
+			source_name: sourceName,
+			source_group: groupCode,
+			source_group_label: groupLabel,
+			is_default: isDefault,
+			is_default_group_source: isDefault,
+			enabled: raw.enabled === undefined ? true : toBool(raw.enabled, true),
+			created_at: raw.created_at || raw.creation || '',
+		}
+	}
+
+	function invalidateSourceCatalogCache() {
+		_sourceCatalogMemo = null
+		_sourceCatalogMemoAt = 0
+		try {
+			window.sessionStorage.setItem(SOURCE_CATALOG_CACHE_KEY, String(Date.now()))
+		} catch (_err) {
+			/* ignore storage errors */
+		}
+	}
+
+	async function listLeadSources(params, opts) {
+		const q = params || {}
+		const force = Boolean(opts && opts.force)
+		const hasFilter = Boolean((q.search && String(q.search).trim()) || (q.source_group && String(q.source_group).trim()))
+		let externalStamp = 0
+		try {
+			externalStamp = Number(window.sessionStorage.getItem(SOURCE_CATALOG_CACHE_KEY) || 0)
+		} catch (_err) {
+			externalStamp = 0
+		}
+		if (!force && !hasFilter && _sourceCatalogMemo && _sourceCatalogMemoAt >= externalStamp) {
+			return _sourceCatalogMemo
+		}
+		const res = await cskh.get(ENDPOINTS.listLeadSources, q)
+		const groups = Array.isArray(res && res.source_groups) && res.source_groups.length
+			? res.source_groups
+			: DEFAULT_SOURCE_GROUPS
+		const rawItems = Array.isArray(res) ? res : (res && (res.items || res.sources || res.lead_sources)) || []
+		const items = rawItems
+			.map(function (row) {
+				return normalizeLeadSource(row, groups)
+			})
+			.filter(Boolean)
+		const out = {
+			items: items,
+			total: res && res.total !== undefined ? Number(res.total) : items.length,
+			source_groups: groups,
+			can_manage_catalog:
+				res && res.can_manage_catalog !== undefined
+					? Boolean(res.can_manage_catalog)
+					: Boolean(cskh.capabilities() && (cskh.capabilities().can_manage_catalog || cskh.capabilities().admin)),
+		}
+		if (!hasFilter) {
+			_sourceCatalogMemo = out
+			_sourceCatalogMemoAt = Date.now()
+		}
+		return out
+	}
+
+	async function saveLeadSource(payload) {
+		const raw = payload || {}
+		const body = {
+			source_name: raw.source_name || raw.name || '',
+			source_group: raw.source_group || 'other',
+		}
+		const res = await cskh.post(ENDPOINTS.createLeadSource, body)
+		invalidateSourceCatalogCache()
+		return res
+	}
+
+	async function loadSourceCatalogSafe(opts) {
+		try {
+			const res = await listLeadSources({ page: 1, page_size: 200 }, opts)
+			if (res && Array.isArray(res.items) && res.items.length) {
+				return res
+			}
+		} catch (_err) {
+			/* fall through to fallback catalog */
+		}
+		return {
+			items: DEFAULT_FALLBACK_SOURCES.slice(),
+			total: DEFAULT_FALLBACK_SOURCES.length,
+			source_groups: DEFAULT_SOURCE_GROUPS.slice(),
+			can_manage_catalog: Boolean(
+				cskh.capabilities() && (cskh.capabilities().can_manage_catalog || cskh.capabilities().admin)
+			),
+			fallback: true,
+		}
+	}
+
+	function populateSourceSelect(selectEl, items, options) {
+		if (!selectEl) return
+		const opts = options || {}
+		const prevValue = opts.selectedValue !== undefined ? opts.selectedValue : selectEl.value
+		const list = Array.isArray(items) && items.length ? items : DEFAULT_FALLBACK_SOURCES
+		cskh.clear(selectEl)
+		if (opts.includeAll) {
+			selectEl.appendChild(
+				cskh.el('option', {
+					value: '',
+					text: opts.allLabel || cskh.t('All sources'),
+				})
+			)
+		} else if (opts.placeholder) {
+			selectEl.appendChild(
+				cskh.el('option', {
+					value: '',
+					text: opts.placeholder,
+				})
+			)
+		}
+		const seen = {}
+		list.forEach(function (src) {
+			const item = normalizeLeadSource(src, opts.sourceGroups)
+			if (!item || seen[item.source_name.toLowerCase()]) return
+			seen[item.source_name.toLowerCase()] = true
+			const optEl = cskh.el('option', {
+				value: item.source_name,
+				text: opts.showGroup
+					? item.source_name + ' (' + item.source_group_label + ')'
+					: item.source_name,
+			})
+			optEl.setAttribute('data-source-group', item.source_group)
+			optEl.setAttribute('data-source-group-label', item.source_group_label)
+			selectEl.appendChild(optEl)
+		})
+		if (prevValue && selectEl.querySelector('option[value="' + prevValue.replace(/"/g, '\\"') + '"]')) {
+			selectEl.value = prevValue
+		} else if (prevValue && opts.preserveUnknownValue) {
+			const customOpt = cskh.el('option', { value: prevValue, text: prevValue })
+			customOpt.setAttribute('data-source-group', 'other')
+			selectEl.appendChild(customOpt)
+			selectEl.value = prevValue
+		}
+	}
+
+	async function listAssignmentStaff() {
+		try {
+			const res = await cskh.get(ENDPOINTS.transferAssignees, {})
+			if (res && Array.isArray(res.items)) return res
+		} catch (_err) {
+			/* fall back to admin assignees endpoint if needed */
+		}
+		return cskh.get(ENDPOINTS.adminAssignees, {})
+	}
+
+	function listAssignableRecords(params) {
+		return cskh.get(ENDPOINTS.listAssignableRecords, params || {})
+	}
+
+	function assignRecords(payload) {
+		const body = Object.assign({}, payload || {})
+		if (!body.idempotency_key) {
+			body.idempotency_key = 'ui-assign-' + cskh.uuid()
+		}
+		if (Array.isArray(body.assignment_targets)) {
+			body.assignment_targets = JSON.stringify(body.assignment_targets)
+		}
+		if (Array.isArray(body.work_items)) {
+			body.work_items = JSON.stringify(body.work_items)
+		}
+		if (Array.isArray(body.leads)) {
+			body.leads = JSON.stringify(body.leads)
+		}
+		return cskh.post(ENDPOINTS.assignBySource, body)
+	}
+
+	function listSourceAssignmentRuns(params) {
+		return cskh.get(ENDPOINTS.listSourceAssignmentRuns, params || {})
+	}
+
+	function listImportBatches(params) {
+		return cskh.get(ENDPOINTS.listImportBatches, params || {})
+	}
+
+	function listPoolRecords(params) {
+		return cskh.get(ENDPOINTS.poolList, params || {})
+	}
+
 	function transferCareCycle(payload) {
 		const body = Object.assign({}, payload || {})
 		if (!body.request_id) {
@@ -1366,5 +1751,23 @@ window.cskhP2Api = (function () {
 		resolvePhoneConflict: resolvePhoneConflict,
 		listTransferAssignees: listTransferAssignees,
 		transferCareCycle: transferCareCycle,
+		DEFAULT_SOURCE_GROUPS: DEFAULT_SOURCE_GROUPS,
+		sourceGroupLabel: sourceGroupLabel,
+		classifySourceFilter: classifySourceFilter,
+		buildReportingSourceParams: buildReportingSourceParams,
+		normalizeLeadSource: normalizeLeadSource,
+		invalidateSourceCatalogCache: invalidateSourceCatalogCache,
+		listLeadSources: listLeadSources,
+		createLeadSource: saveLeadSource,
+		saveLeadSource: saveLeadSource,
+		loadSourceCatalogSafe: loadSourceCatalogSafe,
+		populateSourceSelect: populateSourceSelect,
+		listAssignmentStaff: listAssignmentStaff,
+		listAssignableRecords: listAssignableRecords,
+		assignBySource: assignRecords,
+		assignRecords: assignRecords,
+		listSourceAssignmentRuns: listSourceAssignmentRuns,
+		listImportBatches: listImportBatches,
+		listPoolRecords: listPoolRecords,
 	}
 })()

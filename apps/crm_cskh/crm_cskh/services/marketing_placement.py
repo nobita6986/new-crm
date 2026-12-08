@@ -28,7 +28,7 @@ from crm_cskh.api._params import parse_bool, parse_int, parse_optional_str, pars
 from crm_cskh.p1_models import ACTIVE_WORK_ITEM_STATES
 from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles, _team_bounds
 from crm_cskh.p2_models import set_lead_dnc_fields
-from crm_cskh.services import contact_attempt, followup, ownership
+from crm_cskh.services import contact_attempt, followup, lead_sources, ownership
 from crm_cskh.services.errors import (
 	Conflict,
 	DoNotContact,
@@ -1079,6 +1079,8 @@ def reopen_dnc_worker(
 	campaign: str | None = None,
 	assigned_to: str | None = None,
 	source_group: str | None = "resigned_recare",
+	source_detail: str | None = None,
+	lead_source: str | None = None,
 	request_id: str | None = None,
 	actor: str | None = None,
 ) -> dict[str, object]:
@@ -1123,16 +1125,22 @@ def reopen_dnc_worker(
 			allowed_u = _get_authorized_team_users(user, role_profile) | {user}
 			if assigned_to not in allowed_u:
 				raise Forbidden("Người nhận phụ trách nằm ngoài phạm vi nhóm quản lý.")
-		eff_src = source_group or "resigned_recare"
+		dnc_binding = lead_sources.resolve_source_binding(
+			raw_source_group=source_group,
+			raw_source_detail=(source_detail or lead_source),
+			default_group="resigned_recare",
+			fallback_detail_if_empty="resigned_recare",
+			strict_group=False,
+		)
 		camp_id = _resolve_or_default_campaign(
 			campaign, "explicit_user" if assigned_to else "unassigned_pool"
 		)
 		new_wi = _open_care_cycle_in_tx(
 			lead_id=lead,
 			campaign_id=camp_id,
-			source_group=normalize_source_group(eff_src),
+			source_group=str(dnc_binding["source_group"]),
 			source_type="company_assigned",
-			acquisition_channel=eff_src,
+			acquisition_channel=str(dnc_binding["source_detail"] or dnc_binding["source_group"]),
 			referrer=None,
 			import_batch=None,
 			assignee=assigned_to,
@@ -2471,6 +2479,7 @@ def open_new_care_cycle(
 	campaign: str | None = None,
 	source_group: str | None = None,
 	source_detail: str | None = None,
+	lead_source: str | None = None,
 	referrer: str | None = None,
 	assigned_to: str | None = None,
 	transfer_date: str | None = None,
@@ -2577,12 +2586,17 @@ def open_new_care_cycle(
 			raise Forbidden("Người nhận phụ trách nằm ngoài phạm vi nhóm quản lý.")
 
 	raw_src_grp = str(source_group or "").strip()
-	raw_src_det = str(source_detail or "").strip()
-	if raw_src_grp or raw_src_det:
-		eff_src_grp = normalize_source_group(raw_src_grp or None, raw_src_det or raw_src_grp or None)
-	else:
-		eff_src_grp = "resigned_recare" if rtype == "resigned_recare" else "other"
-	eff_acq_channel = sanitize_cell(raw_src_det or raw_src_grp or eff_src_grp)[:140] or eff_src_grp
+	raw_src_det = str(source_detail or lead_source or "").strip()
+	default_grp = "resigned_recare" if rtype == "resigned_recare" else "other"
+	cycle_binding = lead_sources.resolve_source_binding(
+		raw_source_group=raw_src_grp or None,
+		raw_source_detail=raw_src_det or None,
+		default_group=default_grp,
+		fallback_detail_if_empty=default_grp,
+		strict_group=False,
+	)
+	eff_src_grp = str(cycle_binding["source_group"])
+	eff_acq_channel = str(cycle_binding["source_detail"] or eff_src_grp)[:140]
 	camp_id = _resolve_or_default_campaign(campaign, "explicit_user" if eff_assignee else "unassigned_pool")
 	new_wi_id = _open_care_cycle_in_tx(
 		lead_id=lead,
@@ -2642,11 +2656,13 @@ def open_new_care_cycle(
 	return {
 		"work_item": new_wi_id,
 		"lead": lead,
+		"campaign": camp_id,
 		"worker_code": worker_code_preserved,
 		"cycle_number": cint(wi_row.get("cycle_number") or 1),
 		"previous_work_item": wi_row.get("previous_work_item"),
 		"reason_type": rtype,
 		"cycle_source": eff_acq_channel,
+		"cycle_source_detail": eff_acq_channel,
 		"cycle_source_group": eff_src_grp,
 		"initial_source_group_preserved": frappe.db.get_value("CRM Lead", lead, "cskh_initial_source_group"),
 		"initial_source_detail_preserved": init_detail_preserved,

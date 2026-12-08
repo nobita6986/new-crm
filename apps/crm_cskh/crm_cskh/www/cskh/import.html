@@ -7,6 +7,7 @@
 <a class="cskh-btn is-small" href="/cskh/my-customers">{{ _("My customers") }}</a>
 {% if cskh_capabilities.admin or cskh_capabilities.leader %}
 <a class="cskh-btn is-small" href="/cskh/pool">{{ _("Customer pool") }}</a>
+<a class="cskh-btn is-small is-primary" href="/cskh/phan-cong">{{ _("Assignment") }}</a>
 {% endif %}
 {% endblock %}
 
@@ -168,7 +169,13 @@
 			<h4 style="margin: 0 0 8px;">Nguồn đợt chăm sóc, Phân công &amp; Quy tắc xử lý trùng</h4>
 			<div class="cskh-form-grid">
 				<label class="cskh-field">
-					<span>Nhóm nguồn đợt chăm sóc</span>
+					<span>Nguồn khai thác</span>
+					<select id="import-lead-source" class="cskh-select">
+						<option value="">-- Theo nhóm nguồn mặc định --</option>
+					</select>
+				</label>
+				<label class="cskh-field">
+					<span>Nhóm nguồn báo cáo</span>
 					<select id="import-source-group" class="cskh-select">
 						<option value="facebook_ads">Quảng cáo Facebook (facebook_ads)</option>
 						<option value="tiktok_ads">Quảng cáo TikTok (tiktok_ads)</option>
@@ -177,10 +184,6 @@
 						<option value="self_sourced">CSKH tự khai thác (self_sourced)</option>
 						<option value="other">Nguồn khác (other)</option>
 					</select>
-				</label>
-				<label class="cskh-field">
-					<span>Chiến dịch (Tùy chọn)</span>
-					<input id="import-campaign" class="cskh-input" type="text" placeholder="Để trống = chiến dịch mặc định">
 				</label>
 				<label class="cskh-field">
 					<span>Mã CTV mặc định cho lô (Tùy chọn)</span>
@@ -323,5 +326,6 @@
 {% endblock %}
 
 {% block cskh_script %}
+<script src="/assets/crm_cskh/cskh/p2-api.js?v={{ cskh_asset_version | default('') }}"></script>
 <script src="/assets/crm_cskh/cskh/import.js?v={{ cskh_asset_version | default('') }}"></script>
 {% endblock %}

@@ -1,12 +1,8 @@
-"""Context for the CSKH campaigns page.
+"""Context for `/cskh/campaigns` (backward-compatible alias to `/cskh/phan-cong`).
 
-The page mirrors the role grant of `crm_cskh.api.campaigns.*` and
-`crm_cskh.api.distribution.*` (P1 §8.1): a leader may read the campaigns and
-the rules of their scope; only the CRM Admin may write them or distribute.
-
-The read part of the page is therefore available to a leader, while the write
-controls are hidden for a role that may not use them. Hiding a control is a
-convenience only: the API rejects the mutation server-side.
+Preserves the HTTP 200 route contract and role gate (`CAMPAIGN_READ_ROLES`) for
+bookmarks and P4 S1 performance checks while rendering the streamlined
+Assignment & Lead Sources workspace without campaign management forms.
 """
 
 from frappe import _
@@ -17,8 +13,10 @@ from crm_cskh.www.cskh_context import CAMPAIGN_READ_ROLES, build_context, is_adm
 def get_context(context):
 	return build_context(
 		context,
-		route="/cskh/campaigns",
-		title=_("Campaigns and distribution rules"),
-		subtitle=_("Set up the target set and the weights, then preview before distributing."),
+		route="/cskh/phan-cong",
+		title=_("Assignment"),
+		subtitle=_(
+			"Assign contact records or batches by source to Marketing staff and manage the lead source catalog."
+		),
 		allowed_roles=CAMPAIGN_READ_ROLES,
 	)

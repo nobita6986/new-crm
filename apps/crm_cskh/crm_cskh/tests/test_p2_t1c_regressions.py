@@ -888,15 +888,27 @@ class TestP2T1cRegressions(P2TestCase):
 		self.assertNotIn(self.staff_a, json.dumps(ldr_b_item, ensure_ascii=False, default=str))
 		self.assertNotIn(self.staff_b, json.dumps(ldr_b_item, ensure_ascii=False, default=str))
 
-		# Verify `CRM Admin` & `BOD` see full historical allocation `{staff_a: 3, staff_c: 1}` AND live `active_owned == {staff_b: 1, staff_c: 1}` (`active_owned_total == 2`)
-		for global_reader in (self.admin_user, self.bod_user):
-			frappe.set_user(global_reader)
-			glob_item = run_history.runs(run_id=run_doc.name)["items"][0]
-			self.assertEqual(glob_item["allocation_semantics"], "historical_run_allocation")
-			self.assertEqual(glob_item["assigned"], {self.staff_a: 3, self.staff_c: 1})
-			self.assertEqual(glob_item["created"], 4)
-			self.assertEqual(glob_item["active_owned"], {self.staff_b: 1, self.staff_c: 1})
-			self.assertEqual(glob_item["active_owned_total"], 2)
+		# Verify `CRM Admin` sees full historical allocation `{staff_a: 3, staff_c: 1}` AND live `active_owned == {staff_b: 1, staff_c: 1}` (`active_owned_total == 2`)
+		frappe.set_user(self.admin_user)
+		glob_item = run_history.runs(run_id=run_doc.name)["items"][0]
+		self.assertEqual(glob_item["allocation_semantics"], "historical_run_allocation")
+		self.assertEqual(glob_item["assigned"], {self.staff_a: 3, self.staff_c: 1})
+		self.assertEqual(glob_item["created"], 4)
+		self.assertEqual(glob_item["active_owned"], {self.staff_b: 1, self.staff_c: 1})
+		self.assertEqual(glob_item["active_owned_total"], 2)
+
+		# Verify `BOD` receives identical global aggregate totals (`created == 4`, `active_owned_total == 2`) with staff emails & identifiers redacted (`M4-01`)
+		frappe.set_user(self.bod_user)
+		bod_item = run_history.runs(run_id=run_doc.name)["items"][0]
+		self.assertEqual(bod_item["allocation_semantics"], "historical_run_allocation")
+		self.assertEqual(bod_item["created"], 4)
+		self.assertEqual(bod_item["active_owned_total"], 2)
+		self.assertEqual(bod_item["assigned"], {})
+		self.assertEqual(bod_item["active_owned"], {})
+		self.assertIsNone(bod_item["run_id"])
+		self.assertNotIn(self.staff_a, json.dumps(bod_item, ensure_ascii=False, default=str))
+		self.assertNotIn(self.staff_b, json.dumps(bod_item, ensure_ascii=False, default=str))
+		self.assertNotIn(self.staff_c, json.dumps(bod_item, ensure_ascii=False, default=str))
 
 	# ------------------------------------------------------------------
 	# 4. `F-P2-04A` & `F-P2-04B` — MEDIUM: SQL `care_state` before

@@ -977,7 +977,16 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 		vis_admin = cskh_context._visible_keys()
 		self.assertEqual(
 			vis_admin,
-			{"my-customers", "callbacks", "progress", "dashboard", "campaigns", "pool", "import", "settings"},
+			{
+				"my-customers",
+				"callbacks",
+				"progress",
+				"dashboard",
+				"assignments",
+				"pool",
+				"import",
+				"settings",
+			},
 		)
 
 

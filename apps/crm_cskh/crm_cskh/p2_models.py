@@ -1139,7 +1139,7 @@ class ContactAttempt(Document):
 				_("Nhật ký liên hệ là bất biến (append-only); vui lòng dùng yêu cầu hiệu chỉnh."),
 				frappe.ValidationError,
 			)
-		if not self.work_item or not self.lead or not self.campaign or not self.ownership_event:
+		if not self.work_item or not self.lead or not self.ownership_event:
 			frappe.throw(
 				_("Thiếu thông tin tham chiếu bắt buộc của nhật ký liên hệ."), frappe.ValidationError
 			)

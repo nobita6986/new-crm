@@ -747,26 +747,31 @@ def pool_list(user=None, page=1, page_size=20, campaign=None, batch=None):
 
 	items = []
 	allow_pii = bool(scope.get("pii", True))
-	for row in rows:
+	for idx, row in enumerate(rows, start=offset + 1):
 		state, state_campaign, owner, created_at = _pool_state(row.lead, scope=scope)
 		fallback_owner = row.lead_owner if row.lead_owner and row.lead_owner != "Administrator" else ""
+		eff_owner = owner or fallback_owner
 		items.append(
 			{
-				"work_item": row.work_item,
-				"lead": row.lead,
+				"row_index": idx,
+				"work_item": row.work_item if allow_pii else None,
+				"lead": row.lead if allow_pii else None,
 				"display_name": (row.lead_name or row.first_name or "") if allow_pii else "",
 				"phone": row.mobile_no if allow_pii else None,
 				"source": row.source,
-				"campaign": row.campaign,
+				"campaign": row.campaign if allow_pii else None,
 				"campaign_title": state_campaign or row.campaign,
 				"state": state,
-				"owner": owner or fallback_owner,
+				"owner": eff_owner if allow_pii else "",
+				"is_assigned": bool(eff_owner or state == "assigned"),
 				"created_at": created_at or row.wi_created_at or row.lead_creation,
 			}
 		)
 
 	return {
 		"scope": scope["scope"],
+		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"items": items,
 		"total": total,
 		"unique_customers": unique_customers,
@@ -896,8 +901,17 @@ def customer_pool(
 		lead_params.extend(b_params)
 
 	if source_val:
-		lead_clauses.append("coalesce(l.source, '') like %s")
-		lead_params.append(f"%{source_val}%")
+		from crm_cskh.services import lead_sources
+
+		src_kind, src_norm = lead_sources.classify_source_filter_value(source_val)
+		if src_kind == "group" and src_norm and frappe.db.has_column("CRM Lead", "cskh_initial_source_group"):
+			lead_clauses.append(
+				"(coalesce(l.cskh_initial_source_group, '') = %s or coalesce(l.source, '') like %s)"
+			)
+			lead_params.extend([src_norm, f"%{source_val}%"])
+		else:
+			lead_clauses.append("coalesce(l.source, '') like %s")
+			lead_params.append(f"%{source_val}%")
 
 	if search_val and allow_pii:
 		like = f"%{search_val}%"
@@ -1016,7 +1030,7 @@ def customer_pool(
 	)
 
 	page_items = []
-	for row in rows:
+	for idx, row in enumerate(rows, start=offset + 1):
 		state_code = row.derived_state
 		item_campaign = row.derived_campaign or ""
 		if state_code in ("assigned", "queued", "revoked", "closed") and row.wi_name:
@@ -1041,15 +1055,17 @@ def customer_pool(
 		display = row.lead_name or row.first_name or ""
 		page_items.append(
 			{
-				"work_item": work_item,
-				"lead": row.lead,
+				"row_index": idx,
+				"work_item": work_item if allow_pii else None,
+				"lead": row.lead if allow_pii else None,
 				"display_name": display if allow_pii else "",
 				"phone": row.mobile_no if allow_pii else None,
 				"source": row.source,
-				"campaign": item_campaign,
+				"campaign": item_campaign if allow_pii else "",
 				"campaign_title": item_campaign_title,
 				"state": state_code,
-				"owner": owner,
+				"owner": owner if allow_pii else "",
+				"is_assigned": bool(owner or state_code == "assigned"),
 				"created_at": created_at,
 			}
 		)
@@ -1076,6 +1092,8 @@ def customer_pool(
 
 	return {
 		"scope": scope["scope"],
+		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"items": page_items,
 		"total": unique_customers,
 		"unique_customers": unique_customers,
@@ -1147,9 +1165,25 @@ def distribution_dashboard(user=None, campaign=None, date_from=None, date_to=Non
 	# the failed batches is the scope of their creator.
 	owner_clause, owner_params = _scoped_users_clause(users, "b.owner")
 
-	# A distribution run belongs to a campaign, so the scope of the failed
-	# runs is the scope of their campaign.
+	# A distribution run belongs either to a campaign in scope or (for
+	# campaign-free source-assignment runs) directly to the leader's team.
 	run_campaign_clause, run_campaign_params = _scoped_campaign_clause(nodes, "r")
+	if run_campaign_clause and nodes is not None:
+		cf_parts = []
+		cf_params = []
+		if frappe.db.has_column("CSKH Distribution Run", "team_scope") and nodes:
+			n_ph = ",".join(["%s"] * len(nodes))
+			cf_parts.append(f"r.team_scope in ({n_ph})")
+			cf_params.extend(nodes)
+		if frappe.db.has_column("CSKH Distribution Run", "requested_by") and users:
+			u_ph = ",".join(["%s"] * len(users))
+			cf_parts.append(f"r.requested_by in ({u_ph})")
+			cf_params.extend(users)
+		if cf_parts:
+			run_campaign_clause = (
+				f"({run_campaign_clause} or (coalesce(r.campaign, '') = '' and ({' or '.join(cf_parts)})))"
+			)
+			run_campaign_params = [*run_campaign_params, *cf_params]
 
 	def scoped_count(
 		doctype,

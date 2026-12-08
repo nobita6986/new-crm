@@ -38,12 +38,14 @@ from crm_cskh.services import (
 	contact_attempt,
 	correction,
 	followup,
+	lead_sources,
 	marketing_import,
 	marketing_placement,
 	marketing_reporting,
 	ownership,
 	read_model,
 	runtime_cache,
+	source_assignment,
 	worker_intake,
 	worker_lifecycle,
 )
@@ -75,6 +77,21 @@ class _SqliteFrappeHarness:
 		`name` TEXT PRIMARY KEY, `user` TEXT, `full_name` TEXT, `reports_to` TEXT, `parent_crm_sales_hierarchy` TEXT,
 		`is_group` INTEGER DEFAULT 0, `lft` INTEGER, `rgt` INTEGER, `enabled` INTEGER DEFAULT 1,
 		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCRM Lead Source` (
+		`name` TEXT PRIMARY KEY, `source_name` TEXT UNIQUE,
+		`cskh_source_group` TEXT, `cskh_normalized_name_key` TEXT UNIQUE,
+		`owner` TEXT, `modified_by` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Distribution Run` (
+		`name` TEXT PRIMARY KEY, `campaign` TEXT, `idempotency_key` TEXT UNIQUE,
+		`rule_version` INTEGER DEFAULT 1, `selection_fingerprint` TEXT,
+		`status` TEXT DEFAULT 'planned', `preview_json` TEXT, `actual_json` TEXT,
+		`state_json` TEXT, `expires_at` TEXT, `started_at` TEXT, `finished_at` TEXT,
+		`error` TEXT, `lease_expires_at` TEXT, `progress` INTEGER DEFAULT 0,
+		`source_group` TEXT, `source_detail` TEXT, `import_batch` TEXT,
+		`assignment_mode` TEXT, `requested_by` TEXT, `team_scope` TEXT,
+		`owner` TEXT, `modified_by` TEXT, `creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCRM Lead` (
 		`name` TEXT PRIMARY KEY, `first_name` TEXT, `last_name` TEXT, `lead_name` TEXT,
@@ -727,6 +744,8 @@ class _SqliteFrappeHarness:
 						self["name"] = str(self["code"])
 					elif dt == "CSKH Campaign" and self.get("code"):
 						self["name"] = str(self["code"])
+					elif dt == "CRM Lead Source" and self.get("source_name"):
+						self["name"] = str(self["source_name"])
 					else:
 						prefix = "".join(w[:3].upper() for w in dt.split())
 						self["name"] = harness.next_id(prefix)
@@ -752,6 +771,10 @@ class _SqliteFrappeHarness:
 				return self
 
 			def insert(self, ignore_permissions: bool = False, ignore_links: bool = False):
+				if self.get("doctype") == "CRM Lead Source":
+					from crm_cskh.v6_models import validate_crm_lead_source
+
+					validate_crm_lead_source(self)
 				self._validate_custom_selects()
 				return self.db_insert()
 
@@ -852,6 +875,8 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			followup,
 			contact_attempt,
 			correction,
+			lead_sources,
+			source_assignment,
 			worker_intake,
 			worker_lifecycle,
 		):
@@ -860,6 +885,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		for p in self.patchers:
 			p.start()
 		self.h.validate_models = True
+
+	def _as_user(self, user: str) -> None:
+		frappe.session.user = user
 
 	def tearDown(self) -> None:
 		for p in reversed(self.patchers):
@@ -5719,6 +5747,1265 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 					"None",
 				):
 					self.assertNotIn(leaked_tok, bod_xlsx_text)
+
+	def test_manual_lead_source_catalog_normalization_concurrency_dedup_rbac_and_bod_zero_pii(
+		self,
+	) -> None:
+		"""Manual `CRM Lead Source` CRUD: normalization, concurrent duplicate 409, migration backfill, RBAC & BOD 0-PII."""
+		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import backfill_lead_source_catalog_metadata
+		from crm_cskh.v6_models import validate_crm_lead_source
+		from crm_cskh.v6_permissions import lead_source_has_permission
+
+		# 1. Pure CSKH CRM Admin (`can_manage_catalog=True`) creates manual source with whitespace & NFD normalization
+		self._as_user("admin@crm.vn")
+		cat_admin = mkt_rpc.get_status_catalog()
+		self.assertTrue(cat_admin["permissions"]["can_manage_catalog"])
+		self.assertTrue(cat_admin["permissions"]["can_assign_by_source"])
+
+		nfd_raw = "  Ho\u0323\u0302i   cho\u031b\u0323\tvie\u0323\u0302c la\u0300m   VSIP  "
+		created = mkt_rpc.create_lead_source(source_name=nfd_raw, source_group="facebook_ads")
+		self.assertTrue(created["created"])
+		self.assertEqual(created["source_name"], "Hội chợ việc làm VSIP")
+		self.assertEqual(created["source_group"], "facebook_ads")
+		self.assertFalse(created["is_default_group_source"])
+		self.assertEqual(
+			self.h.get_value("CRM Lead Source", "Hội chợ việc làm VSIP", "cskh_normalized_name_key"),
+			"hội chợ việc làm vsip",
+		)
+
+		# Audit event recorded durably
+		audit_ev = self.h.get_all(
+			"CSKH Audit Event",
+			filters={"entity_type": "CRM Lead Source", "entity_name": "Hội chợ việc làm VSIP"},
+			fields=["event_type", "actor"],
+		)
+		self.assertEqual(len(audit_ev), 1)
+		self.assertEqual(audit_ev[0]["event_type"], "lead_source_created")
+		self.assertEqual(audit_ev[0]["actor"], "admin@crm.vn")
+
+		# 2. Validation: empty, whitespace-only, control char, >140 chars, invalid source_group rejected (400)
+		for bad_name in ("", "   \t\n ", "abc\x07def", "A" * 141):
+			with self.assertRaises(InvalidRequest):
+				mkt_rpc.create_lead_source(source_name=bad_name)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.create_lead_source(source_name="Nguồn Hợp Lệ", source_group="invalid_group")
+
+		# 3. Duplicate prevention (case/whitespace variants -> 409 DUPLICATE)
+		with self.assertRaises(Conflict) as dup_ctx:
+			mkt_rpc.create_lead_source(source_name="HỘI   CHỢ VIỆC LÀM vsip", source_group="other")
+		self.assertEqual(dup_ctx.exception.code, "DUPLICATE")
+
+		# 4. Simulated concurrent duplicate race bypassing pre-check -> hits SQLite UNIQUE index -> 409 DUPLICATE
+		with mock.patch.object(
+			lead_sources,
+			"lookup_lead_source",
+			side_effect=[None, {"source_name": "Hội chợ việc làm VSIP", "source_group": "facebook_ads"}],
+		):
+			with self.assertRaises(Conflict) as race_ctx:
+				mkt_rpc.create_lead_source(source_name="hội chợ việc làm vsip", source_group="facebook_ads")
+			self.assertEqual(race_ctx.exception.code, "DUPLICATE")
+
+		# 5. Migration backfill on pre-existing legacy rows (including pre-existing case collision) stays collision-safe
+		self.h.conn.execute(
+			"INSERT INTO `tabCRM Lead Source` (`name`, `source_name`, `creation`, `modified`) "
+			"VALUES ('Facebook Ads', 'Facebook Ads', '2026-10-01 00:00:00', '2026-10-01 00:00:00')"
+		)
+		self.h.conn.execute(
+			"INSERT INTO `tabCRM Lead Source` (`name`, `source_name`, `creation`, `modified`) "
+			"VALUES ('facebook ads', 'facebook ads', '2026-10-02 00:00:00', '2026-10-02 00:00:00')"
+		)
+		bf1 = backfill_lead_source_catalog_metadata()
+		self.assertEqual(bf1["collision_rows_skipped"], 1)
+		self.assertEqual(
+			self.h.get_value("CRM Lead Source", "Facebook Ads", "cskh_source_group"), "facebook_ads"
+		)
+		self.assertEqual(
+			self.h.get_value("CRM Lead Source", "Facebook Ads", "cskh_normalized_name_key"), "facebook ads"
+		)
+		# Second run is idempotent
+		bf2 = backfill_lead_source_catalog_metadata()
+		self.assertEqual(bf2["updated"], 0)
+
+		# 6. RBAC matrix on create_lead_source & Desk/REST write guard
+		for denied_u in ("mgr.north@crm.vn", "staff.a@crm.vn", "bod@crm.vn"):
+			self._as_user(denied_u)
+			with self.assertRaises(Forbidden):
+				mkt_rpc.create_lead_source(source_name=f"Nguồn Trái Phép {denied_u}")
+			self.assertIs(lead_source_has_permission(None, ptype="create", user=denied_u), False)
+			self.assertIs(lead_source_has_permission(None, ptype="write", user=denied_u), False)
+			self.assertIsNone(lead_source_has_permission(None, ptype="read", user=denied_u))
+			with self.assertRaises((Forbidden, frappe.PermissionError)):
+				validate_crm_lead_source(frappe._dict({"source_name": "Bypass Desk"}))
+		self.assertIs(lead_source_has_permission(None, ptype="read", user="Guest"), False)
+
+		# 7. BOD receives strictly 0-PII catalog metadata (no worker/CTV/email PII)
+		self._as_user("bod@crm.vn")
+		bod_ls = mkt_rpc.list_lead_sources(search="vsip")
+		self.assertEqual(bod_ls["role_profile"], "bod")
+		self.assertFalse(bod_ls["can_manage_catalog"])
+		self.assertFalse(bod_ls["allow_pii"])
+		self.assertTrue(bod_ls["pii_redacted"])
+		self.assertEqual(bod_ls["total"], 1)
+		self.assertEqual(bod_ls["items"][0]["source_name"], "Hội chợ việc làm VSIP")
+		bod_cat = mkt_rpc.get_status_catalog()
+		self.assertFalse(bod_cat["permissions"]["can_manage_catalog"])
+		self.assertFalse(bod_cat["permissions"]["can_assign_by_source"])
+		self.assertFalse(bod_cat["permissions"]["allow_pii"])
+		self.assertIn("Hội chợ việc làm VSIP", [x["source_name"] for x in bod_cat["lead_sources"]])
+		bod_dump = json.dumps({"ls": bod_ls, "cat": bod_cat}, ensure_ascii=False)
+		self.assertNotIn("admin@crm.vn", bod_dump)
+		self.assertNotIn("staff.a@crm.vn", bod_dump)
+
+	def test_campaign_free_intake_import_and_new_cycle_preserve_initial_vs_cycle_source_with_zero_campaigns(
+		self,
+	) -> None:
+		"""Zero campaigns in DB: intake, file import preview/confirm, recare cycle, contact & >=8d milestone all run cleanly without auto-creating campaigns."""
+		# Delete ALL campaigns so `tabCSKH Campaign` is completely empty!
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Hội chợ việc làm VSIP", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Zalo Tuyển Dụng Bắc Ninh", source_group="self_sourced")
+
+		# 1. `list_intake_campaigns` does NOT auto-create a default campaign when none exist
+		self._as_user("staff.a@crm.vn")
+		camp_list = worker_intake.list_intake_campaigns(actor="staff.a@crm.vn")
+		self.assertIsNone(camp_list["default_campaign"])
+		self.assertEqual(camp_list["total"], 0)
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		# 2. Worker intake & bulk intake with manual source and NO campaign
+		intake1 = worker_intake.add_self_sourced_worker(
+			phone="0919001101",
+			full_name="Nguyễn Văn Không Chiến Dịch",
+			source_detail="Zalo Tuyển Dụng Bắc Ninh",
+			target_factory="Canon Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		self.assertIsNone(intake1["campaign"])
+		self.assertEqual(intake1["source_group"], "self_sourced")
+		self.assertEqual(intake1["source_detail"], "Zalo Tuyển Dụng Bắc Ninh")
+		self.assertEqual(self.h.get_value("CRM Lead", intake1["lead"], "source"), "Zalo Tuyển Dụng Bắc Ninh")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", intake1["lead"], "cskh_initial_source_group"), "self_sourced"
+		)
+		self.assertEqual(
+			self.h.get_value("CRM Lead", intake1["lead"], "cskh_initial_source_detail"),
+			"Zalo Tuyển Dụng Bắc Ninh",
+		)
+		self.assertIsNone(self.h.get_value("CSKH Work Item", intake1["work_item"], "campaign"))
+
+		bulk_res = worker_intake.bulk_add_self_sourced_workers(
+			lines_text="0919001102 | Trần Thị Dán Nhanh | 2000 | VSIP",
+			source_detail="Zalo Tuyển Dụng Bắc Ninh",
+			actor="staff.a@crm.vn",
+		)
+		self.assertIsNone(bulk_res["campaign"])
+		self.assertEqual(bulk_res["protected_count"], 1)
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		# 3. File import preview + confirm WITHOUT campaign (`assignment_mode="unassigned_pool"`)
+		self._as_user("mgr.north@crm.vn")
+		csv_bytes = (
+			"Họ tên,Số điện thoại,Nguồn,Nhà máy\n"
+			"Lê Văn Nhập File 1,0919001201,,Samsung Bắc Ninh\n"
+			"Lê Văn Nhập File 2,0919001202,Kênh Tự Do Chưa Đăng Ký,Foxconn\n"
+		).encode()
+		up = mkt_rpc.upload_marketing_import_file(
+			file_name="no_camp_import.csv",
+			content_base64=__import__("base64").b64encode(csv_bytes).decode("ascii"),
+		)
+		prev = mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			mapping={
+				"full_name": "Họ tên",
+				"phone": "Số điện thoại",
+				"source": "Nguồn",
+				"target_factory": "Nhà máy",
+			},
+			source_detail="Hội chợ việc làm VSIP",
+			assignment_mode="unassigned_pool",
+		)
+		self.assertIsNone(prev["campaign"])
+		self.assertEqual(prev["source_group"], "facebook_ads")
+		self.assertEqual(prev["source_detail"], "Hội chợ việc làm VSIP")
+		conf = mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+		self.assertIsNone(conf["campaign"])
+		self.assertEqual(conf["queued_unassigned_count"], 2)
+		self.assertEqual(conf["source_detail"], "Hội chợ việc làm VSIP")
+		# Non-admin import MUST NOT auto-create `CRM Lead Source` for unregistered text
+		self.assertIsNone(self.h.exists("CRM Lead Source", {"source_name": "Kênh Tự Do Chưa Đăng Ký"}))
+		# ZERO campaigns created across intake + import!
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		# 4. Campaign-free contact log -> close -> open new CareCycle with DIFFERENT manual source
+		#    Verify immutable initial Lead source vs per-cycle source + full placement & >=8d milestone without campaign!
+		self._as_user("staff.a@crm.vn")
+		mkt_rpc.record_contact_log(
+			work_item=intake1["work_item"],
+			channel="phone_call",
+			outcome_code="not_suitable",
+			note="Đợt 1 chưa phù hợp",
+			close_cycle=True,
+			completion_reason="Chưa phù hợp ca làm",
+			request_id="cf-close-1",
+		)
+		cycle2 = mkt_rpc.open_new_care_cycle(
+			lead=intake1["lead"],
+			reason_type="resigned_recare",
+			reason="NLĐ chủ động liên hệ lại qua Hội chợ VSIP",
+			source_detail="Hội chợ việc làm VSIP",
+			assigned_to="staff.a@crm.vn",
+			target_factory="Canon Quế Võ",
+		)
+		self.assertIsNone(cycle2["campaign"])
+		self.assertEqual(cycle2["cycle_source_detail"], "Hội chợ việc làm VSIP")
+		self.assertEqual(cycle2["cycle_source_group"], "facebook_ads")
+		# Immutable initial worker source strictly preserved!
+		self.assertEqual(cycle2["initial_source_group_preserved"], "self_sourced")
+		self.assertEqual(cycle2["initial_source_detail_preserved"], "Zalo Tuyển Dụng Bắc Ninh")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", intake1["lead"], "cskh_initial_source_detail"),
+			"Zalo Tuyển Dụng Bắc Ninh",
+		)
+
+		plc = mkt_rpc.confirm_actual_placement(
+			work_item=cycle2["work_item"],
+			actual_start_date="2026-11-10",
+			receiving_company="Canon Quế Võ",
+			industrial_zone="KCN Quế Võ",
+			idempotency_key="cf-plc-1",
+		)
+		wd = mkt_rpc.record_workday_confirmation(
+			placement=plc["placement_id"],
+			check_date="2026-11-18",
+			confirmed_days=8,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Xác nhận bảng chấm công đủ 8 ngày công không cần chiến dịch",
+			idempotency_key="cf-wd-8",
+		)
+		self.assertTrue(wd["milestone_created_now"])
+		self.assertTrue(wd["milestone_achieved"])
+		# Still ZERO campaigns in DB!
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+	def test_source_based_selection_and_explicit_vs_round_robin_assignment_rbac_and_audit(self) -> None:
+		"""Source-based selection & explicit/round-robin assignment without campaign, team isolation, audit trail & BOD 0-PII."""
+		# Keep one historical legacy 7d campaign to verify it stays untouched and protected!
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self.h.conn.execute(
+			"INSERT INTO `tabCSKH Campaign` (`name`, `code`, `title`, `status`, `target_workdays`, `allow_self_sourced`, `creation`, `modified`) "
+			"VALUES ('CAMP-HIST-7D', 'CAMP-HIST-7D', 'Chiến dịch lịch sử 7 ngày', 'Active', 7, 1, '2026-08-01 00:00:00', '2026-08-01 00:00:00')"
+		)
+		# Add an unscoped Sales Manager (not in `CRM Sales Hierarchy`) for fail-closed RBAC verification
+		self.h.roles_by_user["mgr.unscoped@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "mgr.unscoped@crm.vn", "full_name": "Unscoped Mgr", "enabled": 1}
+		).insert()
+		for rname in ("Sales Manager", "Sales User"):
+			self.h.make_doc(
+				{"doctype": "Has Role", "parent": "mgr.unscoped@crm.vn", "parenttype": "User", "role": rname}
+			).insert()
+
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Sự kiện KCN Quế Võ", source_group="other")
+		mkt_rpc.create_lead_source(source_name="Fanpage Tuyển Dụng Bắc Ninh", source_group="facebook_ads")
+
+		# Team North manager imports 6 workers into unassigned pool (NO campaign)
+		self._as_user("mgr.north@crm.vn")
+		north_csv = "\n".join(
+			[
+				"Họ tên,Số điện thoại",
+				*[f"NLĐ Sự Kiện {i},091910000{i}" for i in range(1, 7)],
+			]
+		).encode("utf-8")
+		up_n = mkt_rpc.upload_marketing_import_file(
+			file_name="team_north_event.csv",
+			content_base64=__import__("base64").b64encode(north_csv).decode("ascii"),
+		)
+		prev_n = mkt_rpc.preview_marketing_import(
+			file_name=up_n["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Sự kiện KCN Quế Võ",
+			assignment_mode="unassigned_pool",
+		)
+		conf_n = mkt_rpc.confirm_marketing_import(batch_id=prev_n["batch_id"])
+		self.assertEqual(conf_n["queued_unassigned_count"], 6)
+
+		# Admin imports 2 workers into global unassigned pool (NO campaign)
+		self._as_user("admin@crm.vn")
+		adm_csv = ("Họ tên,Số điện thoại\nNLĐ Fanpage 1,0919200001\nNLĐ Fanpage 2,0919200002\n").encode()
+		up_a = mkt_rpc.upload_marketing_import_file(
+			file_name="admin_fanpage.csv",
+			content_base64=__import__("base64").b64encode(adm_csv).decode("ascii"),
+		)
+		prev_a = mkt_rpc.preview_marketing_import(
+			file_name=up_a["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage Tuyển Dụng Bắc Ninh",
+			assignment_mode="unassigned_pool",
+		)
+		conf_a = mkt_rpc.confirm_marketing_import(batch_id=prev_a["batch_id"])
+		self.assertEqual(conf_a["queued_unassigned_count"], 2)
+		admin_wis = [
+			r["work_item"] for r in mkt_rpc.list_assignable_records(import_batch=prev_a["batch_id"])["items"]
+		]
+
+		# 1. Team North Manager sees ONLY Team North's 6 records; cannot access Admin's batch or cross-team target
+		self._as_user("mgr.north@crm.vn")
+		north_pool = mkt_rpc.list_assignable_records(source="Sự kiện KCN Quế Võ")
+		self.assertEqual(north_pool["total"], 6)
+		self.assertEqual(north_pool["source_summary"][0]["source_detail"], "Sự kiện KCN Quế Võ")
+		eligible_u = {t["user"] for t in north_pool["eligible_targets"]}
+		self.assertIn("staff.a@crm.vn", eligible_u)
+		self.assertIn("staff.b@crm.vn", eligible_u)
+		self.assertNotIn("staff.other@crm.vn", eligible_u)
+
+		with self.assertRaises(Forbidden):
+			mkt_rpc.list_assignable_records(import_batch=prev_a["batch_id"])
+		with self.assertRaises(Forbidden):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.other@crm.vn",
+				source="Sự kiện KCN Quế Võ",
+			)
+		with self.assertRaises(Forbidden):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.a@crm.vn",
+				work_items=admin_wis,
+			)
+
+		# 2. Team North Manager dry_run + explicit assignment of 2 selected Work Items (idempotent + conflict check)
+		first_two = [north_pool["items"][0]["work_item"], north_pool["items"][1]["work_item"]]
+		dry = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=first_two,
+			dry_run=True,
+		)
+		self.assertTrue(dry["dry_run"])
+		self.assertEqual(dry["total_matched"], 2)
+		self.assertEqual(dry["per_user_counts"], {"staff.a@crm.vn": 2})
+		# DB still untouched after dry_run
+		self.assertEqual(self.h.get_value("CSKH Work Item", first_two[0], "status"), "queued")
+
+		exp_res = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=first_two,
+			reason="Giao 2 hồ sơ ưu tiên cho Staff A",
+			idempotency_key="src-exp-north-01",
+		)
+		self.assertFalse(exp_res["idempotent_replay"])
+		self.assertEqual(exp_res["assigned_count"], 2)
+		self.assertIsNone(exp_res["campaign"])
+		# Verify audit trail + ownership sync
+		run_id_1 = exp_res["run_id"]
+		self.assertEqual(self.h.get_value("CSKH Distribution Run", run_id_1, "status"), "completed")
+		self.assertIsNone(self.h.get_value("CSKH Distribution Run", run_id_1, "campaign"))
+		self.assertEqual(self.h.get_value("CSKH Work Item", first_two[0], "allocation_run"), run_id_1)
+		lead_0 = north_pool["items"][0]["lead"]
+		self.assertEqual(self.h.get_value("CRM Lead", lead_0, "lead_owner"), "staff.a@crm.vn")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", lead_0, "cskh_initial_source_detail"), "Sự kiện KCN Quế Võ"
+		)
+		self.assertTrue(
+			self.h.exists(
+				"CSKH Assignment History", {"work_item": first_two[0], "distribution_run": run_id_1}
+			)
+		)
+		self.assertTrue(
+			self.h.exists(
+				"CSKH Audit Event", {"work_item": first_two[0], "event_type": "source_assignment_assigned"}
+			)
+		)
+
+		# Idempotent replay + conflict on different payload
+		replay = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=first_two,
+			reason="Giao 2 hồ sơ ưu tiên cho Staff A",
+			idempotency_key="src-exp-north-01",
+		)
+		self.assertTrue(replay["idempotent_replay"])
+		self.assertEqual(replay["run_id"], run_id_1)
+		with self.assertRaises(Conflict) as idem_ctx:
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.b@crm.vn",
+				work_items=first_two,
+				idempotency_key="src-exp-north-01",
+			)
+		self.assertEqual(idem_ctx.exception.code, "IDEMPOTENCY_CONFLICT")
+
+		# 3. Team North Manager round-robin distributes remaining 4 records by source evenly (2 / 2)
+		rr_res = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.b@crm.vn"],
+			source="Sự kiện KCN Quế Võ",
+			reason="Chia đều 4 hồ sơ còn lại từ nguồn Sự kiện KCN Quế Võ",
+		)
+		self.assertEqual(rr_res["assigned_count"], 4)
+		self.assertEqual(rr_res["per_user_counts"], {"staff.a@crm.vn": 2, "staff.b@crm.vn": 2})
+		self.assertEqual(mkt_rpc.list_assignable_records(source="Sự kiện KCN Quế Võ")["total"], 0)
+
+		# 4. RBAC blocks Staff, unscoped Manager, and BOD on assignment actions; BOD gets 0-PII run summaries
+		for blocked_u in ("staff.a@crm.vn", "mgr.unscoped@crm.vn", "bod@crm.vn"):
+			self._as_user(blocked_u)
+			with self.assertRaises(Forbidden):
+				mkt_rpc.list_assignable_records(source="Sự kiện KCN Quế Võ")
+			with self.assertRaises(Forbidden):
+				mkt_rpc.assign_by_source(
+					assignment_mode="explicit_user",
+					target_user="staff.a@crm.vn",
+					source="Sự kiện KCN Quế Võ",
+				)
+
+		self._as_user("bod@crm.vn")
+		bod_runs = mkt_rpc.list_source_assignment_runs()
+		self.assertFalse(bod_runs["allow_pii"])
+		self.assertTrue(bod_runs["pii_redacted"])
+		self.assertGreaterEqual(bod_runs["total"], 2)
+		bod_runs_json = json.dumps(bod_runs, ensure_ascii=False)
+		self.assertNotIn("mgr.north@crm.vn", bod_runs_json)
+		self.assertNotIn("staff.a@crm.vn", bod_runs_json)
+		self.assertNotIn("requested_by", bod_runs_json)
+		self.assertNotIn("per_user_counts", bod_runs_json)
+
+		# 5. Admin assigns global batch evenly across teams (`staff.a` + `staff.other`) & historical 7d campaign stays protected
+		self._as_user("admin@crm.vn")
+		adm_rr = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.other@crm.vn"],
+			import_batch=prev_a["batch_id"],
+		)
+		self.assertEqual(adm_rr["assigned_count"], 2)
+		self.assertEqual(adm_rr["per_user_counts"], {"staff.a@crm.vn": 1, "staff.other@crm.vn": 1})
+		# Historical 7-day campaign preserved intact and still rejected when explicitly passed
+		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-HIST-7D", "target_workdays"), 7)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.a@crm.vn",
+				source="Fanpage Tuyển Dụng Bắc Ninh",
+				campaign="CAMP-HIST-7D",
+			)
+
+	def test_manual_source_reporting_reconciliation_dashboard_cohort_drilldown_excel_cycle_vs_original(
+		self,
+	) -> None:
+		"""1:1 Dashboard-Cohort-Drilldown-Excel parity when filtering by canonical group vs detailed manual source in cycle & original modes."""
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage Bắc Ninh", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Hội chợ việc làm VSIP", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Tờ rơi KCN Quế Võ", source_group="other")
+
+		# Worker 1: Fanpage Bắc Ninh (facebook_ads) -> placed & reached 8 days (Cohort A)
+		self._as_user("staff.a@crm.vn")
+		w1 = worker_intake.add_self_sourced_worker(
+			phone="0919300001",
+			full_name="NLĐ Fanpage BN",
+			source_detail="Fanpage Bắc Ninh",
+			target_factory="Canon Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		p1 = mkt_rpc.confirm_actual_placement(
+			work_item=w1["work_item"],
+			actual_start_date="2026-11-05",
+			receiving_company="Canon Quế Võ",
+			industrial_zone="KCN Quế Võ",
+			idempotency_key="rep-p1",
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=p1["placement_id"],
+			check_date="2026-11-15",
+			confirmed_days=8,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Đủ 8 công",
+			idempotency_key="rep-wd1",
+		)
+
+		# Worker 2: Hội chợ việc làm VSIP (facebook_ads) -> placed & reached 8 days (Cohort A)
+		self._as_user("staff.b@crm.vn")
+		w2 = worker_intake.add_self_sourced_worker(
+			phone="0919300002",
+			full_name="NLĐ Hội Chợ VSIP",
+			source_detail="Hội chợ việc làm VSIP",
+			target_factory="Foxconn",
+			actor="staff.b@crm.vn",
+		)
+		p2 = mkt_rpc.confirm_actual_placement(
+			work_item=w2["work_item"],
+			actual_start_date="2026-11-06",
+			receiving_company="Foxconn",
+			industrial_zone="KCN Quang Châu",
+			idempotency_key="rep-p2",
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=p2["placement_id"],
+			check_date="2026-11-16",
+			confirmed_days=9,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Đủ 9 công",
+			idempotency_key="rep-wd2",
+		)
+
+		# Worker 3: Initial source = "Tờ rơi KCN Quế Võ" (`other`), Cycle #1 closed,
+		#           Cycle #2 opened via "Hội chợ việc làm VSIP" (`facebook_ads`) -> placed & resigned early (Cohort B)
+		self._as_user("staff.a@crm.vn")
+		w3_c1 = worker_intake.add_self_sourced_worker(
+			phone="0919300003",
+			full_name="NLĐ Gốc Tờ Rơi Đợt 2 VSIP",
+			source_detail="Tờ rơi KCN Quế Võ",
+			target_factory="Samsung",
+			actor="staff.a@crm.vn",
+		)
+		mkt_rpc.record_contact_log(
+			work_item=w3_c1["work_item"],
+			channel="phone_call",
+			outcome_code="not_suitable",
+			note="Đợt 1 chưa đi",
+			close_cycle=True,
+			completion_reason="Chưa đi đợt 1",
+			request_id="rep-w3-close1",
+		)
+		w3_c2 = mkt_rpc.open_new_care_cycle(
+			lead=w3_c1["lead"],
+			reason_type="resigned_recare",
+			reason="Chăm lại qua Hội chợ việc làm VSIP",
+			source_detail="Hội chợ việc làm VSIP",
+			assigned_to="staff.a@crm.vn",
+			target_factory="Foxconn",
+		)
+		p3 = mkt_rpc.confirm_actual_placement(
+			work_item=w3_c2["work_item"],
+			actual_start_date="2026-11-08",
+			receiving_company="Foxconn",
+			industrial_zone="KCN Quang Châu",
+			idempotency_key="rep-p3",
+		)
+		mkt_rpc.record_resignation(
+			placement=p3["placement_id"],
+			resigned_date="2026-11-12",
+			reason="Nghỉ sớm sau 4 ngày",
+			conclusive_early_resignation=True,
+			close_cycle=True,
+		)
+
+		# 1. Group filter `source="facebook_ads"` rolls up BOTH "Fanpage Bắc Ninh" (1) + "Hội chợ việc làm VSIP" (2) = 3 cycles / 3 placements
+		self._as_user("admin@crm.vn")
+		common_dates = {
+			"date_from": "2026-11-01",
+			"date_to": "2026-11-20",
+			"as_of": "2026-11-20 12:00:00",
+		}
+		ov_grp = mkt_rpc.get_cskh_overview(source="facebook_ads", **common_dates)
+		coh_grp = mkt_rpc.get_placement_cohort_report(source="facebook_ads", **common_dates)
+		dd_grp = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period", source="facebook_ads", **common_dates
+		)
+		self.assertEqual(ov_grp["summary_cards"]["cycles_opened_in_period"]["value"], 3)
+		self.assertEqual(ov_grp["summary_cards"]["new_placements_in_period"]["value"], 3)
+		self.assertEqual(coh_grp["cohort_totals"]["N"], 3)
+		self.assertEqual(coh_grp["cohort_totals"]["A"], 2)
+		self.assertEqual(coh_grp["cohort_totals"]["B"], 1)
+		self.assertEqual(dd_grp["total"], 3)
+		# Verify `by_source_detail_rows` distinguishes both manual channels under `facebook_ads`
+		det_map = {r["source_detail"]: r["cycles_opened"] for r in ov_grp["by_source_detail_rows"]}
+		self.assertEqual(det_map.get("Fanpage Bắc Ninh"), 1)
+		self.assertEqual(det_map.get("Hội chợ việc làm VSIP"), 2)
+
+		# 2. Detailed manual source filter `source="Hội chợ việc làm VSIP"` in `cycle` mode -> ONLY 2 cycles / 2 placements (1 A, 1 B)
+		ov_det = mkt_rpc.get_cskh_overview(
+			source="Hội chợ việc làm VSIP", source_mode="cycle", **common_dates
+		)
+		coh_det = mkt_rpc.get_placement_cohort_report(
+			source="Hội chợ việc làm VSIP", source_mode="cycle", **common_dates
+		)
+		dd_det = mkt_rpc.get_marketing_drilldown(
+			metric_key="new_placements_in_period",
+			source="Hội chợ việc làm VSIP",
+			source_mode="cycle",
+			**common_dates,
+		)
+		self.assertEqual(ov_det["filter_echo"]["cycle_source_detail"], "Hội chợ việc làm VSIP")
+		self.assertEqual(ov_det["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(ov_det["summary_cards"]["new_placements_in_period"]["value"], 2)
+		self.assertEqual(coh_det["cohort_totals"]["N"], 2)
+		self.assertEqual(coh_det["cohort_totals"]["A"], 1)
+		self.assertEqual(coh_det["cohort_totals"]["B"], 1)
+		self.assertEqual(dd_det["total"], 2)
+
+		# 3. Initial vs Cycle distinction (`source_mode="original"` vs `source_mode="cycle"`) for `"Tờ rơi KCN Quế Võ"`
+		ov_orig = mkt_rpc.get_cskh_overview(
+			source="Tờ rơi KCN Quế Võ", source_mode="original", **common_dates
+		)
+		coh_orig = mkt_rpc.get_placement_cohort_report(
+			source="Tờ rơi KCN Quế Võ", source_mode="original", **common_dates
+		)
+		ov_cyc_tr = mkt_rpc.get_cskh_overview(source="Tờ rơi KCN Quế Võ", source_mode="cycle", **common_dates)
+		# Original mode captures BOTH Cycle #1 and Cycle #2 (including Cycle #2's placement!) of Worker 3
+		self.assertEqual(ov_orig["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(ov_orig["summary_cards"]["new_placements_in_period"]["value"], 1)
+		self.assertEqual(coh_orig["cohort_totals"]["N"], 1)
+		self.assertEqual(coh_orig["cohort_totals"]["B"], 1)
+		# Cycle mode captures ONLY Cycle #1 (0 placements)
+		self.assertEqual(ov_cyc_tr["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+		self.assertEqual(ov_cyc_tr["summary_cards"]["new_placements_in_period"]["value"], 0)
+
+		# 4. Excel export 1:1 parity on detailed source filter (overview, cohort, drilldown) + BOD 0-PII check
+		with tempfile.TemporaryDirectory() as tmpdir:
+			os.makedirs(os.path.join(tmpdir, "private", "files"), exist_ok=True)
+			with mock.patch.object(
+				frappe, "get_site_path", side_effect=lambda *parts: os.path.join(tmpdir, *parts), create=True
+			):
+				exp_ov = mkt_rpc.export_marketing_excel(
+					export_target="overview_per_cskh",
+					source="Hội chợ việc làm VSIP",
+					source_mode="cycle",
+					**common_dates,
+				)
+				dl_ov = mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+				wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+				ws_ov = wb_ov["Tong_Quan_CSKH"]
+				ov_excel_rows = list(ws_ov.iter_rows(min_row=2, values_only=True))
+				self.assertEqual(sum(int(r[5] or 0) for r in ov_excel_rows), 2)
+				self.assertEqual(sum(int(r[11] or 0) for r in ov_excel_rows), 2)
+
+				exp_coh = mkt_rpc.export_marketing_excel(
+					export_target="placement_cohort",
+					source="Hội chợ việc làm VSIP",
+					source_mode="cycle",
+					**common_dates,
+				)
+				dl_coh = mkt_rpc.download_marketing_export(job_id=exp_coh["job_id"])
+				wb_coh = openpyxl.load_workbook(io.BytesIO(dl_coh["content"]))
+				coh_excel_rows = list(wb_coh["Cohort_Giu_Chan_7Ngay"].iter_rows(min_row=2, values_only=True))
+				self.assertEqual(sum(int(r[2] or 0) for r in coh_excel_rows), 2)
+				self.assertEqual(sum(int(r[3] or 0) for r in coh_excel_rows), 1)
+				self.assertEqual(sum(int(r[4] or 0) for r in coh_excel_rows), 1)
+
+				exp_dd = mkt_rpc.export_marketing_excel(
+					export_target="drilldown",
+					metric_key="new_placements_in_period",
+					source="Hội chợ việc làm VSIP",
+					source_mode="cycle",
+					**common_dates,
+				)
+				dl_dd = mkt_rpc.download_marketing_export(job_id=exp_dd["job_id"])
+				wb_dd = openpyxl.load_workbook(io.BytesIO(dl_dd["content"]))
+				dd_excel_rows = list(wb_dd["Danh_Sach_Chi_Tiet"].iter_rows(min_row=2, values_only=True))
+				self.assertEqual(len(dd_excel_rows), 2)
+				self.assertTrue(all("Hội chợ việc làm VSIP" in str(r[7]) for r in dd_excel_rows))
+
+		# BOD overview on detailed manual source: exact numbers, 0 PII
+		self._as_user("bod@crm.vn")
+		ov_bod = mkt_rpc.get_cskh_overview(
+			source="Hội chợ việc làm VSIP", source_mode="cycle", **common_dates
+		)
+		self.assertFalse(ov_bod["allow_pii"])
+		self.assertEqual(ov_bod["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(ov_bod["summary_cards"]["new_placements_in_period"]["value"], 2)
+		self.assertIn(
+			"Hội chợ việc làm VSIP",
+			[x["source_name"] for x in ov_bod["filter_options"]["lead_sources"]],
+		)
+		bod_txt = json.dumps(ov_bod, ensure_ascii=False)
+		self.assertNotIn("NLĐ Hội Chợ VSIP", bod_txt)
+		self.assertNotIn("0919300002", bod_txt)
+
+	def test_m3_01_unified_group_and_detail_source_filter_admin_manager_scope_and_dedup(self) -> None:
+		"""M3-01: Shared group/detail filter rule for `list_assignable_records` & `assign_by_source` across Admin & Sales Manager with scope & dedup guards."""
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage KCN VSIP", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Facebook Tuyển Gấp Bắc Ninh", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Sự kiện KCN Quế Võ", source_group="other")
+
+		# Team North imports 2 detailed `facebook_ads` sources + 1 `other` source into unassigned pool
+		self._as_user("mgr.north@crm.vn")
+		north_wis_fb: list[str] = []
+		for idx, (src_name, phone) in enumerate(
+			(
+				("Fanpage KCN VSIP", "0919500001"),
+				("Facebook Tuyển Gấp Bắc Ninh", "0919500002"),
+				("Sự kiện KCN Quế Võ", "0919500003"),
+			),
+			start=1,
+		):
+			csv_bytes = f"Họ tên,Số điện thoại\nNLĐ M3 Bắc {idx},{phone}\n".encode()
+			up = mkt_rpc.upload_marketing_import_file(
+				file_name=f"m3_north_{idx}.csv",
+				content_base64=__import__("base64").b64encode(csv_bytes).decode("ascii"),
+			)
+			prev = mkt_rpc.preview_marketing_import(
+				file_name=up["file_id"],
+				mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+				source_detail=src_name,
+				assignment_mode="unassigned_pool",
+			)
+			conf = mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+			self.assertEqual(conf["queued_unassigned_count"], 1)
+			if src_name != "Sự kiện KCN Quế Võ":
+				listed = mkt_rpc.list_assignable_records(import_batch=prev["batch_id"])
+				north_wis_fb.append(str(listed["items"][0]["work_item"]))
+
+		# Admin imports 2 detailed `facebook_ads` records (outside Team North scope!)
+		self._as_user("admin@crm.vn")
+		adm_csv = ("Họ tên,Số điện thoại\nNLĐ M3 Admin 1,0919500011\nNLĐ M3 Admin 2,0919500012\n").encode()
+		up_a = mkt_rpc.upload_marketing_import_file(
+			file_name="m3_admin_fb.csv",
+			content_base64=__import__("base64").b64encode(adm_csv).decode("ascii"),
+		)
+		prev_a = mkt_rpc.preview_marketing_import(
+			file_name=up_a["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage KCN VSIP",
+			assignment_mode="unassigned_pool",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_a["batch_id"])
+		admin_fb_wis = [
+			str(r["work_item"])
+			for r in mkt_rpc.list_assignable_records(import_batch=prev_a["batch_id"])["items"]
+		]
+		self.assertEqual(len(admin_fb_wis), 2)
+
+		# 1. Verify ALL group-filter representations match identically between `list_assignable_records` & `assign_by_source(dry_run=True)`
+		group_filter_variants = (
+			{"source": "facebook_ads"},
+			{"source": "Facebook Ads"},
+			{"source": "Quảng cáo Facebook"},
+			{"source": "Facebook Ads", "source_group": "facebook_ads", "source_detail": "Facebook Ads"},
+		)
+		for actor_u, target_u, expected_cnt in (
+			("mgr.north@crm.vn", "staff.a@crm.vn", 2),
+			("admin@crm.vn", "staff.a@crm.vn", 4),
+		):
+			self._as_user(actor_u)
+			for filt in group_filter_variants:
+				listed = mkt_rpc.list_assignable_records(record_type="all_unassigned", **filt)
+				dry = mkt_rpc.assign_by_source(
+					assignment_mode="explicit_user",
+					target_user=target_u,
+					record_type="all_unassigned",
+					dry_run=True,
+					**filt,
+				)
+				self.assertEqual(listed["total"], expected_cnt, f"{actor_u} list mismatch for {filt}")
+				self.assertEqual(dry["total_matched"], expected_cnt, f"{actor_u} dry_run mismatch for {filt}")
+				self.assertEqual(listed["filters"]["source_group"], "facebook_ads")
+				self.assertIsNone(listed["filters"]["source_detail"])
+				self.assertEqual(
+					[r["work_item"] for r in listed["items"]],
+					[p["work_item"] for p in dry["planned_items"]],
+				)
+
+		# 2. Sales Manager assigns detailed-source records while filtering by group (explicit selection + group batch),
+		#    still blocked (`403`) on cross-team IDs and protected against duplicate assignment!
+		self._as_user("mgr.north@crm.vn")
+		with self.assertRaises(Forbidden):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.a@crm.vn",
+				work_items=[admin_fb_wis[0]],
+				source="Facebook Ads",
+				source_group="facebook_ads",
+				source_detail="Facebook Ads",
+			)
+
+		# Explicit detailed-source record under group filter succeeds for Sales Manager
+		mgr_exp = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=[north_wis_fb[0]],
+			source="Facebook Ads",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+			reason="M3-01 Sales Manager giao nguồn chi tiết khi lọc theo nhóm",
+		)
+		self.assertEqual(mgr_exp["total_matched"], 1)
+		self.assertEqual(mgr_exp["assigned_count"], 1)
+		self.assertEqual(self.h.get_value("CSKH Work Item", north_wis_fb[0], "assigned_to"), "staff.a@crm.vn")
+
+		# Duplicate assignment guard: re-assigning the already-assigned record under `queued` assigns 0 & never duplicates claim/history!
+		dup_res = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.b@crm.vn",
+			work_items=[north_wis_fb[0]],
+			record_type="queued",
+			source="facebook_ads",
+		)
+		self.assertEqual(dup_res["total_matched"], 0)
+		self.assertEqual(dup_res["assigned_count"], 0)
+		self.assertEqual(self.h.get_value("CSKH Work Item", north_wis_fb[0], "assigned_to"), "staff.a@crm.vn")
+		self.assertEqual(
+			self.h.sql(
+				"SELECT COUNT(*) FROM `tabCSKH Assignment History` WHERE `work_item` = %s AND `action` = 'assign'",
+				(north_wis_fb[0],),
+			)[0][0],
+			1,
+		)
+
+		# Remaining detailed-source record in Team North under group filter assigns cleanly
+		mgr_grp_rem = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.b@crm.vn",
+			source="Facebook Ads",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+		)
+		self.assertEqual(mgr_grp_rem["assigned_count"], 1)
+		self.assertEqual(self.h.get_value("CSKH Work Item", north_wis_fb[1], "assigned_to"), "staff.b@crm.vn")
+		self.assertEqual(mkt_rpc.list_assignable_records(source="facebook_ads")["total"], 0)
+
+		# 3. Admin assigns remaining 2 detailed-source records while filtering by group (`Facebook Ads`)
+		self._as_user("admin@crm.vn")
+		adm_grp_res = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.other@crm.vn"],
+			source="Facebook Ads",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+		)
+		self.assertEqual(adm_grp_res["total_matched"], 2)
+		self.assertEqual(adm_grp_res["assigned_count"], 2)
+		self.assertEqual(adm_grp_res["per_user_counts"], {"staff.a@crm.vn": 1, "staff.other@crm.vn": 1})
+		self.assertEqual(mkt_rpc.list_assignable_records(source="facebook_ads")["total"], 0)
+
+	def test_m4_01_run_history_campaign_free_manager_scope_total_matched_legacy_compat_and_bod_redaction(
+		self,
+	) -> None:
+		"""M4-01: Sales Manager sees own-team campaign-free runs, `total_matched` & legacy runs reconcile, BOD hides IDs & emails across new and legacy APIs."""
+		from crm_cskh.api import distribution as distribution_api
+		from crm_cskh.api import run_history as run_history_api
+
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		# Seed Team South manager (`mgr.south@crm.vn`) in `CRM Sales Hierarchy` above `NODE-OTHER`
+		self.h.roles_by_user["mgr.south@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "mgr.south@crm.vn", "full_name": "Quản lý Miền Nam", "enabled": 1}
+		).insert()
+		for rname in ("Sales Manager", "Sales User"):
+			self.h.make_doc(
+				{"doctype": "Has Role", "parent": "mgr.south@crm.vn", "parenttype": "User", "role": rname}
+			).insert()
+		self.h.conn.execute("UPDATE `tabCRM Sales Hierarchy` SET `rgt` = 12 WHERE `name` = 'NODE-ROOT'")
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `lft` = 9, `rgt` = 10 WHERE `name` = 'NODE-OTHER'"
+		)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MGR-S",
+				"user": "mgr.south@crm.vn",
+				"lft": 8,
+				"rgt": 11,
+				"enabled": 1,
+			}
+		).insert()
+
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage Miền Bắc M4", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Fanpage Miền Nam M4", source_group="facebook_ads")
+
+		# 1. Team North Manager runs a campaign-free assignment (`total_matched = 3`)
+		self._as_user("mgr.north@crm.vn")
+		n_csv = (
+			"Họ tên,Số điện thoại\n"
+			"NLĐ M4 Bắc 1,0919600001\nNLĐ M4 Bắc 2,0919600002\nNLĐ M4 Bắc 3,0919600003\n"
+		).encode()
+		up_n = mkt_rpc.upload_marketing_import_file(
+			file_name="m4_north.csv",
+			content_base64=__import__("base64").b64encode(n_csv).decode("ascii"),
+		)
+		prev_n = mkt_rpc.preview_marketing_import(
+			file_name=up_n["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage Miền Bắc M4",
+			assignment_mode="unassigned_pool",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_n["batch_id"])
+		north_run = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.b@crm.vn"],
+			import_batch=prev_n["batch_id"],
+		)
+		north_run_id = str(north_run["run_id"])
+		self.assertEqual(north_run["total_matched"], 3)
+
+		# 2. Team South Manager runs a separate campaign-free assignment (`total_matched = 2`)
+		self._as_user("mgr.south@crm.vn")
+		s_csv = "Họ tên,Số điện thoại\nNLĐ M4 Nam 1,0919600011\nNLĐ M4 Nam 2,0919600012\n".encode()
+		up_s = mkt_rpc.upload_marketing_import_file(
+			file_name="m4_south.csv",
+			content_base64=__import__("base64").b64encode(s_csv).decode("ascii"),
+		)
+		prev_s = mkt_rpc.preview_marketing_import(
+			file_name=up_s["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage Miền Nam M4",
+			assignment_mode="unassigned_pool",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_s["batch_id"])
+		south_run = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.other@crm.vn",
+			import_batch=prev_s["batch_id"],
+		)
+		south_run_id = str(south_run["run_id"])
+
+		# 3. Seed a legacy shared-campaign distribution run with legacy `eligible_count`/`assigned`/`created`/`errors`/`skipped`
+		self._as_user("admin@crm.vn")
+		legacy_camp = self.h.make_doc(
+			{
+				"doctype": "CSKH Campaign",
+				"code": "CAMP-M4-LEGACY",
+				"title": "Chiến dịch lịch sử M4",
+				"status": "Active",
+				"target_workdays": 8,
+				"team_scope": None,
+			}
+		).insert()
+		legacy_run = self.h.make_doc(
+			{
+				"doctype": "CSKH Distribution Run",
+				"campaign": legacy_camp.name,
+				"status": "completed_with_errors",
+				"rule_version": 2,
+				"idempotency_key": "m4-legacy-idem-secret",
+				"selection_fingerprint": "m4-legacy-fp-secret",
+				"progress": 4,
+				"preview_json": json.dumps(
+					{
+						"eligible_count": 4,
+						"excluded_count": 1,
+						"targets": [
+							{"user": "staff.a@crm.vn", "weight": 50, "planned": 2},
+							{"user": "staff.other@crm.vn", "weight": 50, "planned": 2},
+						],
+						"simulated": {"staff.a@crm.vn": 2, "staff.other@crm.vn": 2},
+						"excluded_assignees": [{"user": "staff.b@crm.vn", "reason": "capacity_full"}],
+					}
+				),
+				"actual_json": json.dumps(
+					{
+						"total": 4,
+						"created": 3,
+						"errors": 1,
+						"assigned": {"staff.a@crm.vn": 2, "staff.other@crm.vn": 1},
+						"skipped": [{"lead": "LEAD-M4-SKIP-SECRET", "reason": "capacity_full"}],
+					}
+				),
+			}
+		).insert()
+		legacy_run_id = str(legacy_run.name)
+
+		# 4. Sales Manager (`mgr.north@crm.vn`) sees own-team campaign-free run + scoped legacy run, NEVER Team South's run!
+		self._as_user("mgr.north@crm.vn")
+		mgr_src_runs = mkt_rpc.list_source_assignment_runs()
+		mgr_src_ids = {r["run_id"] for r in mgr_src_runs["items"]}
+		self.assertIn(north_run_id, mgr_src_ids)
+		self.assertNotIn(south_run_id, mgr_src_ids)
+
+		mgr_legacy_runs = run_history_api.runs()
+		mgr_by_id = {r["run_id"]: r for r in mgr_legacy_runs["items"]}
+		self.assertIn(north_run_id, mgr_by_id)
+		self.assertNotIn(south_run_id, mgr_by_id)
+		self.assertIn(legacy_run_id, mgr_by_id)
+		# Verify `total_matched` & counts on campaign-free run in legacy `run_history.runs`
+		mgr_cf_row = mgr_by_id[north_run_id]
+		self.assertIsNone(mgr_cf_row["campaign"])
+		self.assertEqual(mgr_cf_row["total"], 3)
+		self.assertEqual(mgr_cf_row["total_matched"], 3)
+		self.assertEqual(mgr_cf_row["created"], 3)
+		self.assertEqual(mgr_cf_row["assigned"], {"staff.a@crm.vn": 2, "staff.b@crm.vn": 1})
+		# Verify legacy shared-campaign run preserves team-scoped counts & excludes `staff.other`
+		mgr_leg_row = mgr_by_id[legacy_run_id]
+		self.assertEqual(mgr_leg_row["assigned"], {"staff.a@crm.vn": 2})
+		self.assertEqual(mgr_leg_row["created"], 2)
+		self.assertNotIn("staff.other@crm.vn", json.dumps(mgr_legacy_runs, ensure_ascii=False, default=str))
+
+		# 5. Admin sees BOTH new (`total_matched = 3`) & legacy (`total = 4, created = 3, errors = 1`) accurately across all APIs
+		self._as_user("admin@crm.vn")
+		adm_hist = run_history_api.runs()
+		adm_by_id = {r["run_id"]: r for r in adm_hist["items"]}
+		self.assertEqual(adm_by_id[north_run_id]["total"], 3)
+		self.assertEqual(adm_by_id[north_run_id]["total_matched"], 3)
+		self.assertEqual(adm_by_id[north_run_id]["created"], 3)
+		self.assertEqual(adm_by_id[legacy_run_id]["total"], 4)
+		self.assertEqual(adm_by_id[legacy_run_id]["created"], 3)
+		self.assertEqual(adm_by_id[legacy_run_id]["errors"], 1)
+		adm_get_new = distribution_api.get_run(run_id=north_run_id)
+		self.assertEqual(adm_get_new["total"], 3)
+		self.assertEqual(adm_get_new["total_matched"], 3)
+		self.assertEqual(adm_get_new["created"], 3)
+
+		# 6. BOD receives exact aggregate counts with ALL identifiers & assignee emails hidden across ALL THREE history APIs!
+		self._as_user("bod@crm.vn")
+		bod_new_runs = mkt_rpc.list_source_assignment_runs()
+		bod_legacy_runs = run_history_api.runs()
+		bod_get_new = distribution_api.get_run(run_id=north_run_id)
+		bod_get_leg = distribution_api.get_run(run_id=legacy_run_id)
+
+		self.assertFalse(bod_new_runs["allow_pii"])
+		self.assertTrue(bod_new_runs["pii_redacted"])
+		self.assertFalse(bod_legacy_runs["allow_pii"])
+		self.assertTrue(bod_legacy_runs["pii_redacted"])
+		self.assertEqual(bod_get_new["total"], 3)
+		self.assertEqual(bod_get_new["total_matched"], 3)
+		self.assertEqual(bod_get_new["created"], 3)
+		self.assertEqual(bod_get_new["assigned"], {})
+		self.assertEqual(bod_get_leg["total"], 4)
+		self.assertEqual(bod_get_leg["created"], 3)
+		self.assertEqual(bod_get_leg["errors"], 1)
+		self.assertEqual(bod_get_leg["assigned"], {})
+		self.assertEqual(bod_get_leg["skipped"], [])
+		self.assertEqual(bod_get_leg["excluded_assignees"], [])
+
+		for item in (*bod_new_runs["items"], *bod_legacy_runs["items"]):
+			self.assertIsNone(item.get("run_id"))
+			self.assertIsNone(item.get("import_batch"))
+			self.assertIsNone(item.get("campaign"))
+		for item in bod_legacy_runs["items"]:
+			self.assertIsNone(item.get("idempotency_key"))
+			self.assertIsNone(item.get("selection_fingerprint"))
+			self.assertEqual(item.get("assigned"), {})
+			self.assertEqual(item.get("active_owned"), {})
+			self.assertEqual(item.get("skipped"), [])
+			self.assertEqual(item["preview"]["targets"], [])
+			self.assertEqual(item["preview"]["simulated"], {})
+			self.assertEqual(item["preview"]["excluded_assignees"], [])
+
+		bod_all_dump = json.dumps(
+			{
+				"new_runs": bod_new_runs,
+				"legacy_runs": bod_legacy_runs,
+				"get_new": bod_get_new,
+				"get_leg": bod_get_leg,
+			},
+			ensure_ascii=False,
+			default=str,
+		)
+		for secret_tok in (
+			north_run_id,
+			south_run_id,
+			legacy_run_id,
+			prev_n["batch_id"],
+			prev_s["batch_id"],
+			"m4-legacy-idem-secret",
+			"m4-legacy-fp-secret",
+			"LEAD-M4-SKIP-SECRET",
+			"staff.a@crm.vn",
+			"staff.b@crm.vn",
+			"staff.other@crm.vn",
+			"mgr.north@crm.vn",
+			"mgr.south@crm.vn",
+			"@crm.vn",
+		):
+			self.assertNotIn(secret_tok, bod_all_dump)
+
+	def test_m4_02_and_m4_03_excel_theo_nguon_detail_breakdown_and_role_payload_reconciliation(
+		self,
+	) -> None:
+		"""M4-02/M4-03: Excel `Theo_Nguon` includes detailed source breakdown, Overview-Drilldown-Excel reconcile per role, and BOD individual rows strip IDs/emails."""
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage Bắc Ninh M4", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Hội chợ VSIP M4", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Sự kiện KCN Nam M4", source_group="facebook_ads")
+
+		# Seed 3 workers across Team North (`staff.a`, `staff.b`) & Team South (`staff.other`)
+		seeded = [
+			(
+				"staff.a@crm.vn",
+				"0919700001",
+				"NLĐ Bắc Fanpage",
+				"Fanpage Bắc Ninh M4",
+				"Canon Bắc Ninh",
+				"CTV-B1",
+			),
+			(
+				"staff.b@crm.vn",
+				"0919700002",
+				"NLĐ Bắc VSIP",
+				"Hội chợ VSIP M4",
+				"Foxconn Bắc Giang",
+				"CTV-B2",
+			),
+			(
+				"staff.other@crm.vn",
+				"0919700003",
+				"NLĐ Nam Sự Kiện",
+				"Sự kiện KCN Nam M4",
+				"Samsung Thái Nguyên",
+				"CTV-N1",
+			),
+		]
+		for staff_u, phone, fname, src_det, factory, ref_code in seeded:
+			self._as_user(staff_u)
+			w = worker_intake.add_self_sourced_worker(
+				phone=phone,
+				full_name=fname,
+				source_detail=src_det,
+				target_factory=factory,
+				actor=staff_u,
+			)
+			self.h.set_value("CSKH Work Item", w["work_item"], "referrer", ref_code, update_modified=False)
+			mkt_rpc.schedule_interview(
+				work_item=w["work_item"],
+				scheduled_at="2026-11-06 09:00:00",
+				receiving_company=factory,
+				industrial_zone="KCN Quế Võ",
+			)
+			plc = mkt_rpc.confirm_actual_placement(
+				work_item=w["work_item"],
+				actual_start_date="2026-11-07",
+				receiving_company=factory,
+				industrial_zone="KCN Quế Võ",
+				idempotency_key=f"m402-plc-{phone}",
+			)
+			mkt_rpc.record_workday_confirmation(
+				placement=plc["placement_id"],
+				check_date="2026-11-16",
+				confirmed_days=8,
+				employment_status="working",
+				source_type="factory_attendance_list",
+				basis_note="Đủ 8 công M4-02",
+				idempotency_key=f"m402-wd-{phone}",
+			)
+
+		common_dates = {
+			"date_from": "2026-11-01",
+			"date_to": "2026-11-20",
+			"as_of": "2026-11-20 12:00:00",
+		}
+
+		# 1. Legacy/mixed caller passing manual detailed source in `cycle_source_group` MUST NOT collapse to `'other'`
+		self._as_user("admin@crm.vn")
+		ov_compat = mkt_rpc.get_cskh_overview(
+			source="Hội chợ VSIP M4",
+			source_mode="cycle",
+			cycle_source_group="Hội chợ VSIP M4",
+			**common_dates,
+		)
+		self.assertEqual(ov_compat["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+		self.assertEqual(ov_compat["filter_echo"]["cycle_source_detail"], "Hội chợ VSIP M4")
+		self.assertIsNone(ov_compat["filter_echo"]["cycle_source_group"])
+
+		# 2. Verify Overview - Drilldown - Excel `Theo_Nguon` 1:1 reconciliation across ALL 4 roles
+		role_expectations = [
+			("admin@crm.vn", {"Fanpage Bắc Ninh M4", "Hội chợ VSIP M4", "Sự kiện KCN Nam M4"}, 3),
+			("mgr.north@crm.vn", {"Fanpage Bắc Ninh M4", "Hội chợ VSIP M4"}, 2),
+			("staff.a@crm.vn", {"Fanpage Bắc Ninh M4"}, 1),
+			("bod@crm.vn", {"Fanpage Bắc Ninh M4", "Hội chợ VSIP M4", "Sự kiện KCN Nam M4"}, 3),
+		]
+		with tempfile.TemporaryDirectory() as tmpdir:
+			os.makedirs(os.path.join(tmpdir, "private", "files"), exist_ok=True)
+			with mock.patch.object(
+				frappe, "get_site_path", side_effect=lambda *parts: os.path.join(tmpdir, *parts), create=True
+			):
+				for actor_u, expected_details, expected_total in role_expectations:
+					self._as_user(actor_u)
+					ov = mkt_rpc.get_cskh_overview(source="facebook_ads", **common_dates)
+					dd_cyc = mkt_rpc.get_marketing_drilldown(
+						metric_key="cycles_opened_in_period", source="facebook_ads", **common_dates
+					)
+					dd_plc = mkt_rpc.get_marketing_drilldown(
+						metric_key="new_placements_in_period", source="facebook_ads", **common_dates
+					)
+					self.assertEqual(ov["summary_cards"]["cycles_opened_in_period"]["value"], expected_total)
+					self.assertEqual(ov["summary_cards"]["new_placements_in_period"]["value"], expected_total)
+					self.assertEqual(dd_cyc["total"], expected_total)
+					self.assertEqual(dd_plc["total"], expected_total)
+
+					exp_ov = mkt_rpc.export_marketing_excel(
+						export_target="overview_per_cskh",
+						source="facebook_ads",
+						**common_dates,
+					)
+					dl_ov = mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+					wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+					ws_src = wb_ov["Theo_Nguon"]
+					src_rows = list(ws_src.iter_rows(min_row=2, values_only=True))
+					grp_rows = [r for r in src_rows if r[0] == "Nhóm nguồn"]
+					det_rows = [r for r in src_rows if r[0] == "Nguồn chi tiết"]
+					self.assertEqual(len(grp_rows), 1)
+					self.assertEqual({str(r[3]) for r in det_rows}, expected_details)
+					self.assertEqual(sum(int(r[4] or 0) for r in grp_rows), expected_total)
+					self.assertEqual(sum(int(r[4] or 0) for r in det_rows), expected_total)
+					self.assertEqual(sum(int(r[5] or 0) for r in det_rows), expected_total)
+					self.assertEqual(sum(int(r[6] or 0) for r in det_rows), expected_total)
+					self.assertEqual(sum(int(r[7] or 0) for r in det_rows), expected_total)
+
+					# For BOD, verify individual drilldown JSON, overview feed rows & Drilldown Excel strip ALL IDs, CTV & owner emails
+					if actor_u == "bod@crm.vn":
+						self.assertFalse(ov["allow_pii"])
+						for row_b in (
+							*ov["upcoming_interviews"],
+							*ov["workday_monitoring_list"],
+							*ov["recent_contact_logs"],
+							*dd_cyc["items"],
+							*dd_plc["items"],
+						):
+							for hidden_k in (
+								"worker_code",
+								"lead",
+								"work_item",
+								"worker_name",
+								"primary_phone",
+								"campaign",
+								"referrer",
+								"current_owner",
+								"assigned_to",
+								"owner_at_placement",
+								"attributed_user",
+							):
+								self.assertIsNone(row_b.get(hidden_k), f"BOD row leaked {hidden_k}")
+						dd_dump = json.dumps(dd_cyc, ensure_ascii=False, default=str)
+						for bad_tok in (
+							"staff.a@crm.vn",
+							"staff.b@crm.vn",
+							"staff.other@crm.vn",
+							"CTV-B1",
+							"CTV-B2",
+							"CTV-N1",
+							"NLĐ Bắc",
+							"0919700001",
+							"WKR-",
+						):
+							self.assertNotIn(bad_tok, dd_dump)
+
+						exp_dd_bod = mkt_rpc.export_marketing_excel(
+							export_target="drilldown",
+							metric_key="new_placements_in_period",
+							source="facebook_ads",
+							**common_dates,
+						)
+						dl_dd_bod = mkt_rpc.download_marketing_export(job_id=exp_dd_bod["job_id"])
+						wb_dd_bod = openpyxl.load_workbook(io.BytesIO(dl_dd_bod["content"]))
+						bod_dd_rows = list(
+							wb_dd_bod["Danh_Sach_Chi_Tiet"].iter_rows(min_row=2, values_only=True)
+						)
+						self.assertEqual(len(bod_dd_rows), 3)
+						bod_dd_text = " ".join(str(c or "") for r in bod_dd_rows for c in r)
+						for bad_tok in (
+							"staff.a@crm.vn",
+							"staff.b@crm.vn",
+							"staff.other@crm.vn",
+							"CTV-B1",
+							"NLĐ Bắc",
+							"0919700001",
+							"WKR-",
+							"None",
+						):
+							self.assertNotIn(bad_tok, bod_dd_text)
 
 
 def test_phone_cell_parser_unit_cases() -> None:

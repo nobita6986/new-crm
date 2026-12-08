@@ -80,6 +80,8 @@ fixtures = [
 					"CRM Task-cskh_task_type",
 					"CRM Task-cskh_placement",
 					"CRM Task-cskh_dedup_key",
+					"CRM Lead Source-cskh_source_group",
+					"CRM Lead Source-cskh_normalized_name_key",
 				],
 			]
 		],
@@ -250,6 +252,7 @@ after_migrate = [
 
 permission_query_conditions = {
 	"CRM Lead": "crm_cskh.permissions.lead_query_conditions",
+	"CRM Lead Source": "crm_cskh.v6_permissions.lead_source_query_conditions",
 	"CRM Deal": "crm_cskh.permissions.deal_query_conditions",
 	"CRM Call Log": "crm_cskh.permissions.linked_lead_query_conditions",
 	"CRM Task": "crm_cskh.permissions.linked_lead_query_conditions",
@@ -261,6 +264,7 @@ permission_query_conditions = {
 
 has_permission = {
 	"CRM Lead": "crm_cskh.permissions.lead_has_permission",
+	"CRM Lead Source": "crm_cskh.v6_permissions.lead_source_has_permission",
 	"CRM Deal": "crm_cskh.permissions.deal_has_permission",
 	"CRM Call Log": "crm_cskh.permissions.linked_lead_has_permission",
 	"CRM Task": "crm_cskh.permissions.linked_lead_has_permission",
@@ -282,6 +286,10 @@ doc_events = {
 			"crm_cskh.p2_models.validate_crm_lead_dnc_fields",
 			"crm_cskh.permissions.clear_stale_lead_shares",
 		],
+	},
+	"CRM Lead Source": {
+		"before_insert": "crm_cskh.v6_models.validate_crm_lead_source",
+		"validate": "crm_cskh.v6_models.validate_crm_lead_source",
 	},
 	"ToDo": {"validate": "crm_cskh.permissions.validate_lead_assignment"},
 	"CRM Task": {

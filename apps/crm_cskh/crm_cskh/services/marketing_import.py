@@ -33,7 +33,7 @@ from frappe.utils import cint, now_datetime
 
 from crm_cskh.p1_models import ACTIVE_WORK_ITEM_STATES
 from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles, _team_bounds
-from crm_cskh.services import identity, ownership
+from crm_cskh.services import identity, lead_sources, ownership
 from crm_cskh.services.errors import (
 	Conflict,
 	DataReconciliationFailed,
@@ -223,7 +223,7 @@ def _match_folded_source_group(probe: str) -> str | None:
 
 
 def normalize_source_group(raw_group: str | None, raw_source_text: str | None = None) -> str:
-	"""Map canonical code or accented/unaccented Vietnamese source label to `VALID_SOURCE_GROUPS` (`F-MKT-09`)."""
+	"""Map canonical code, registered manual `CRM Lead Source`, or Vietnamese label to `VALID_SOURCE_GROUPS` (`F-MKT-09`)."""
 	grp = str(raw_group or "").strip()
 	if grp in VALID_SOURCE_GROUPS and grp != "other":
 		return grp
@@ -233,6 +233,9 @@ def normalize_source_group(raw_group: str | None, raw_source_text: str | None = 
 	for candidate in (txt, "" if grp == "other" else grp):
 		if not candidate:
 			continue
+		cat_rec = lead_sources.lookup_lead_source(candidate)
+		if cat_rec and cat_rec.get("explicit_source_group"):
+			return str(cat_rec["explicit_source_group"])
 		matched = _match_folded_source_group(_fold_vn_for_match(candidate))
 		if matched:
 			return matched
@@ -1474,6 +1477,8 @@ def preview_marketing_import(
 	csv_encoding: str | None = None,
 	accept_missing_zero_suggestion: bool = False,
 	source_group: str | None = None,
+	source_detail: str | None = None,
+	lead_source: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	assignment_mode: str | None = None,
@@ -1494,17 +1499,24 @@ def preview_marketing_import(
 		assignment_mode=assignment_mode or "",
 		assignment_targets=assignment_targets,
 	)
-	eff_source_group = normalize_source_group(
-		source_group, "self_sourced" if eff_mode == "self_sourced" else None
+	batch_src_binding = lead_sources.resolve_source_binding(
+		raw_source_group=source_group,
+		raw_source_detail=(source_detail or lead_source),
+		default_group="self_sourced" if eff_mode == "self_sourced" else "other",
+		fallback_detail_if_empty="",
+		strict_group=False,
 	)
+	eff_source_group = str(batch_src_binding["source_group"])
+	eff_source_detail = str(batch_src_binding["source_detail"] or "")
 	if referrer and not frappe.db.exists("CSKH Referrer", referrer):
 		raise InvalidRequest(f"Mã CTV '{referrer}' không tồn tại.")
-	if campaign:
-		if not frappe.db.exists("CSKH Campaign", campaign):
-			raise InvalidRequest(f"Chiến dịch '{campaign}' không tồn tại.")
+	clean_campaign = str(campaign or "").strip() or None
+	if clean_campaign:
+		if not frappe.db.exists("CSKH Campaign", clean_campaign):
+			raise InvalidRequest(f"Chiến dịch '{clean_campaign}' không tồn tại.")
 		from crm_cskh.p1_models import assert_campaign_allows_new_cycle
 
-		assert_campaign_allows_new_cycle(campaign)
+		assert_campaign_allows_new_cycle(clean_campaign)
 
 	file_row, raw, ext = _load_private_file_bytes(file_name, user, role_profile)
 	checksum = hashlib.sha256(raw).hexdigest()
@@ -1598,7 +1610,8 @@ def preview_marketing_import(
 				"mapping": mapping,
 				"accept_z": bool(accept_missing_zero_suggestion),
 				"src": eff_source_group,
-				"camp": campaign or "",
+				"src_detail": eff_source_detail,
+				"camp": clean_campaign or "",
 				"ref": referrer or "",
 				"mode": eff_mode,
 				"targets": eff_targets,
@@ -1646,7 +1659,8 @@ def preview_marketing_import(
 		"has_header": eff_has_header,
 		"header_row": eff_header_row,
 		"source_group": eff_source_group,
-		"campaign": campaign,
+		"source_detail": eff_source_detail or None,
+		"campaign": clean_campaign,
 		"referrer": referrer,
 		"assignment_mode": eff_mode,
 		"assignment_targets": eff_targets,
@@ -1658,37 +1672,38 @@ def preview_marketing_import(
 		"preview_rows": preview_rows_redacted,
 	}
 
-	batch_doc = frappe.get_doc(
-		{
-			"doctype": "CSKH Import Batch",
-			"source_file": file_row["name"],
-			"file_display_name": file_row["file_name"],
-			"checksum": checksum,
-			"idempotency_key": idem,
-			"status": "DRY_RUN",
-			"sheet_name": matrix["selected_sheet"],
-			"header_row": eff_header_row,
-			"csv_delimiter": matrix["detected_delimiter"] or "",
-			"csv_encoding": matrix["detected_encoding"] or "",
-			"source_group": eff_source_group,
-			"campaign": campaign,
-			"referrer": referrer,
-			"assignment_mode": eff_mode,
-			"assignment_targets_json": json.dumps(eff_targets),
-			"open_recare_for_resigned": 1 if open_recare_for_resigned else 0,
-			"accept_missing_zero_suggestion": 1 if accept_missing_zero_suggestion else 0,
-			"mapping_json": json.dumps(mapping, ensure_ascii=False),
-			"preview_json": json.dumps(preview_summary, ensure_ascii=False),
-			"total_rows": counts["total_data_rows"],
-			"valid_rows": counts["total_data_rows"] - counts["error"],
-			"new_rows": counts["new_created"],
-			"duplicate_rows": counts["matched_existing"],
-			"matched_existing_rows": counts["matched_existing"],
-			"pending_conflict_rows": counts["pending_conflict"],
-			"in_file_duplicate_rows": counts["in_file_duplicate_rows"],
-			"error_rows": counts["error"],
-		}
-	)
+	batch_payload: dict[str, object] = {
+		"doctype": "CSKH Import Batch",
+		"source_file": file_row["name"],
+		"file_display_name": file_row["file_name"],
+		"checksum": checksum,
+		"idempotency_key": idem,
+		"status": "DRY_RUN",
+		"sheet_name": matrix["selected_sheet"],
+		"header_row": eff_header_row,
+		"csv_delimiter": matrix["detected_delimiter"] or "",
+		"csv_encoding": matrix["detected_encoding"] or "",
+		"source_group": eff_source_group,
+		"campaign": clean_campaign,
+		"referrer": referrer,
+		"assignment_mode": eff_mode,
+		"assignment_targets_json": json.dumps(eff_targets),
+		"open_recare_for_resigned": 1 if open_recare_for_resigned else 0,
+		"accept_missing_zero_suggestion": 1 if accept_missing_zero_suggestion else 0,
+		"mapping_json": json.dumps(mapping, ensure_ascii=False),
+		"preview_json": json.dumps(preview_summary, ensure_ascii=False),
+		"total_rows": counts["total_data_rows"],
+		"valid_rows": counts["total_data_rows"] - counts["error"],
+		"new_rows": counts["new_created"],
+		"duplicate_rows": counts["matched_existing"],
+		"matched_existing_rows": counts["matched_existing"],
+		"pending_conflict_rows": counts["pending_conflict"],
+		"in_file_duplicate_rows": counts["in_file_duplicate_rows"],
+		"error_rows": counts["error"],
+	}
+	if eff_source_detail and frappe.db.has_column("CSKH Import Batch", "source_detail"):
+		batch_payload["source_detail"] = eff_source_detail
+	batch_doc = frappe.get_doc(batch_payload)
 	batch_doc.insert(ignore_permissions=True)
 	frappe.db.set_value("CSKH Import Batch", batch_doc.name, "owner", user, update_modified=False)
 	return {
@@ -1699,50 +1714,26 @@ def preview_marketing_import(
 	}
 
 
-def _resolve_or_default_campaign(campaign: str | None, eff_mode: str) -> str:
+def _validate_optional_campaign(campaign: str | None) -> str | None:
+	"""Validate `campaign` ONLY when explicitly provided; allow `None` for campaign-free flows."""
+	clean_camp = str(campaign or "").strip() or None
+	if not clean_camp:
+		return None
 	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
 
-	if campaign:
-		assert_campaign_allows_new_cycle(campaign)
-		return campaign
-	from crm_cskh.patches.v5_0.kcn_worker_care_7days import ensure_self_sourced_default_campaign
+	assert_campaign_allows_new_cycle(clean_camp)
+	return clean_camp
 
-	default_camp = ensure_self_sourced_default_campaign()
-	if default_camp:
-		try:
-			assert_campaign_allows_new_cycle(default_camp)
-			return default_camp
-		except InvalidRequest:
-			pass
-	active_rows = frappe.db.get_all(
-		"CSKH Campaign",
-		filters={"status": "Active"},
-		fields=["name"]
-		+ (["target_workdays"] if frappe.db.has_column("CSKH Campaign", "target_workdays") else []),
-	)
-	for r in active_rows:
-		raw_tw = r.get("target_workdays")
-		if raw_tw is None or str(raw_tw).strip() == "" or cint(raw_tw) <= 0 or cint(raw_tw) >= 8:
-			return str(r["name"])
-	if default_camp:
-		assert_campaign_allows_new_cycle(default_camp)
-	raise InvalidRequest("Chưa có chiến dịch đang hoạt động (>= 8 ngày công) để gắn đợt chăm sóc.")
+
+def _resolve_or_default_campaign(campaign: str | None, eff_mode: str = "") -> str | None:
+	"""Backwards-compatible alias that validates optional `campaign` without creating any default campaign."""
+	_ = eff_mode
+	return _validate_optional_campaign(campaign)
 
 
 def _ensure_lead_source_link(label: str) -> str | None:
-	clean = str(label or "").strip()
-	if not clean or not frappe.db.table_exists("CRM Lead Source"):
-		return None
-	existing = frappe.db.get_value("CRM Lead Source", clean, "name")
-	if existing:
-		return str(existing)
-	try:
-		doc = frappe.get_doc({"doctype": "CRM Lead Source", "source_name": clean}).insert(
-			ignore_permissions=True
-		)
-		return str(doc.name)
-	except Exception:
-		return str(frappe.db.get_value("CRM Lead Source", clean, "name") or "") or None
+	"""Resolve an existing `CRM Lead Source` link without ever auto-creating catalog rows during operational writes."""
+	return lead_sources.resolve_existing_lead_source_link(label)
 
 
 def _record_worker_phones(
@@ -1798,7 +1789,7 @@ def _record_worker_phones(
 def _open_care_cycle_in_tx(
 	*,
 	lead_id: str,
-	campaign_id: str,
+	campaign_id: str | None = None,
 	source_group: str,
 	source_type: str,
 	acquisition_channel: str,
@@ -1811,11 +1802,13 @@ def _open_care_cycle_in_tx(
 	target_factory: str = "",
 	target_industrial_zone: str = "",
 	request_id: str | None = None,
+	distribution_run: str | None = None,
 ) -> str:
 	"""Create a single open CareCycle (`CSKH Work Item` + `CSKH Active Claim`) under `CRM Lead` row lock."""
 	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
 
-	eff_camp_tw = assert_campaign_allows_new_cycle(campaign_id)
+	clean_camp = str(campaign_id or "").strip() or None
+	eff_camp_tw = assert_campaign_allows_new_cycle(clean_camp, allow_empty=True)
 	frappe.db.sql("select `name` from `tabCRM Lead` where `name` = %s for update", (lead_id,))
 	open_existing = frappe.db.get_value(
 		"CSKH Work Item",
@@ -1844,7 +1837,7 @@ def _open_care_cycle_in_tx(
 	status = "assigned" if assignee else "queued"
 	wi_payload: dict[str, object] = {
 		"doctype": "CSKH Work Item",
-		"campaign": campaign_id,
+		"campaign": clean_camp,
 		"lead": lead_id,
 		"status": status,
 		"worker_stage": "new_contact",
@@ -1863,15 +1856,19 @@ def _open_care_cycle_in_tx(
 		"cycle_source_group": source_group,
 		"referrer": referrer or None,
 	}
+	if distribution_run and frappe.db.has_column("CSKH Work Item", "allocation_run"):
+		wi_payload["allocation_run"] = distribution_run
 	wi_doc = frappe.get_doc(wi_payload)
 	wi_doc.insert(ignore_permissions=True)
+	if actor and frappe.db.has_column("CSKH Work Item", "owner"):
+		frappe.db.set_value("CSKH Work Item", wi_doc.name, "owner", actor, update_modified=False)
 
 	# Hold CSKH Active Claim for BOTH assigned and queued cycles so max 1 open cycle per worker holds globally!
 	frappe.get_doc(
 		{
 			"doctype": "CSKH Active Claim",
 			"lead": lead_id,
-			"campaign": campaign_id,
+			"campaign": clean_camp,
 			"work_item": wi_doc.name,
 		}
 	).insert(ignore_permissions=True)
@@ -1893,9 +1890,14 @@ def _open_care_cycle_in_tx(
 				"event_at": now_dt,
 				"ownership_start": now_dt,
 				"ownership_end": None,
-				"reason": "Phân công đợt chăm sóc mới",
+				"reason": (
+					ownership.public_history_reason("assign", distribution_run=distribution_run)
+					if distribution_run
+					else "Phân công đợt chăm sóc mới"
+				),
 				"private_reason": f"Mở đợt chăm sóc #{next_cycle} ({reopen_reason_type})",
 				"event_id": request_id or f"mkt-open:{wi_doc.name}:{secrets.token_hex(6)}",
+				"distribution_run": distribution_run,
 			}
 		)
 	if frappe.db.has_column("CRM Lead", "cskh_lifecycle_state"):
@@ -1967,8 +1969,11 @@ def confirm_marketing_import(
 		assignment_mode=batch_doc.assignment_mode or "unassigned_pool",
 		assignment_targets=json.loads(batch_doc.assignment_targets_json or "[]"),
 	)
-	campaign_id = _resolve_or_default_campaign(batch_doc.campaign, eff_mode)
-	batch_source_group = normalize_source_group(batch_doc.source_group)
+	campaign_id = _validate_optional_campaign(batch_doc.campaign)
+	batch_source_detail = str(
+		getattr(batch_doc, "source_detail", None) or prev_meta.get("source_detail") or ""
+	).strip()
+	batch_source_group = normalize_source_group(batch_doc.source_group, batch_source_detail or None)
 	source_type = "self_sourced" if eff_mode == "self_sourced" else "company_assigned"
 
 	classified, _ = _parse_and_classify_rows(
@@ -2020,9 +2025,19 @@ def confirm_marketing_import(
 		conflict_id: str | None = None
 		err_code = str(item.get("error_code") or "")
 		err_msg = str(item.get("error_message") or "")
-		extra = item.get("extra") or {}
-		row_src_txt = str(extra.get("row_source_text") or batch_source_group)
-		row_src_group = normalize_source_group(batch_doc.source_group, row_src_txt)
+		extra = dict(item.get("extra") or {})
+		row_cell_src = str(extra.get("row_source_text") or "").strip()
+		row_binding = lead_sources.resolve_source_binding(
+			raw_source_group=batch_doc.source_group,
+			raw_source_detail=(row_cell_src or batch_source_detail),
+			default_group=batch_source_group,
+			fallback_detail_if_empty=batch_source_group,
+			strict_group=False,
+		)
+		row_src_group = str(row_binding["source_group"])
+		row_src_txt = str(row_binding["source_detail"] or row_src_group)
+		row_lead_src_link = row_binding["lead_source_link"]
+		extra["row_source_detail"] = row_src_txt
 		row_ref = str(extra.get("row_referrer_code") or batch_doc.referrer or "").strip() or None
 		if row_ref and not frappe.db.exists("CSKH Referrer", row_ref):
 			row_ref = batch_doc.referrer or None
@@ -2037,7 +2052,7 @@ def confirm_marketing_import(
 			# Re-check DB under current transaction / row lock to defeat concurrent duplicate race (`NT06`)
 			live_existing = _find_existing_worker_by_phone(canonical_phone)
 			if live_existing is None and outcome == "new_created":
-				lead_src_link = _ensure_lead_source_link(row_src_txt or row_src_group)
+				lead_src_link = row_lead_src_link or _ensure_lead_source_link(row_src_txt or row_src_group)
 				lead_payload: dict[str, object] = {
 					"doctype": "CRM Lead",
 					"first_name": clean_name,
@@ -2164,12 +2179,21 @@ def confirm_marketing_import(
 					elif open_recare and sub_status != "duplicate_in_file":
 						assignee = _pick_assignee()
 						try:
+							has_explicit_batch_or_row_src = bool(
+								batch_doc.source_group or row_cell_src or batch_source_detail
+							)
+							recare_src_group = (
+								row_src_group if has_explicit_batch_or_row_src else "resigned_recare"
+							)
+							recare_src_detail = (
+								row_src_txt if has_explicit_batch_or_row_src else "resigned_recare"
+							)
 							created_wi = _open_care_cycle_in_tx(
 								lead_id=matched_lead,
 								campaign_id=campaign_id,
-								source_group=row_src_group if batch_doc.source_group else "resigned_recare",
+								source_group=recare_src_group,
 								source_type=source_type,
-								acquisition_channel=row_src_txt or "resigned_recare",
+								acquisition_channel=recare_src_detail,
 								referrer=row_ref,
 								import_batch=batch_doc.name,
 								assignee=assignee,
@@ -2301,12 +2325,15 @@ def _build_batch_result_summary(batch_id: str, *, idempotent_replay: bool) -> di
 		as_dict=True,
 	)
 	w_row = wi_stats[0] if wi_stats else {"assigned_cnt": 0, "queued_cnt": 0}
+	prev_meta = json.loads(b.preview_json or "{}") if getattr(b, "preview_json", None) else {}
+	src_detail = getattr(b, "source_detail", None) or prev_meta.get("source_detail") or None
 	return {
 		"batch_id": batch_id,
 		"status": b.status,
 		"idempotent_replay": idempotent_replay,
 		"file_display_name": getattr(b, "file_display_name", None),
 		"source_group": getattr(b, "source_group", None),
+		"source_detail": src_detail,
 		"campaign": getattr(b, "campaign", None),
 		"assignment_mode": getattr(b, "assignment_mode", None),
 		"reconciliation": {
@@ -2421,10 +2448,11 @@ def list_marketing_import_batches(
 		)[0]["c"]
 	)
 	offset = max(0, (max(1, page) - 1) * page_size)
+	src_detail_sel = "`source_detail`, " if frappe.db.has_column("CSKH Import Batch", "source_detail") else ""
 	rows = frappe.db.sql(
 		f"""
 		select `name`, `file_display_name`, `source_file`, `status`, `sheet_name`, `header_row`,
-		       `source_group`, `campaign`, `referrer`, `assignment_mode`, `total_rows`, `valid_rows`,
+		       `source_group`, {src_detail_sel}`campaign`, `referrer`, `assignment_mode`, `total_rows`, `valid_rows`,
 		       `new_rows`, `created_rows`, `duplicate_rows`, `reused_rows`, `matched_existing_rows`,
 		       `pending_conflict_rows`, `in_file_duplicate_rows`, `error_rows`, `owner`, `creation`, `committed_at`
 		from `tabCSKH Import Batch`
@@ -2799,19 +2827,28 @@ def resolve_phone_conflict(
 		)
 		assigned_to = valid_targets[0]
 
+	extra = json.loads(conf.incoming_payload_json or "{}")
+	conf_binding = lead_sources.resolve_source_binding(
+		raw_source_group=conf.source_group or "other",
+		raw_source_detail=(extra.get("row_source_detail") or extra.get("row_source_text")),
+		default_group=conf.source_group or "other",
+		fallback_detail_if_empty=conf.source_group or "other",
+		strict_group=False,
+	)
+	conf_src_group = str(conf_binding["source_group"])
+	conf_src_detail = str(conf_binding["source_detail"] or conf_src_group)
+
 	if resolution_action == "link_existing":
 		new_status = "linked_existing"
 		resolved_lead = conf.existing_lead
 		if open_cycle:
-			camp_id = _resolve_or_default_campaign(
-				conf.campaign, "explicit_user" if assigned_to else "unassigned_pool"
-			)
+			camp_id = _validate_optional_campaign(conf.campaign)
 			resolved_wi = _open_care_cycle_in_tx(
 				lead_id=resolved_lead,
 				campaign_id=camp_id,
-				source_group=conf.source_group or "other",
+				source_group=conf_src_group,
 				source_type="company_assigned",
-				acquisition_channel=conf.source_group or "other",
+				acquisition_channel=conf_src_detail,
 				referrer=conf.referrer,
 				import_batch=conf.import_batch,
 				assignee=assigned_to,
@@ -2821,8 +2858,7 @@ def resolve_phone_conflict(
 	elif resolution_action == "create_shared_phone_worker":
 		# Manager-authorized shared-phone identity creation (e.g. spouses/siblings sharing one phone — Plan §4.1, §6.4)
 		new_status = "created_shared_phone_worker"
-		extra = json.loads(conf.incoming_payload_json or "{}")
-		lead_src_link = _ensure_lead_source_link(conf.source_group or "other")
+		lead_src_link = conf_binding["lead_source_link"] or _ensure_lead_source_link(conf_src_detail)
 		new_lead = frappe.get_doc(
 			{
 				"doctype": "CRM Lead",
@@ -2833,8 +2869,8 @@ def resolve_phone_conflict(
 				"cskh_is_placeholder_name": 0,
 				"cskh_birth_year": cint(conf.incoming_birth_year) or None,
 				"cskh_raw_phone_initial": conf.raw_phone,
-				"cskh_initial_source_group": conf.source_group or "other",
-				"cskh_initial_source_detail": conf.source_group or "other",
+				"cskh_initial_source_group": conf_src_group,
+				"cskh_initial_source_detail": conf_src_detail,
 				"cskh_initial_referrer": conf.referrer or None,
 			}
 		).insert(ignore_permissions=True)
@@ -2854,15 +2890,13 @@ def resolve_phone_conflict(
 			shared_reason=clean_reason,
 		)
 		if open_cycle or assigned_to:
-			camp_id = _resolve_or_default_campaign(
-				conf.campaign, "explicit_user" if assigned_to else "unassigned_pool"
-			)
+			camp_id = _validate_optional_campaign(conf.campaign)
 			resolved_wi = _open_care_cycle_in_tx(
 				lead_id=resolved_lead,
 				campaign_id=camp_id,
-				source_group=conf.source_group or "other",
+				source_group=conf_src_group,
 				source_type="company_assigned",
-				acquisition_channel=conf.source_group or "other",
+				acquisition_channel=conf_src_detail,
 				referrer=conf.referrer,
 				import_batch=conf.import_batch,
 				assignee=assigned_to,

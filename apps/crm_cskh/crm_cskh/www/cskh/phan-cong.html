@@ -1,0 +1,22 @@
+{% extends "templates/cskh/_shell.html" %}
+
+{% block cskh_title %}{{ _("Assignment") }}{% endblock %}
+{% block cskh_subtitle %}{{ _("Assign contact records or batches by source to Marketing staff and manage the lead source catalog.") }}{% endblock %}
+{% block cskh_actions %}
+<a class="cskh-btn is-small" href="/cskh/pool">{{ _("Customer pool") }}</a>
+{% if not (cskh_capabilities and cskh_capabilities.bod) %}
+<a class="cskh-btn is-small" href="/cskh/import">{{ _("Import list") }}</a>
+<a class="cskh-btn is-small" href="/cskh/my-customers">{{ _("My customers") }}</a>
+{% else %}
+<a class="cskh-btn is-small" href="/cskh/dashboard">{{ _("Distribution dashboard") }}</a>
+{% endif %}
+{% endblock %}
+
+{% block cskh_body %}
+{% include "templates/cskh/_assignments_body.html" %}
+{% endblock %}
+
+{% block cskh_script %}
+<script src="/assets/crm_cskh/cskh/p2-api.js?v={{ cskh_asset_version | default('') }}"></script>
+<script src="/assets/crm_cskh/cskh/assignments.js?v={{ cskh_asset_version | default('') }}"></script>
+{% endblock %}

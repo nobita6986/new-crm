@@ -231,25 +231,121 @@ def _db_active_owned_by_run(run_ids, scope_users=None):
 	return out
 
 
+def _is_bod_viewer(user=None) -> bool:
+	"""Return True iff `user` is a `CSKH BOD Viewer` without Admin/System/Leader operational privileges."""
+	user = user or frappe.session.user
+	if _is_system(user):
+		return False
+	roles = _roles(user)
+	return "CSKH BOD Viewer" in roles and "CSKH CRM Admin" not in roles and "Sales Manager" not in roles
+
+
+def _extract_raw_assigned_map(actual: dict) -> dict[str, int]:
+	"""Read per-user assignment counts across both legacy (`assigned`) and source-assignment (`per_user_counts`) runs."""
+	raw = actual.get("assigned")
+	if not isinstance(raw, dict):
+		raw = actual.get("per_user_counts")
+	if not isinstance(raw, dict):
+		return {}
+	return {str(u): int(cnt or 0) for u, cnt in raw.items() if u}
+
+
+def _extract_raw_skipped_list(actual: dict) -> list[dict]:
+	"""Normalize skipped entries across legacy (`skipped`) and source-assignment (`skipped_items`) runs."""
+	raw = actual.get("skipped")
+	if not isinstance(raw, list):
+		raw = actual.get("skipped_items")
+	if not isinstance(raw, list):
+		return []
+	out: list[dict] = []
+	for entry in raw:
+		if not isinstance(entry, dict):
+			continue
+		lead_val = entry.get("lead")
+		if lead_val:
+			out.append(
+				{
+					"lead": lead_val,
+					"reason": entry.get("reason") or entry.get("code") or entry.get("message"),
+				}
+			)
+	return out
+
+
+def _extract_raw_preview_targets(preview: dict, raw_simulated: dict) -> list[dict]:
+	"""Normalize preview targets across legacy `list[dict]` and source-assignment `list[str]` formats."""
+	raw_targets = preview.get("targets") if isinstance(preview.get("targets"), list) else []
+	out: list[dict] = []
+	for t in raw_targets:
+		if isinstance(t, dict):
+			out.append(dict(t))
+		elif isinstance(t, str) and t.strip():
+			u = t.strip()
+			out.append({"user": u, "planned": int(raw_simulated.get(u, 0) or 0)})
+	return out
+
+
+def _extract_run_source_meta(row, actual: dict) -> dict:
+	return {
+		"assignment_mode": row.get("assignment_mode") or actual.get("assignment_mode"),
+		"source_group": row.get("source_group") or actual.get("source_group"),
+		"source_detail": row.get("source_detail") or actual.get("source_detail"),
+		"import_batch": row.get("import_batch") or actual.get("import_batch"),
+	}
+
+
 def _serialize_full_run_item(row, actual, preview, db_assigned_by_run=None, active_owned_by_run=None):
-	raw_assigned = actual.get("assigned") if isinstance(actual.get("assigned"), dict) else {}
-	assigned_map = {u: int(cnt or 0) for u, cnt in raw_assigned.items()}
+	raw_assigned = _extract_raw_assigned_map(actual)
+	assigned_map = dict(raw_assigned)
 	if not assigned_map and not raw_assigned and db_assigned_by_run and row.run_id in db_assigned_by_run:
 		assigned_map = dict(db_assigned_by_run[row.run_id])
 	active_owned_map = dict((active_owned_by_run or {}).get(row.run_id) or {})
-	raw_skipped = actual.get("skipped") if isinstance(actual.get("skipped"), list) else []
-	raw_targets = preview.get("targets") if isinstance(preview.get("targets"), list) else []
-	raw_simulated = preview.get("simulated") if isinstance(preview.get("simulated"), dict) else {}
+	raw_skipped = _extract_raw_skipped_list(actual)
+	raw_simulated_src = (
+		preview.get("simulated")
+		if isinstance(preview.get("simulated"), dict)
+		else (preview.get("per_user_counts") if isinstance(preview.get("per_user_counts"), dict) else {})
+	)
+	raw_simulated = {str(u): int(v or 0) for u, v in raw_simulated_src.items() if u}
+	raw_targets = _extract_raw_preview_targets(preview, raw_simulated)
 	raw_excluded = (
 		preview.get("excluded_assignees") if isinstance(preview.get("excluded_assignees"), list) else []
 	)
-	eligible_count = int(preview.get("eligible_count", 0) or 0)
-	excluded_count = int(preview.get("excluded_count", 0) or 0)
-	created_val = (
-		int(actual.get("created", 0) or 0)
-		if raw_assigned or "created" in actual
-		else sum(assigned_map.values())
+
+	preview_matched = (
+		int(preview["total_matched"] or 0)
+		if "total_matched" in preview
+		else int(preview.get("eligible_count", 0) or 0)
 	)
+	actual_matched = (
+		int(actual["total_matched"] or 0)
+		if "total_matched" in actual
+		else (int(actual["total"] or 0) if "total" in actual else None)
+	)
+	total_val = actual_matched if actual_matched is not None else preview_matched
+	excluded_count = int(preview.get("excluded_count", 0) or 0)
+
+	if "created" in actual:
+		created_val = int(actual.get("created", 0) or 0)
+		assigned_count = created_val
+		reassigned_count = 0
+	elif "assigned_count" in actual or "reassigned_count" in actual:
+		assigned_count = int(actual.get("assigned_count", 0) or 0)
+		reassigned_count = int(actual.get("reassigned_count", 0) or 0)
+		created_val = assigned_count + reassigned_count
+	else:
+		created_val = sum(assigned_map.values())
+		assigned_count = created_val
+		reassigned_count = 0
+
+	if "errors" in actual:
+		errors_val = int(actual.get("errors", 0) or 0)
+	elif "skipped_count" in actual:
+		errors_val = int(actual.get("skipped_count", 0) or 0)
+	else:
+		errors_val = len(raw_skipped)
+
+	src_meta = _extract_run_source_meta(row, actual)
 
 	return {
 		"run_id": row.run_id,
@@ -261,29 +357,89 @@ def _serialize_full_run_item(row, actual, preview, db_assigned_by_run=None, acti
 		"idempotency_key": row.idempotency_key,
 		"selection_fingerprint": row.selection_fingerprint,
 		"allocation_semantics": "historical_run_allocation",
+		"assignment_mode": src_meta["assignment_mode"],
+		"source_group": src_meta["source_group"],
+		"source_detail": src_meta["source_detail"],
+		"import_batch": src_meta["import_batch"],
 		"progress": int(row.progress or 0),
-		"total": eligible_count,
+		"total": total_val,
+		"total_matched": total_val,
 		"created": created_val,
-		"errors": int(actual.get("errors", 0) or 0),
+		"assigned_count": assigned_count,
+		"reassigned_count": reassigned_count,
+		"errors": errors_val,
+		"skipped_count": errors_val,
 		"assigned": assigned_map,
 		"active_owned": active_owned_map,
 		"active_owned_total": sum(active_owned_map.values()),
-		"skipped": [
-			{"lead": entry.get("lead"), "reason": entry.get("reason")}
-			for entry in raw_skipped
-			if isinstance(entry, dict) and entry.get("lead")
-		],
+		"skipped": raw_skipped,
 		"preview": {
-			"eligible_count": eligible_count,
+			"eligible_count": preview_matched,
+			"total_matched": preview_matched,
 			"excluded_count": excluded_count,
-			"targets": [dict(t) for t in raw_targets if isinstance(t, dict)],
-			"simulated": {u: int(v or 0) for u, v in raw_simulated.items()},
+			"targets": raw_targets,
+			"simulated": raw_simulated,
 			"excluded_assignees": [dict(e) for e in raw_excluded if isinstance(e, dict)],
 		},
 		"created_at": row.created_at,
 		"started_at": row.started_at,
 		"finished_at": row.finished_at,
 		"error": row.error,
+	}
+
+
+def _serialize_bod_run_item(
+	row, actual, preview, *, row_index: int, db_assigned_by_run=None, active_owned_by_run=None
+):
+	"""Strictly redact identifiers (`run_id`, `lead`, `idempotency_key`, `selection_fingerprint`, `import_batch`) and staff emails for BOD (`M4-01`)."""
+	full = _serialize_full_run_item(
+		row,
+		actual,
+		preview,
+		db_assigned_by_run=db_assigned_by_run,
+		active_owned_by_run=active_owned_by_run,
+	)
+	assignee_count = sum(1 for v in (full.get("assigned") or {}).values() if int(v or 0) > 0)
+	return {
+		"row_index": row_index,
+		"run_id": None,
+		"campaign": None,
+		"campaign_title": full["campaign_title"],
+		"campaign_code": full["campaign_code"],
+		"status": full["status"],
+		"rule_version": full["rule_version"],
+		"idempotency_key": None,
+		"selection_fingerprint": None,
+		"allocation_semantics": full["allocation_semantics"],
+		"assignment_mode": full["assignment_mode"],
+		"source_group": full["source_group"],
+		"source_detail": full["source_detail"],
+		"import_batch": None,
+		"progress": full["progress"],
+		"total": full["total"],
+		"total_matched": full["total_matched"],
+		"created": full["created"],
+		"assigned_count": full["assigned_count"],
+		"reassigned_count": full["reassigned_count"],
+		"errors": full["errors"],
+		"skipped_count": full["skipped_count"],
+		"assignee_count": assignee_count,
+		"assigned": {},
+		"active_owned": {},
+		"active_owned_total": full["active_owned_total"],
+		"skipped": [],
+		"preview": {
+			"eligible_count": full["preview"]["eligible_count"],
+			"total_matched": full["preview"]["total_matched"],
+			"excluded_count": full["preview"]["excluded_count"],
+			"targets": [],
+			"simulated": {},
+			"excluded_assignees": [],
+		},
+		"created_at": full["created_at"],
+		"started_at": full["started_at"],
+		"finished_at": full["finished_at"],
+		"error": None,
 	}
 
 
@@ -297,7 +453,7 @@ def _serialize_team_run_item(
 	db_assigned_by_run,
 	active_owned_by_run=None,
 ):
-	raw_assigned = actual.get("assigned") if isinstance(actual.get("assigned"), dict) else {}
+	raw_assigned = _extract_raw_assigned_map(actual)
 	scoped_assigned = {u: int(cnt or 0) for u, cnt in raw_assigned.items() if u in team_users_set}
 	if not scoped_assigned and not raw_assigned and row.run_id in db_assigned_by_run:
 		scoped_assigned = dict(db_assigned_by_run[row.run_id])
@@ -307,15 +463,20 @@ def _serialize_team_run_item(
 		if u in team_users_set
 	}
 
-	raw_skipped = actual.get("skipped") if isinstance(actual.get("skipped"), list) else []
+	raw_skipped = _extract_raw_skipped_list(actual)
 	scoped_skipped = [
 		{"lead": entry.get("lead"), "reason": entry.get("reason")}
 		for entry in raw_skipped
 		if isinstance(entry, dict) and entry.get("lead") in authorized_skipped_leads
 	]
 
-	raw_targets = preview.get("targets") if isinstance(preview.get("targets"), list) else []
-	raw_simulated = preview.get("simulated") if isinstance(preview.get("simulated"), dict) else {}
+	raw_simulated_src = (
+		preview.get("simulated")
+		if isinstance(preview.get("simulated"), dict)
+		else (preview.get("per_user_counts") if isinstance(preview.get("per_user_counts"), dict) else {})
+	)
+	raw_simulated = {str(u): int(v or 0) for u, v in raw_simulated_src.items() if u}
+	raw_targets = _extract_raw_preview_targets(preview, raw_simulated)
 	raw_excluded = (
 		preview.get("excluded_assignees") if isinstance(preview.get("excluded_assignees"), list) else []
 	)
@@ -331,29 +492,56 @@ def _serialize_team_run_item(
 	]
 
 	is_private_team_campaign = bool(row.campaign_team_scope and row.campaign_team_scope in team_nodes_set)
+	is_own_campaign_free_run = bool(
+		not row.campaign
+		and (
+			(row.get("run_team_scope") and row.get("run_team_scope") in team_nodes_set)
+			or (row.get("requested_by") and row.get("requested_by") in team_users_set)
+		)
+	)
+	is_private_team_run = is_private_team_campaign or is_own_campaign_free_run
+
+	preview_matched = (
+		int(preview["total_matched"] or 0)
+		if "total_matched" in preview
+		else int(preview.get("eligible_count", 0) or 0)
+	)
+	actual_matched = (
+		int(actual["total_matched"] or 0)
+		if "total_matched" in actual
+		else (int(actual["total"] or 0) if "total" in actual else None)
+	)
+
 	if raw_simulated:
 		scoped_planned = sum(scoped_simulated.values())
 	elif raw_targets:
 		scoped_planned = sum(int(t.get("planned") or 0) for t in scoped_targets)
-	elif is_private_team_campaign:
-		scoped_planned = int(preview.get("eligible_count", 0) or 0)
+	elif is_private_team_run:
+		scoped_planned = preview_matched
 	else:
 		scoped_planned = 0
 
 	scoped_preview = {
 		"eligible_count": scoped_planned,
-		"excluded_count": (int(preview.get("excluded_count", 0) or 0) if is_private_team_campaign else 0),
+		"total_matched": scoped_planned,
+		"excluded_count": (int(preview.get("excluded_count", 0) or 0) if is_private_team_run else 0),
 		"targets": scoped_targets,
 		"simulated": scoped_simulated,
 		"excluded_assignees": scoped_excluded,
 	}
 
 	created = sum(scoped_assigned.values())
-	errors = len(scoped_skipped)
+	if is_own_campaign_free_run and "skipped_count" in actual:
+		errors = max(len(scoped_skipped), int(actual.get("skipped_count", 0) or 0))
+	else:
+		errors = len(scoped_skipped)
 	processed = created + errors
 	norm_status = str(row.status or "").strip().lower()
 
-	if is_private_team_campaign and not raw_simulated and not raw_targets and not actual:
+	if is_private_team_run and actual_matched is not None and not raw_simulated and not raw_targets:
+		total_val = actual_matched
+		progress_val = min(int(row.progress or processed), total_val) if total_val > 0 else processed
+	elif is_private_team_run and not raw_simulated and not raw_targets and not actual:
 		total_val = scoped_planned
 		raw_prog = int(row.progress or 0)
 		progress_val = min(raw_prog, total_val) if total_val > 0 else raw_prog
@@ -367,6 +555,18 @@ def _serialize_team_run_item(
 		total_val = max(scoped_planned, processed)
 		progress_val = min(processed, total_val) if total_val > 0 else processed
 
+	src_meta = _extract_run_source_meta(row, actual)
+	assigned_count = (
+		int(actual.get("assigned_count", 0) or 0)
+		if is_own_campaign_free_run and "assigned_count" in actual
+		else created
+	)
+	reassigned_count = (
+		int(actual.get("reassigned_count", 0) or 0)
+		if is_own_campaign_free_run and "reassigned_count" in actual
+		else 0
+	)
+
 	return {
 		"run_id": row.run_id,
 		"campaign": row.campaign,
@@ -377,10 +577,18 @@ def _serialize_team_run_item(
 		"idempotency_key": row.idempotency_key,
 		"selection_fingerprint": row.selection_fingerprint,
 		"allocation_semantics": "historical_run_allocation",
+		"assignment_mode": src_meta["assignment_mode"],
+		"source_group": src_meta["source_group"],
+		"source_detail": src_meta["source_detail"],
+		"import_batch": src_meta["import_batch"] if is_private_team_run else None,
 		"progress": progress_val,
 		"total": total_val,
+		"total_matched": total_val,
 		"created": created,
+		"assigned_count": assigned_count,
+		"reassigned_count": reassigned_count,
 		"errors": errors,
+		"skipped_count": errors,
 		"assigned": scoped_assigned,
 		"active_owned": scoped_active_owned,
 		"active_owned_total": sum(scoped_active_owned.values()),
@@ -389,7 +597,7 @@ def _serialize_team_run_item(
 		"created_at": row.created_at,
 		"started_at": row.started_at,
 		"finished_at": row.finished_at,
-		"error": row.error if (is_private_team_campaign or norm_status == "failed") else None,
+		"error": row.error if (is_private_team_run or norm_status == "failed") else None,
 	}
 
 
@@ -406,9 +614,18 @@ def runs(page=1, page_size=20, campaign=None, status=None, run_id=None):
 
 	can_lookup = _is_system(actor) or bool(_roles(actor) & LOOKUP_ROLES)
 	can_distribute = _is_system(actor) or bool(_roles(actor) & DISTRIBUTE_ROLES)
+	is_bod = _is_bod_viewer(actor)
 
 	scope = reporting._scope(actor)
 	nodes = reporting._scope_team_nodes(scope)
+	team_users: list[str] = reporting._team_users(scope["user"]) if scope["scope"] == "team" else []
+
+	has_run_ts = frappe.db.has_column("CSKH Distribution Run", "team_scope")
+	has_run_req_by = frappe.db.has_column("CSKH Distribution Run", "requested_by")
+	has_run_src_grp = frappe.db.has_column("CSKH Distribution Run", "source_group")
+	has_run_src_det = frappe.db.has_column("CSKH Distribution Run", "source_detail")
+	has_run_batch = frappe.db.has_column("CSKH Distribution Run", "import_batch")
+	has_run_mode = frappe.db.has_column("CSKH Distribution Run", "assignment_mode")
 
 	clauses = []
 	params = []
@@ -430,15 +647,58 @@ def runs(page=1, page_size=20, campaign=None, status=None, run_id=None):
 				"page_size": limit,
 				"can_lookup": can_lookup,
 				"can_distribute": can_distribute,
+				"allow_pii": not is_bod,
+				"pii_redacted": is_bod,
 				"as_of": now_datetime(),
 			}
 		placeholders = ",".join(["%s"] * len(nodes))
-		clauses.append(
+		scope_branches = [
 			"(r.campaign in (select cskh_scope_campaign.name from `tabCSKH Campaign` cskh_scope_campaign "
 			"where cskh_scope_campaign.team_scope is null "
 			f"or cskh_scope_campaign.team_scope in ({placeholders})))"
-		)
-		params.extend(nodes)
+		]
+		scope_params: list = list(nodes)
+
+		# M4-01: Include campaign-free (`campaign IS NULL` / `''`) source-assignment runs belonging to this team
+		cf_parts: list[str] = []
+		cf_params: list = []
+		if has_run_ts:
+			cf_parts.append(f"r.team_scope in ({placeholders})")
+			cf_params.extend(nodes)
+		if has_run_req_by and team_users:
+			u_ph = ",".join(["%s"] * len(team_users))
+			cf_parts.append(f"r.requested_by in ({u_ph})")
+			cf_params.extend(team_users)
+		if team_users:
+			u_ph = ",".join(["%s"] * len(team_users))
+			if frappe.db.table_exists("CSKH Assignment History"):
+				cf_parts.append(
+					"exists (select 1 from `tabCSKH Assignment History` h_sc "
+					f"where h_sc.distribution_run = r.name and h_sc.to_user in ({u_ph}))"
+				)
+				cf_params.extend(team_users)
+			cf_parts.append(
+				"exists (select 1 from `tabCSKH Work Item` wi_sc "
+				f"where wi_sc.allocation_run = r.name and wi_sc.assigned_to in ({u_ph}))"
+			)
+			cf_params.extend(team_users)
+		if cf_parts:
+			scope_branches.append(f"(coalesce(r.campaign, '') = '' and ({' or '.join(cf_parts)}))")
+			scope_params.extend(cf_params)
+
+		clauses.append("(" + " or ".join(scope_branches) + ")")
+		params.extend(scope_params)
+
+	opt_run_cols = ", ".join(
+		[
+			"r.team_scope as run_team_scope" if has_run_ts else "null as run_team_scope",
+			"r.requested_by as requested_by" if has_run_req_by else "null as requested_by",
+			"r.source_group as source_group" if has_run_src_grp else "null as source_group",
+			"r.source_detail as source_detail" if has_run_src_det else "null as source_detail",
+			"r.import_batch as import_batch" if has_run_batch else "null as import_batch",
+			"r.assignment_mode as assignment_mode" if has_run_mode else "null as assignment_mode",
+		]
+	)
 
 	where = (" where " + " and ".join(clauses)) if clauses else ""
 	total = frappe.db.sql(
@@ -451,6 +711,7 @@ def runs(page=1, page_size=20, campaign=None, status=None, run_id=None):
 		"r.selection_fingerprint as selection_fingerprint, r.progress as progress, "
 		"r.creation as created_at, r.started_at as started_at, r.finished_at as finished_at, "
 		"r.preview_json as preview_json, r.actual_json as actual_json, r.error as error, "
+		f"{opt_run_cols}, "
 		"c.title as campaign_title, c.code as campaign_code, c.team_scope as campaign_team_scope "
 		"from `tabCSKH Distribution Run` r "
 		"left join `tabCSKH Campaign` c on c.name = r.campaign"
@@ -464,18 +725,16 @@ def runs(page=1, page_size=20, campaign=None, status=None, run_id=None):
 
 	items = []
 	if scope["scope"] == "team":
-		team_users = reporting._team_users(scope["user"])
 		team_users_set = set(team_users)
 		team_nodes_set = set(nodes or [])
 
 		candidate_skipped_leads = set()
 		fallback_run_ids = []
 		for row, actual, _preview in parsed_rows:
-			raw_skipped = actual.get("skipped") if isinstance(actual.get("skipped"), list) else []
-			for entry in raw_skipped:
-				if isinstance(entry, dict) and entry.get("lead"):
+			for entry in _extract_raw_skipped_list(actual):
+				if entry.get("lead"):
 					candidate_skipped_leads.add(entry["lead"])
-			raw_assigned = actual.get("assigned") if isinstance(actual.get("assigned"), dict) else {}
+			raw_assigned = _extract_raw_assigned_map(actual)
 			if not raw_assigned and str(row.status or "").strip().lower() != "planned":
 				fallback_run_ids.append(row.run_id)
 
@@ -500,21 +759,32 @@ def runs(page=1, page_size=20, campaign=None, status=None, run_id=None):
 		fallback_run_ids = [
 			row.run_id
 			for row, actual, _preview in parsed_rows
-			if not (isinstance(actual.get("assigned"), dict) and actual.get("assigned"))
-			and str(row.status or "").strip().lower() != "planned"
+			if not _extract_raw_assigned_map(actual) and str(row.status or "").strip().lower() != "planned"
 		]
 		db_assigned_by_run = _db_historical_assigned_by_run(fallback_run_ids, scope_users=None)
 		active_owned_by_run = _db_active_owned_by_run(page_run_ids, scope_users=None)
-		for row, actual, preview in parsed_rows:
-			items.append(
-				_serialize_full_run_item(
-					row,
-					actual,
-					preview,
-					db_assigned_by_run=db_assigned_by_run,
-					active_owned_by_run=active_owned_by_run,
+		for idx, (row, actual, preview) in enumerate(parsed_rows, start=offset + 1):
+			if is_bod:
+				items.append(
+					_serialize_bod_run_item(
+						row,
+						actual,
+						preview,
+						row_index=idx,
+						db_assigned_by_run=db_assigned_by_run,
+						active_owned_by_run=active_owned_by_run,
+					)
 				)
-			)
+			else:
+				items.append(
+					_serialize_full_run_item(
+						row,
+						actual,
+						preview,
+						db_assigned_by_run=db_assigned_by_run,
+						active_owned_by_run=active_owned_by_run,
+					)
+				)
 
 	return {
 		"items": items,
@@ -529,5 +799,7 @@ def runs(page=1, page_size=20, campaign=None, status=None, run_id=None):
 		# preview / execute): the page only offers the retry of a failed run
 		# to a caller that may run a new distribution.
 		"can_distribute": can_distribute,
+		"allow_pii": not is_bod,
+		"pii_redacted": is_bod,
 		"as_of": now_datetime(),
 	}

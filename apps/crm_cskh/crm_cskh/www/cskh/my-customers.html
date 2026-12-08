@@ -44,12 +44,6 @@
 				<input id="intake-name" class="cskh-input" type="text" placeholder="{{ _('Worker full name') }}">
 			</label>
 			<label class="cskh-field">
-				<span>{{ _("Factory order / Campaign") }}</span>
-				<select id="intake-campaign" class="cskh-select">
-					<option value="">{{ _("Default self-sourced pool") }}</option>
-				</select>
-			</label>
-			<label class="cskh-field">
 				<span>{{ _("Sourcing channel") }}</span>
 				<select id="intake-source" class="cskh-select">
 					<option value="Zalo">Zalo</option>
@@ -101,12 +95,6 @@
 	<div id="intake-bulk-pane" hidden>
 		<div class="cskh-form-grid">
 			<label class="cskh-field">
-				<span>{{ _("Factory order / Campaign") }}</span>
-				<select id="intake-bulk-campaign" class="cskh-select">
-					<option value="">{{ _("Default self-sourced pool") }}</option>
-				</select>
-			</label>
-			<label class="cskh-field">
 				<span>{{ _("Sourcing channel") }}</span>
 				<select id="intake-bulk-source" class="cskh-select">
 					<option value="Facebook">Facebook</option>
@@ -129,14 +117,10 @@
 </div>
 {% endif %}
 
+<datalist id="cskh-cycle-sources-datalist"></datalist>
+
 <div class="cskh-card">
 	<div class="cskh-actions">
-		<label class="cskh-field">
-			{{ _("Campaign") }}
-			<select id="mine-campaign" class="cskh-select">
-				<option value="">{{ _("All") }}</option>
-			</select>
-		</label>
 		<label class="cskh-field">
 			{{ _("Care filter") }}
 			<select id="mine-care-filter" class="cskh-select">
@@ -263,7 +247,7 @@
 				<tr>
 					<th>{{ _("Contact record") }}</th>
 					<th>{{ _("Phone number") }}</th>
-					<th>{{ _("Campaign") }}</th>
+					<th>{{ _("Sourcing channel") }}</th>
 					<th>{{ _("Current owner") }}</th>
 					<th>{{ _("Care status") }}</th>
 					<th>{{ _("Last outcome") }}</th>

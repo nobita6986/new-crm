@@ -313,7 +313,20 @@ def distribution_run_query_conditions(user=None, **kwargs):
 	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
 		return ""
 	if _is_leader(user):
-		return _campaign_scope_condition(user, "campaign")
+		camp_cond = _campaign_scope_condition(user, "campaign")
+		has_req_by = runtime_cache.has_column("CSKH Distribution Run", "requested_by")
+		has_ts = runtime_cache.has_column("CSKH Distribution Run", "team_scope")
+		if has_req_by or has_ts:
+			no_camp_parts: list[str] = []
+			if has_req_by:
+				no_camp_parts.append(_team_user_condition(user, "requested_by"))
+			if has_ts:
+				no_camp_parts.append(f"`team_scope` in {_hierarchy_subtree(user)}")
+			return (
+				f"((`campaign` is not null and `campaign` != '' and {camp_cond}) "
+				f"or ((`campaign` is null or `campaign` = '') and ({' or '.join(no_camp_parts)})))"
+			)
+		return camp_cond
 	return "1=0"
 
 
@@ -475,6 +488,12 @@ def distribution_run_has_permission(doc, ptype="read", user=None, **kwargs):
 				return False
 			campaign_name = resolved.get("campaign")
 			if not campaign_name:
+				req_by = resolved.get("requested_by")
+				t_scope = resolved.get("team_scope")
+				if req_by and (req_by == user or _in_team(user, req_by)):
+					return None
+				if t_scope and _node_in_subtree(user, t_scope):
+					return None
 				return False
 			campaign_doc = frappe.db.get_value(
 				"CSKH Campaign", campaign_name, ["name", "team_scope"], as_dict=True

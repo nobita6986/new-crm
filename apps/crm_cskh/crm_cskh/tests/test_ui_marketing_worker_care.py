@@ -887,7 +887,6 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 			'id="mkt-filter-staff"',
 			'id="mkt-filter-source"',
 			'id="mkt-filter-source-mode"',
-			'id="mkt-filter-campaign"',
 			'id="mkt-filter-referrer"',
 			'id="mkt-filter-company"',
 			'id="care-accept-summary"',
@@ -900,6 +899,7 @@ class TestStaticMarketingUIContractsAndTranslations(unittest.TestCase):
 		):
 			self.assertIn(token, index_html, f"Missing {token} in www/cskh/index.html")
 
+		self.assertNotIn('id="mkt-filter-campaign"', index_html)
 		for token in (
 			"crm_cskh.api.marketing_crm.get_cskh_overview",
 			"crm_cskh.api.marketing_crm.get_placement_cohort_report",
@@ -1933,13 +1933,9 @@ vm.runInNewContext(code, ctx);
 		campaigns_html_path = os.path.join(_APP_ROOT, "crm_cskh", "www", "cskh", "campaigns.html")
 		with open(campaigns_html_path, encoding="utf-8") as fh:
 			html = fh.read()
-		self.assertIn('id="campaign-target-workdays"', html)
-		self.assertIn('min="8"', html)
-		self.assertIn('value="8"', html)
-		self.assertNotIn('value="7"', html)
-		self.assertIn('id="campaign-target-workdays-hint"', html)
-		self.assertIn("Over 7 days = from 8 confirmed workdays", html)
-		self.assertIn('id="campaign-upgrade-target-btn"', html)
+		self.assertIn("templates/cskh/_assignments_body.html", html)
+		self.assertNotIn('id="campaign-create"', html)
+		self.assertNotIn('id="campaign-target-workdays"', html)
 
 		vi_csv_path = os.path.join(_APP_ROOT, "crm_cskh", "translations", "vi.csv")
 		with open(vi_csv_path, encoding="utf-8-sig") as fh:
@@ -3787,6 +3783,835 @@ async function mountOverview({ caps, mktPrimaryFail, mktFallbackFail, bodItems }
 		self.assertTrue(out["bodHasNldLabel"])
 		self.assertTrue(out["bodDrillHasHash12"])
 		self.assertTrue(out["bodZeroLeaks"])
+
+	def test_phan_cong_two_tab_assignment_sources_campaign_removal_and_compact_header(self) -> None:
+		"""Verify `/cskh/phan-cong` 2-tab workspace, Campaign removal across Marketing UI, Pool/Import links, compact header & T1B API contract."""
+		from crm_cskh import worker_care_strings
+		from crm_cskh.www import cskh_context
+
+		def _read(rel: str) -> str:
+			with open(os.path.join(_APP_ROOT, "crm_cskh", rel), encoding="utf-8") as fh:
+				return fh.read()
+
+		# 1. Menu replaces `campaigns` with `assignments` (`/cskh/phan-cong`)
+		nav_by_key = {item["key"]: item for item in cskh_context.NAV_ITEMS}
+		self.assertIn("assignments", nav_by_key)
+		self.assertNotIn("campaigns", nav_by_key)
+		self.assertEqual(nav_by_key["assignments"]["route"], "/cskh/phan-cong")
+		self.assertEqual(worker_care_strings.TRANSLATIONS.get("Assignment"), "Phân công")
+		self.assertEqual(worker_care_strings.TRANSLATIONS.get("Assign records"), "Phân công hồ sơ")
+
+		# 2. Compact top-right header in `_shell.html` & `cskh.css`
+		shell_html = _read("templates/cskh/_shell.html")
+		cskh_css = _read("public/cskh/cskh.css")
+		self.assertIn('class="cskh-topbar-meta"', shell_html)
+		self.assertIn('id="cskh-logout-btn"', shell_html)
+		self.assertIn("cskh_user_html", shell_html)
+		self.assertIn(".cskh-topbar-meta", cskh_css)
+		self.assertIn(".cskh-assign-tabs", cskh_css)
+
+		# 3. Campaign controls removed across all Marketing screens; Pool & Import point to `/cskh/phan-cong`
+		assign_body = _read("templates/cskh/_assignments_body.html")
+		phan_cong_html = _read("www/cskh/phan-cong.html")
+		pool_html = _read("www/cskh/pool.html")
+		import_html = _read("www/cskh/import.html")
+		my_cust_html = _read("www/cskh/my-customers.html")
+		callbacks_html = _read("www/cskh/callbacks.html")
+		progress_html = _read("www/cskh/progress.html")
+		dashboard_html = _read("www/cskh/dashboard.html")
+		settings_html = _read("www/cskh/settings.html")
+		pool_js = _read("public/cskh/pool.js")
+		import_js = _read("public/cskh/import.js")
+
+		self.assertIn("templates/cskh/_assignments_body.html", phan_cong_html)
+		for tok in (
+			'id="assign-tab-records"',
+			'id="assign-tab-sources"',
+			'id="assign-filter-source"',
+			'id="assign-filter-batch"',
+			'id="assign-staff-list"',
+			'id="assign-submit-btn"',
+			'id="sources-open-create-btn"',
+			'id="source-create-name"',
+			'id="source-create-group"',
+			'id="source-create-error"',
+		):
+			self.assertIn(tok, assign_body)
+
+		for forbidden_id, html_doc in (
+			('id="pool-campaign"', pool_html),
+			('id="import-campaign"', import_html),
+			('id="intake-campaign"', my_cust_html),
+			('id="intake-bulk-campaign"', my_cust_html),
+			('id="mine-campaign"', my_cust_html),
+			('id="cb-campaign"', callbacks_html),
+			('id="prog-campaign"', progress_html),
+			('id="dash-campaign"', dashboard_html),
+			('value="Campaign"', settings_html),
+		):
+			self.assertNotIn(forbidden_id, html_doc)
+
+		self.assertIn("/cskh/phan-cong", pool_html)
+		self.assertIn("/cskh/phan-cong", pool_js)
+		self.assertIn("/cskh/phan-cong", import_html)
+		self.assertIn("/cskh/phan-cong", import_js)
+		self.assertIn('id="import-lead-source"', import_html)
+		self.assertIn("import-go-assign-batch", import_js)
+		self.assertIn('id="assign-runs-card"', assign_body)
+		self.assertIn('id="assign-runs-table"', assign_body)
+		self.assertIn('id="assign-runs-actor-th"', assign_body)
+
+		dashboard_js = _read("public/cskh/dashboard.js")
+		self.assertNotIn("crm_cskh.api.dashboard.campaigns", dashboard_js)
+		self.assertNotIn("crm_cskh.api.campaigns.rules", dashboard_js)
+
+		index_html = _read("www/cskh/index.html")
+		self.assertIn('value="other"', index_html)
+		self.assertIn("Nguồn khác", index_html)
+
+		# 4. Node VM runtime test of `p2-api.js` + `assignments.js` aligned with T1B endpoints (M3-01, M4-01, M4-03)
+		import json
+		import shutil
+		import subprocess
+
+		node_bin = shutil.which("node")
+		self.assertTrue(node_bin, "Node.js is required for JS VM verification")
+		p2_api_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "p2-api.js")
+		assign_js_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "assignments.js")
+		overview_js_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "worker-overview.js")
+		pool_js_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "pool.js")
+		dashboard_js_path = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh", "dashboard.js")
+		vm_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const p2ApiSrc = fs.readFileSync(process.argv[1], 'utf8');
+const assignSrc = fs.readFileSync(process.argv[2], 'utf8');
+const overviewSrc = fs.readFileSync(process.argv[3], 'utf8');
+const poolSrc = fs.readFileSync(process.argv[4], 'utf8');
+const dashboardSrc = fs.readFileSync(process.argv[5], 'utf8');
+
+function makeEl(tag, attrs = {}) {
+  const n = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: attrs.id || '',
+    type: attrs.type || '',
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    hidden: !!attrs.hidden,
+    disabled: !!attrs.disabled,
+    checked: !!attrs.checked,
+    indeterminate: false,
+    className: attrs.class || '',
+    textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    style: {},
+    children: [],
+    attrs: Object.assign({}, attrs),
+    listeners: {},
+    get options() {
+      return n.findAll(c => c.tagName === 'OPTION');
+    },
+    classList: {
+      add(c) { if (!n.className.split(/\s+/).includes(c)) n.className = (n.className + ' ' + c).trim(); },
+      remove(c) { n.className = n.className.split(/\s+/).filter(x => x && x !== c).join(' '); },
+      toggle(c, f) { const on = f === undefined ? !n.className.split(/\s+/).includes(c) : !!f; if (on) this.add(c); else this.remove(c); },
+      contains(c) { return n.className.split(/\s+/).includes(c); },
+    },
+    setAttribute(k, v) { n.attrs[k] = String(v); },
+    getAttribute(k) { return n.attrs[k] !== undefined ? n.attrs[k] : null; },
+    removeAttribute(k) { delete n.attrs[k]; },
+    appendChild(c) { if (c) n.children.push(c); return c; },
+    remove() {},
+    addEventListener(ev, fn) { (n.listeners[ev] = n.listeners[ev] || []).push(fn); },
+    focus() {},
+    scrollIntoView() {},
+    click() { return n.trigger('click'); },
+    querySelector(sel) {
+      const m = /^option\[value="(.+)"\]$/.exec(sel);
+      if (m) return n.findAll(c => c.tagName === 'OPTION' && c.value === m[1])[0] || null;
+      return null;
+    },
+    async trigger(ev) {
+      for (const fn of (n.listeners[ev] || [])) await fn({ preventDefault() {}, target: n });
+      if (ev === 'click' && typeof n.onclick === 'function') await n.onclick({ preventDefault() {}, target: n });
+    },
+    findAll(pred, out = []) {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) if (c && c.findAll) c.findAll(pred, out);
+      return out;
+    },
+    allText() {
+      const parts = [];
+      if (n.textContent) parts.push(n.textContent);
+      for (const c of n.children) if (c && c.allText) parts.push(c.allText());
+      return parts.join(' ');
+    },
+  };
+  if (typeof attrs.onclick === 'function') n.onclick = attrs.onclick;
+  return n;
+}
+
+async function runRole(role) {
+  const isBod = role === 'bod';
+  const isAdmin = role === 'admin';
+  const byId = {};
+  const ids = [
+    'assign-tab-records', 'assign-tab-sources', 'assign-pane-records', 'assign-pane-sources',
+    'assign-tab-records-count', 'assign-tab-sources-count', 'assign-records-alert',
+    'assign-readonly-banner', 'assign-filter-source', 'assign-filter-batch', 'assign-filter-state',
+    'assign-filter-search', 'assign-batch-wrap', 'assign-state-wrap', 'assign-search-wrap',
+    'assign-summary-metrics', 'assign-layout', 'assign-records-card', 'assign-batches-card',
+    'assign-metric-total', 'assign-metric-selected', 'assign-metric-staff',
+    'assign-records-loading', 'assign-records-empty', 'assign-records-table',
+    'assign-records-rows', 'assign-check-all', 'assign-scope-mode', 'assign-limit-wrap',
+    'assign-batch-limit', 'assign-dist-mode', 'assign-staff-loading', 'assign-staff-list',
+    'assign-reason', 'assign-submit-summary', 'assign-submit-btn', 'assign-result-box',
+    'assign-action-card', 'assign-records-range', 'assign-records-prev', 'assign-records-next',
+    'assign-batches-loading', 'assign-batches-empty', 'assign-batches-table', 'assign-batches-rows',
+    'assign-runs-card', 'assign-runs-refresh', 'assign-runs-alert', 'assign-runs-loading',
+    'assign-runs-empty', 'assign-runs-table', 'assign-runs-rows', 'assign-runs-actor-th',
+    'assign-runs-prev', 'assign-runs-range', 'assign-runs-next',
+    'assign-refresh-records', 'assign-reset-filters', 'assign-select-page', 'assign-clear-selection',
+    'sources-alert', 'sources-open-create-btn', 'sources-readonly-note', 'sources-create-panel',
+    'sources-close-create-btn', 'source-create-cancel', 'sources-create-form', 'source-create-error',
+    'source-create-name', 'source-create-group', 'source-create-submit', 'sources-search',
+    'sources-filter-group', 'sources-loading', 'sources-empty', 'sources-table', 'sources-rows',
+    'sources-refresh-btn'
+  ];
+  ids.forEach(id => { byId[id] = makeEl('div', { id }); });
+  byId['assign-filter-state'].value = 'all_unassigned';
+  byId['assign-scope-mode'].value = 'selected';
+  byId['assign-dist-mode'].value = 'explicit_user';
+  byId['sources-create-panel'].hidden = true;
+
+  const sources = [
+    { name: 'Facebook Ads', source_name: 'Facebook Ads', source_group: 'facebook_ads', source_group_label_vi: 'Quảng cáo Facebook', is_default_group_source: true },
+    { name: 'Fanpage KCN VSIP', source_name: 'Fanpage KCN VSIP', source_group: 'facebook_ads', source_group_label_vi: 'Quảng cáo Facebook', is_default_group_source: false },
+    { name: 'Nguồn khác', source_name: 'Nguồn khác', source_group: 'other', source_group_label_vi: 'Nguồn khác', is_default_group_source: true },
+  ];
+  const runs = [
+    {
+      run_id: 'RUN-HIST-01',
+      status: 'completed',
+      assignment_mode: 'explicit_user',
+      source_group: 'facebook_ads',
+      source_detail: 'Fanpage KCN VSIP',
+      import_batch: 'IMP-01',
+      total_matched: 4,
+      assigned_count: 4,
+      reassigned_count: 0,
+      skipped_count: 0,
+      started_at: '2026-12-08 09:00:00',
+      finished_at: '2026-12-08 09:00:02',
+      requested_by: isBod ? undefined : 'admin@crm.vn',
+    },
+  ];
+  const calls = [];
+  const postCalls = [];
+
+  const cskh = {
+    capabilities: () => ({ admin: isAdmin, bod: isBod, leader: isAdmin, pii: !isBod, can_manage_catalog: isAdmin, can_assign_records: isAdmin }),
+    t: (k) => k,
+    el: (tag, attrs, children) => {
+      const n = makeEl(tag, attrs || {});
+      (children || []).forEach(c => { if (c) n.appendChild(typeof c === 'string' ? makeEl('span', { text: c }) : c); });
+      return n;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    stateBadge: (s) => 'b-' + s,
+    formatNumber: (v) => String(v || 0),
+    formatDate: (d) => d || '—',
+    maskPhone: (p) => p ? p.slice(0, 4) + '***' : '—',
+    uuid: () => 'u123',
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    pager: () => ({ page: () => 1, setTotal() {}, render() {}, goto() {} }),
+    alert: (box, kind, msg) => { if (box) box.appendChild(makeEl('div', { class: 'a-' + kind, text: msg })); },
+    renderError: (box, err) => { if (box) box.appendChild(makeEl('div', { class: 'a-err', text: err.message || String(err) })); },
+    toast: () => {},
+    get: async (ep, params) => {
+      calls.push({ method: 'GET', ep, params: Object.assign({}, params || {}) });
+      if (ep === 'crm_cskh.api.marketing_crm.get_status_catalog') {
+        return {
+          source_groups: [
+            { code: 'facebook_ads', label_vi: 'Quảng cáo Facebook' },
+            { code: 'other', label_vi: 'Nguồn khác' },
+          ],
+          permissions: { can_manage_catalog: isAdmin, can_assign_by_source: isAdmin },
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.list_lead_sources') {
+        return {
+          can_manage_catalog: isAdmin,
+          source_groups: [
+            { code: 'facebook_ads', label_vi: 'Quảng cáo Facebook' },
+            { code: 'other', label_vi: 'Nguồn khác' },
+          ],
+          items: sources.slice(),
+          total: sources.length,
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.list_assignable_records') {
+        if (isBod) throw Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' });
+        const all = [
+          { record_type: 'idle_leads', work_item: null, lead: 'CRM-LEAD-01', display_name: 'Nguyễn Văn A', national_phone: '0912345601', initial_source_group: 'facebook_ads', initial_source_detail: 'Fanpage KCN VSIP', import_batch: 'IMP-01', status: 'idle' },
+          { record_type: 'queued', work_item: 'WI-02', lead: 'CRM-LEAD-02', display_name: 'Trần Thị B', national_phone: '0912345602', cycle_source_group: 'other', cycle_source_detail: 'Zalo OA', import_batch: 'IMP-01', status: 'queued' },
+        ];
+        const filtered = all.filter(it => {
+          if (params.source_group && it.initial_source_group !== params.source_group && it.cycle_source_group !== params.source_group) return false;
+          if (params.source_detail && it.initial_source_detail !== params.source_detail && it.cycle_source_detail !== params.source_detail) return false;
+          return true;
+        });
+        return {
+          items: filtered,
+          total: filtered.length,
+          eligible_targets: [{ user: 'mkt.a@crm.vn', full_name: 'NV Lan' }],
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.list_source_assignment_runs') {
+        const outRuns = isBod
+          ? runs.map((r, i) => ({
+              row_index: i + 1,
+              run_id: null,
+              status: r.status,
+              assignment_mode: r.assignment_mode,
+              source_group: r.source_group,
+              source_detail: r.source_detail,
+              campaign: null,
+              import_batch: null,
+              total_matched: r.total_matched,
+              assigned_count: r.assigned_count,
+              reassigned_count: r.reassigned_count,
+              skipped_count: r.skipped_count,
+              assignee_count: 1,
+              finished_at: r.finished_at,
+            }))
+          : runs.slice();
+        return {
+          role_profile: isBod ? 'bod' : 'system',
+          allow_pii: !isBod,
+          pii_redacted: isBod,
+          items: outRuns,
+          total: outRuns.length,
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.list_import_batches') {
+        if (isBod) throw Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' });
+        return { items: [{ name: 'IMP-01', file_display_name: 'zalo.xlsx', source_group: 'other', source_detail: 'Zalo OA', created_rows: 10 }], total: 1 };
+      }
+      if (ep === 'crm_cskh.api.pool_ui.list') {
+        return { items: [{ lead: 'CRM-LEAD-01', display_name: '', phone: '', source: 'Facebook Ads', state: 'eligible', owner: 'mkt.a@crm.vn' }], total: 1 };
+      }
+      return { items: [] };
+    },
+    post: async (ep, body) => {
+      postCalls.push({ ep, body: Object.assign({}, body || {}) });
+      if (ep === 'crm_cskh.api.marketing_crm.create_lead_source') {
+        const clean = String(body.source_name || '').trim();
+        if (sources.some(s => s.source_name.toLowerCase() === clean.toLowerCase())) {
+          throw Object.assign(new Error("Nguồn khai thác '" + clean + "' đã tồn tại."), { status: 409, code: 'DUPLICATE' });
+        }
+        const item = { name: clean, source_name: clean, source_group: body.source_group, source_group_label_vi: 'Nguồn khác', is_default_group_source: false };
+        sources.push(item);
+        return { created: true, item };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.assign_by_source') {
+        // Mirror T1B strict filter check: if source_detail were wrongly sent as 'Facebook Ads', Fanpage KCN VSIP would match 0!
+        const matched = !(body.source_detail && body.source_detail !== 'Fanpage KCN VSIP');
+        runs.unshift({
+          run_id: 'RUN-01',
+          status: 'completed',
+          assignment_mode: body.assignment_mode,
+          source_group: body.source_group || 'facebook_ads',
+          source_detail: body.source_detail || null,
+          import_batch: body.import_batch || null,
+          total_matched: matched ? 1 : 0,
+          assigned_count: matched ? 1 : 0,
+          reassigned_count: 0,
+          skipped_count: 0,
+          finished_at: '2026-12-08 11:30:00',
+          requested_by: 'admin@crm.vn',
+        });
+        return { run_id: 'RUN-01', assigned_count: matched ? 1 : 0, reassigned_count: 0, skipped_count: 0 };
+      }
+      return {};
+    },
+  };
+
+  const sandbox = {
+    window: { location: { href: 'http://localhost/cskh/phan-cong', search: '', hash: '' }, history: { replaceState() {} }, sessionStorage: { getItem: () => '0', setItem() {} } },
+    document: { getElementById: (id) => byId[id] || null },
+    URL, URLSearchParams, cskh, console, setTimeout, clearTimeout,
+  };
+  sandbox.window.cskh = cskh;
+  vm.createContext(sandbox);
+  vm.runInContext(p2ApiSrc, sandbox);
+  sandbox.cskhP2Api = sandbox.window.cskhP2Api;
+  vm.runInContext(assignSrc, sandbox);
+  await new Promise(r => setTimeout(r, 30));
+
+  if (isAdmin) {
+    // 1. Add manual source "Zalo OA" under "other"
+    await byId['sources-open-create-btn'].trigger('click');
+    byId['source-create-name'].value = 'Zalo OA';
+    byId['source-create-group'].value = 'other';
+    await byId['sources-create-form'].trigger('submit');
+    await new Promise(r => setTimeout(r, 20));
+    const hasZaloInTable = byId['sources-rows'].allText().includes('Zalo OA');
+    const hasZaloInFilter = byId['assign-filter-source'].options.some(o => o.value === 'Zalo OA');
+
+    // 2. Duplicate "Zalo OA" shows inline error right in form
+    await byId['sources-open-create-btn'].trigger('click');
+    byId['source-create-name'].value = 'Zalo OA';
+    byId['source-create-group'].value = 'other';
+    await byId['sources-create-form'].trigger('submit');
+    const dupErrText = byId['source-create-error'].allText();
+
+    // 3. M3-01: Filter by "Facebook Ads" (group) -> sees "Fanpage KCN VSIP" -> check it & Assign!
+    byId['assign-filter-source'].value = 'Facebook Ads';
+    await byId['assign-filter-source'].trigger('change');
+    await new Promise(r => setTimeout(r, 25));
+    const fbListCall = calls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.list_assignable_records').slice(-1)[0];
+    const fbRowsText = byId['assign-records-rows'].allText();
+    const rowCbs = byId['assign-records-rows'].findAll(n => n.tagName === 'INPUT' && n.type === 'checkbox');
+    rowCbs[0].checked = true;
+    await rowCbs[0].trigger('change');
+    const staffInputs = byId['assign-staff-list'].findAll(n => n.tagName === 'INPUT');
+    staffInputs[0].checked = true;
+    await staffInputs[0].trigger('change');
+    await byId['assign-submit-btn'].trigger('click');
+    await new Promise(r => setTimeout(r, 25));
+
+    // 4. M3-01 detail mode: filter by "Fanpage KCN VSIP" -> sends source_detail without group collision
+    byId['assign-filter-source'].value = 'Fanpage KCN VSIP';
+    await byId['assign-filter-source'].trigger('change');
+    await new Promise(r => setTimeout(r, 25));
+    const detailListCall = calls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.list_assignable_records').slice(-1)[0];
+
+    return {
+      hasZaloInTable,
+      hasZaloInFilter,
+      dupErrText,
+      fbListParams: fbListCall && fbListCall.params,
+      fbRowsText,
+      detailListParams: detailListCall && detailListCall.params,
+      postCalls,
+      resultText: byId['assign-result-box'].allText(),
+      runsText: byId['assign-runs-rows'].allText(),
+      openCreateHidden: byId['sources-open-create-btn'].hidden,
+    };
+  }
+
+  return {
+    bodEndpoints: calls.map(c => c.ep),
+    bodCalledAssignable: calls.some(c => c.ep === 'crm_cskh.api.marketing_crm.list_assignable_records'),
+    bodCalledBatches: calls.some(c => c.ep === 'crm_cskh.api.marketing_crm.list_import_batches'),
+    bodCalledPool: calls.some(c => c.ep === 'crm_cskh.api.pool_ui.list'),
+    bodCalledRuns: calls.some(c => c.ep === 'crm_cskh.api.marketing_crm.list_source_assignment_runs'),
+    bodOpenCreateHidden: byId['sources-open-create-btn'].hidden,
+    bodSubmitDisabled: byId['assign-submit-btn'].disabled,
+    bodReadonlyBannerVisible: !byId['assign-readonly-banner'].hidden,
+    bodRecordsCardHidden: byId['assign-records-card'].hidden,
+    bodBatchesCardHidden: byId['assign-batches-card'].hidden,
+    bodActionCardHidden: byId['assign-action-card'].hidden,
+    bodRunsActorThHidden: byId['assign-runs-actor-th'].hidden,
+    bodRunsText: byId['assign-runs-rows'].allText(),
+    bodRecordsRowsText: byId['assign-records-rows'].allText(),
+  };
+}
+
+async function runOverviewM402() {
+  const byId = {};
+  const ids = [
+    'care-overview', 'care-status', 'care-data', 'care-bod-banner', 'care-acceptance-card',
+    'care-accept-alert', 'care-accept-summary', 'care-accept-staff', 'mkt-drilldown-card',
+    'mkt-record-drawer', 'mkt-funnel-box', 'mkt-cohort-summary', 'mkt-source-chart-box',
+    'mkt-bottom-operational-grid', 'care-accept-lists', 'care-role', 'care-scope', 'care-day',
+    'care-updated', 'care-tz-note', 'care-empty', 'care-metrics', 'care-priorities',
+    'care-coverage', 'care-bottlenecks', 'care-bottlenecks-card', 'care-dnc', 'care-sla',
+    'care-open-summary', 'mkt-date-from', 'mkt-date-to', 'mkt-filter-team', 'mkt-filter-staff',
+    'mkt-filter-source-mode', 'mkt-filter-source', 'mkt-quick-source', 'mkt-filter-referrer',
+    'mkt-filter-company', 'mkt-sources-datalist', 'mkt-referrers-datalist', 'mkt-companies-datalist',
+    'mkt-preset-today', 'mkt-preset-7d', 'mkt-preset-month', 'mkt-preset-all',
+    'care-refresh', 'mkt-toggle-advanced', 'mkt-advanced-filters-drawer', 'mkt-apply-filters',
+    'mkt-reset-filters', 'mkt-export-overview-xlsx', 'mkt-export-cohort-xlsx', 'care-export-csv',
+  ];
+  ids.forEach(id => { byId[id] = makeEl('div', { id }); });
+  byId['mkt-filter-source-mode'].value = 'cycle';
+
+  const getCalls = [];
+  const postCalls = [];
+  const cskh = {
+    capabilities: () => ({ admin: true, leader: true, pii: true }),
+    t: (k) => k,
+    el: (tag, attrs, children) => {
+      const n = makeEl(tag, attrs || {});
+      (children || []).forEach(c => { if (c) n.appendChild(typeof c === 'string' ? makeEl('span', { text: c }) : c); });
+      return n;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    stateBadge: (s) => 'b-' + s,
+    formatNumber: (v) => String(v || 0),
+    formatDate: (d) => d || '—',
+    formatDateOnly: (d) => d || '—',
+    scopeLabel: (s) => s || 'all',
+    roleLabel: (r) => r || 'admin',
+    errorText: (c) => c || '',
+    serverNow: () => new Date('2026-12-08T04:00:00Z'),
+    dateKeyInTz: () => '2026-12-08',
+    loadPersistedFilters: (_k, def) => Object.assign({}, def),
+    savePersistedFilters: () => {},
+    uuid: () => 'ov1',
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    alert: () => {},
+    renderError: () => {},
+    toast: () => {},
+    get: async (ep, params) => {
+      getCalls.push({ ep, params: Object.assign({}, params || {}) });
+      if (ep === 'crm_cskh.api.worker_overview.get_overview') {
+        return {
+          scope: 'all',
+          as_of: '2026-12-08T11:00:00+07:00',
+          timezone: { site: 'Asia/Ho_Chi_Minh', effective: 'Asia/Ho_Chi_Minh' },
+          day: { date: '2026-12-08' },
+          workload: { active: 10, contact_records: 10, unattempted: 4, attempted: 6, connected: 3 },
+          callbacks: { open: 1, overdue: 0, today: 1 },
+          bottlenecks: { on_hold: 0, active_assignees: 2, assignees_with_unattempted: 1, assignees_with_overdue: 0 },
+          do_not_contact: 0,
+          sla: { pending: 4, overdue: 0 },
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.list_lead_sources') {
+        return {
+          items: [
+            { name: 'Facebook Ads', source_name: 'Facebook Ads', source_group: 'facebook_ads', source_group_label_vi: 'Quảng cáo Facebook', is_default_group_source: true },
+            { name: 'Fanpage KCN VSIP', source_name: 'Fanpage KCN VSIP', source_group: 'facebook_ads', source_group_label_vi: 'Quảng cáo Facebook', is_default_group_source: false },
+            { name: 'Zalo OA', source_name: 'Zalo OA', source_group: 'other', source_group_label_vi: 'Nguồn khác', is_default_group_source: false },
+          ],
+          total: 3,
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_cskh_overview') {
+        return {
+          summary_cards: {
+            cycles_opened_in_period: { value: 5 },
+            active_cycles_now: { value: 3 },
+            interviews_scheduled_in_period: { value: 2 },
+            new_placements_in_period: { value: 1 },
+            milestones_confirmed_in_period: { value: 1 },
+            resigned_before_milestone_in_period: { value: 0 },
+          },
+          per_cskh_rows: [],
+          by_source_rows: [{ source_group: 'other', cycles_opened: 2, interviews_scheduled: 1, placements: 1, milestones_gt7d: 0 }],
+          funnel_steps: [],
+          upcoming_interviews: [],
+          workday_monitoring_items: [],
+          recent_contact_logs: [],
+          filter_options: {
+            teams: [],
+            staff: [],
+            sources: ['Zalo OA', 'Fanpage KCN VSIP'],
+            lead_sources: [
+              { name: 'Zalo OA', source_name: 'Zalo OA', source_group: 'other', source_group_label_vi: 'Nguồn khác', is_default_group_source: false },
+              { name: 'Fanpage KCN VSIP', source_name: 'Fanpage KCN VSIP', source_group: 'facebook_ads', source_group_label_vi: 'Quảng cáo Facebook', is_default_group_source: false },
+            ],
+            referrers: [],
+            receiving_companies: [],
+          },
+        };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_placement_cohort_report') {
+        return { totals: { N: 0, A: 0, B: 0, C: 0, D: 0 }, per_staff: [] };
+      }
+      if (ep === 'crm_cskh.api.marketing_crm.get_marketing_drilldown') {
+        return { items: [], total: 0 };
+      }
+      return { counts: {}, priorities: [], coverage: {}, compliance: {}, scope: 'all', role: 'admin' };
+    },
+    post: async (ep, body) => {
+      postCalls.push({ ep, body: Object.assign({}, body || {}) });
+      return { file_name: 'report.xlsx' };
+    },
+  };
+  const sandbox = {
+    window: {
+      location: { href: 'http://localhost/cskh', pathname: '/cskh', search: '' },
+      history: { replaceState() {} },
+      sessionStorage: { getItem: () => '0', setItem() {} },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      setTimeout,
+      clearTimeout,
+      addEventListener() {},
+      removeEventListener() {},
+      scrollTo() {},
+      open() {},
+    },
+    document: {
+      getElementById: (id) => byId[id] || null,
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      body: makeEl('body'),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      visibilityState: 'visible',
+    },
+    URL, URLSearchParams, cskh, console, setTimeout, clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  sandbox.window.cskh = cskh;
+  vm.createContext(sandbox);
+  vm.runInContext(p2ApiSrc, sandbox);
+  sandbox.cskhP2Api = sandbox.window.cskhP2Api;
+  vm.runInContext(overviewSrc, sandbox);
+  await new Promise(r => setTimeout(r, 40));
+
+  const quickOptionValues = byId['mkt-quick-source'].options.map(o => o.value);
+
+  // Scenario A: select manual detail "Zalo OA" (cycle mode) -> Overview + Cohort + Drilldown + Excel
+  byId['mkt-quick-source'].value = 'Zalo OA';
+  await byId['mkt-quick-source'].trigger('change');
+  await new Promise(r => setTimeout(r, 30));
+  const ovDetail = getCalls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.get_cskh_overview').slice(-1)[0].params;
+  const cohortDetail = getCalls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.get_placement_cohort_report').slice(-1)[0].params;
+  const kpiCard = byId['care-accept-summary'].findAll(n => n.classList.contains('mkt-kpi-card'))[0];
+  if (kpiCard) await kpiCard.trigger('click');
+  await new Promise(r => setTimeout(r, 25));
+  const drillDetail = getCalls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.get_marketing_drilldown').slice(-1)[0].params;
+  await byId['mkt-export-overview-xlsx'].trigger('click');
+  await new Promise(r => setTimeout(r, 25));
+  const excelDetail = postCalls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.export_marketing_excel').slice(-1)[0].body;
+
+  // Scenario B: select group "other" (original mode) -> sends initial_source_group='other', detail=''
+  byId['mkt-filter-source-mode'].value = 'original';
+  byId['mkt-quick-source'].value = 'other';
+  await byId['mkt-quick-source'].trigger('change');
+  await new Promise(r => setTimeout(r, 30));
+  const ovGroupOrig = getCalls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.get_cskh_overview').slice(-1)[0].params;
+  await byId['mkt-export-overview-xlsx'].trigger('click');
+  await new Promise(r => setTimeout(r, 25));
+  const excelGroupOrig = postCalls.filter(c => c.ep === 'crm_cskh.api.marketing_crm.export_marketing_excel').slice(-1)[0].body;
+
+  return { quickOptionValues, ovDetail, cohortDetail, drillDetail, excelDetail, ovGroupOrig, excelGroupOrig };
+}
+
+async function runPoolBodM403() {
+  const byId = {};
+  ['pool-loading', 'pool-table', 'pool-empty', 'pool-alert', 'pool-rows', 'pool-counters',
+   'pool-state', 'pool-source', 'pool-batch', 'pool-search', 'pool-search-wrap',
+   'pool-range', 'pool-prev', 'pool-next', 'pool-refresh', 'pool-sources-datalist'].forEach(id => {
+    byId[id] = makeEl('div', { id });
+  });
+  const cskh = {
+    capabilities: () => ({ bod: true, pii: false, admin: false, leader: false }),
+    t: (k) => k,
+    el: (tag, attrs, children) => {
+      const n = makeEl(tag, attrs || {});
+      (children || []).forEach(c => { if (c) n.appendChild(typeof c === 'string' ? makeEl('span', { text: c }) : c); });
+      return n;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    stateBadge: (s) => 'b-' + s,
+    formatNumber: (v) => String(v || 0),
+    formatDate: (d) => d || '—',
+    scopeLabel: (s) => s || 'all',
+    maskPhone: () => '—',
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    pager: () => ({ page: () => 1, setTotal() {}, render() {}, goto() {} }),
+    renderError: () => {},
+    get: async () => ({
+      items: [
+        { row_index: 1, lead: null, work_item: null, display_name: '', phone: '', source: 'Zalo OA', state: 'assigned', owner: '', is_assigned: true, created_at: '2026-12-08 09:00:00' },
+        { row_index: 2, lead: 'CRM-LEAD-999', display_name: '', phone: '', source: 'Zalo OA', state: 'assigned', owner: 'mkt.secret@crm.vn', created_at: '2026-12-08 09:05:00' },
+      ],
+      total: 2,
+      unique_customers: 2,
+      work_items: 2,
+      scope: 'all',
+      allow_pii: false,
+      pii_redacted: true,
+    }),
+  };
+  const sandbox = {
+    window: { location: { href: 'http://localhost/cskh/pool', search: '' } },
+    document: { getElementById: (id) => byId[id] || null },
+    URLSearchParams, cskh, console, setTimeout, clearTimeout,
+  };
+  sandbox.window.cskh = cskh;
+  vm.createContext(sandbox);
+  vm.runInContext(poolSrc, sandbox);
+  await new Promise(r => setTimeout(r, 25));
+  return { poolBodText: byId['pool-rows'].allText() };
+}
+
+async function runDashboardM403() {
+  const byId = {};
+  ['dash-alert', 'dash-loading', 'dash-cards', 'dash-team-rows', 'dash-team-table', 'dash-team-empty',
+   'dash-user-rows', 'dash-user-table', 'dash-user-empty', 'dash-runs-rows', 'dash-runs-table', 'dash-runs-empty',
+   'dash-team', 'dash-refresh', 'dash-scope-badge', 'dash-runs-section', 'dash-user-section'].forEach(id => {
+    byId[id] = makeEl('div', { id });
+  });
+  const endpoints = [];
+  const cskh = {
+    capabilities: () => ({ bod: true, pii: false, admin: false, leader: false }),
+    t: (k) => k,
+    el: (tag, attrs, children) => {
+      const n = makeEl(tag, attrs || {});
+      (children || []).forEach(c => { if (c) n.appendChild(typeof c === 'string' ? makeEl('span', { text: c }) : c); });
+      return n;
+    },
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    stateBadge: (s) => 'b-' + s,
+    formatNumber: (v) => String(v || 0),
+    formatDate: (d) => d || '—',
+    scopeLabel: (s) => s || 'all',
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    renderError: () => {},
+    get: async (ep) => {
+      endpoints.push(ep);
+      if (ep === 'crm_cskh.api.dashboard.distribution') {
+        return { total_pool: 10, assigned: 6, unassigned: 4, per_team: [{ team: 'KCN Bắc', total: 10, assigned: 6, unassigned: 4 }], per_user: [], scope: 'all' };
+      }
+      return { items: [], total: 0 };
+    },
+  };
+  const sandbox = {
+    window: { location: { href: 'http://localhost/cskh/dashboard', search: '' } },
+    document: { getElementById: (id) => byId[id] || (byId[id] = makeEl('div', { id })) },
+    URLSearchParams, cskh, console, setTimeout, clearTimeout,
+  };
+  sandbox.window.cskh = cskh;
+  vm.createContext(sandbox);
+  vm.runInContext(dashboardSrc, sandbox);
+  await new Promise(r => setTimeout(r, 25));
+  return { endpoints };
+}
+
+(async () => {
+  const admin = await runRole('admin');
+  const bod = await runRole('bod');
+  const overview = await runOverviewM402();
+  const poolBod = await runPoolBodM403();
+  const dashboardBod = await runDashboardM403();
+  console.log(JSON.stringify({ admin, bod, overview, poolBod, dashboardBod }));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+		proc = subprocess.run(
+			[
+				node_bin,
+				"-e",
+				vm_script,
+				p2_api_path,
+				assign_js_path,
+				overview_js_path,
+				pool_js_path,
+				dashboard_js_path,
+			],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+		# Admin & M3-01 assertions
+		self.assertFalse(out["admin"]["openCreateHidden"])
+		self.assertTrue(out["admin"]["hasZaloInTable"])
+		self.assertTrue(out["admin"]["hasZaloInFilter"])
+		self.assertIn("đã tồn tại", out["admin"]["dupErrText"])
+		self.assertIn("Fanpage KCN VSIP", out["admin"]["fbRowsText"])
+		self.assertEqual(out["admin"]["fbListParams"]["source"], "facebook_ads")
+		self.assertEqual(out["admin"]["fbListParams"]["source_group"], "facebook_ads")
+		self.assertEqual(out["admin"]["fbListParams"]["source_detail"], "")
+		self.assertEqual(out["admin"]["detailListParams"]["source"], "Fanpage KCN VSIP")
+		self.assertEqual(out["admin"]["detailListParams"]["source_group"], "")
+		self.assertEqual(out["admin"]["detailListParams"]["source_detail"], "Fanpage KCN VSIP")
+		self.assertIn("Đã giao 1 hồ sơ (RUN-01)", out["admin"]["resultText"])
+		self.assertIn("RUN-01", out["admin"]["runsText"])
+		self.assertIn("RUN-HIST-01", out["admin"]["runsText"])
+		create_post = [
+			c for c in out["admin"]["postCalls"] if c["ep"] == "crm_cskh.api.marketing_crm.create_lead_source"
+		]
+		self.assertEqual(len(create_post), 1)
+		self.assertEqual(create_post[0]["body"]["source_name"], "Zalo OA")
+		self.assertEqual(create_post[0]["body"]["source_group"], "other")
+		assign_post = [
+			c for c in out["admin"]["postCalls"] if c["ep"] == "crm_cskh.api.marketing_crm.assign_by_source"
+		]
+		self.assertEqual(len(assign_post), 1)
+		self.assertEqual(assign_post[0]["body"]["assignment_mode"], "explicit_user")
+		self.assertEqual(assign_post[0]["body"]["target_user"], "mkt.a@crm.vn")
+		self.assertEqual(assign_post[0]["body"]["source"], "facebook_ads")
+		self.assertEqual(assign_post[0]["body"]["source_group"], "facebook_ads")
+		self.assertIsNone(assign_post[0]["body"]["source_detail"])
+		self.assertNotIn("campaign", assign_post[0]["body"])
+		self.assertTrue(assign_post[0]["body"].get("idempotency_key"))
+
+		# M4-02 Overview / Cohort / Drilldown / Excel assertions
+		self.assertIn("other", out["overview"]["quickOptionValues"])
+		self.assertIn("Zalo OA", out["overview"]["quickOptionValues"])
+		self.assertIn("Fanpage KCN VSIP", out["overview"]["quickOptionValues"])
+		for label, payload in (
+			("overview", out["overview"]["ovDetail"]),
+			("cohort", out["overview"]["cohortDetail"]),
+			("drilldown", out["overview"]["drillDetail"]),
+			("excel", out["overview"]["excelDetail"]),
+		):
+			self.assertEqual(payload["source"], "Zalo OA", label)
+			self.assertEqual(payload["source_group"], "", label)
+			self.assertEqual(payload["source_detail"], "Zalo OA", label)
+			self.assertEqual(payload["cycle_source_group"], "", label)
+			self.assertEqual(payload["cycle_source_detail"], "Zalo OA", label)
+			self.assertEqual(payload["initial_source_group"], "", label)
+			self.assertEqual(payload["initial_source_detail"], "", label)
+		for label, payload in (
+			("overview_orig", out["overview"]["ovGroupOrig"]),
+			("excel_orig", out["overview"]["excelGroupOrig"]),
+		):
+			self.assertEqual(payload["source"], "other", label)
+			self.assertEqual(payload["source_group"], "other", label)
+			self.assertEqual(payload["source_detail"], "", label)
+			self.assertEqual(payload["cycle_source_group"], "", label)
+			self.assertEqual(payload["cycle_source_detail"], "", label)
+			self.assertEqual(payload["initial_source_group"], "other", label)
+			self.assertEqual(payload["initial_source_detail"], "", label)
+
+		# M4-03 BOD zero-403 & 0-PII assertions (`/cskh/phan-cong` + `/cskh/pool`)
+		self.assertFalse(out["bod"]["bodCalledAssignable"])
+		self.assertFalse(out["bod"]["bodCalledBatches"])
+		self.assertFalse(out["bod"]["bodCalledPool"])
+		self.assertTrue(out["bod"]["bodCalledRuns"])
+		self.assertEqual(
+			set(out["bod"]["bodEndpoints"]),
+			{
+				"crm_cskh.api.marketing_crm.get_status_catalog",
+				"crm_cskh.api.marketing_crm.list_lead_sources",
+				"crm_cskh.api.marketing_crm.list_source_assignment_runs",
+			},
+		)
+		self.assertTrue(out["bod"]["bodOpenCreateHidden"])
+		self.assertTrue(out["bod"]["bodSubmitDisabled"])
+		self.assertTrue(out["bod"]["bodReadonlyBannerVisible"])
+		self.assertTrue(out["bod"]["bodRecordsCardHidden"])
+		self.assertTrue(out["bod"]["bodBatchesCardHidden"])
+		self.assertTrue(out["bod"]["bodActionCardHidden"])
+		self.assertTrue(out["bod"]["bodRunsActorThHidden"])
+		self.assertIn("#1", out["bod"]["bodRunsText"])
+		self.assertNotIn("RUN-HIST-01", out["bod"]["bodRunsText"])
+		self.assertNotIn("IMP-01", out["bod"]["bodRunsText"])
+		self.assertNotIn("CRM-LEAD-", out["bod"]["bodRunsText"])
+		self.assertNotIn("WI-", out["bod"]["bodRunsText"])
+		self.assertNotIn("@", out["bod"]["bodRunsText"])
+		self.assertEqual(out["bod"]["bodRecordsRowsText"], "")
+		self.assertNotIn("CRM-LEAD-999", out["poolBod"]["poolBodText"])
+		self.assertNotIn("@", out["poolBod"]["poolBodText"])
+		self.assertIn("#1", out["poolBod"]["poolBodText"])
+		self.assertIn("#2", out["poolBod"]["poolBodText"])
+		self.assertIn("Assigned", out["poolBod"]["poolBodText"])
+		self.assertTrue(out["dashboardBod"]["endpoints"])
+		self.assertFalse(
+			any("campaign" in ep.lower() for ep in out["dashboardBod"]["endpoints"]),
+			out["dashboardBod"]["endpoints"],
+		)
 
 
 if __name__ == "__main__":

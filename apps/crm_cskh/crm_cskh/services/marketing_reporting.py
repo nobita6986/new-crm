@@ -51,6 +51,7 @@ from crm_cskh.p1_permissions import (
 )
 from crm_cskh.p2_permissions import ROLE_BOD
 from crm_cskh.p3_models import authorized_export_write
+from crm_cskh.services import lead_sources
 from crm_cskh.services.errors import Conflict, Forbidden, InvalidRequest, NotFound
 from crm_cskh.services.marketing_import import (
 	VALID_SOURCE_GROUPS,
@@ -148,7 +149,9 @@ class MarketingFilterSpec:
 	team: str | None
 	staff: str | None
 	cycle_source_group: str | None
+	cycle_source_detail: str | None
 	initial_source_group: str | None
+	initial_source_detail: str | None
 	campaign: str | None
 	referrer: str | None
 	receiving_unit: str | None
@@ -201,8 +204,11 @@ def build_filter_spec(
 	team: str | None = None,
 	staff: str | None = None,
 	cycle_source_group: str | None = None,
+	cycle_source_detail: str | None = None,
 	source_group: str | None = None,
+	source_detail: str | None = None,
 	initial_source_group: str | None = None,
+	initial_source_detail: str | None = None,
 	source: str | None = None,
 	source_mode: str | None = None,
 	campaign: str | None = None,
@@ -237,13 +243,31 @@ def build_filter_spec(
 	src_mode_val = (
 		(parse_optional_str(source_mode, "Tham số source_mode không hợp lệ.") or "cycle").strip().lower()
 	)
-	cyc_src = parse_optional_str(cycle_source_group or source_group, "Tham số nguồn đợt không hợp lệ.")
-	init_src = parse_optional_str(initial_source_group, "Tham số nguồn gốc ban đầu không hợp lệ.")
-	if src_unified:
-		if src_mode_val == "original" and not init_src:
-			init_src = src_unified
-		elif src_mode_val != "original" and not cyc_src:
-			cyc_src = src_unified
+	cyc_src_grp_raw = parse_optional_str(
+		cycle_source_group or source_group, "Tham số nguồn đợt không hợp lệ."
+	)
+	init_src_grp_raw = parse_optional_str(initial_source_group, "Tham số nguồn gốc ban đầu không hợp lệ.")
+	cyc_src_det_raw = parse_optional_str(cycle_source_detail, "Tham số nguồn đợt chi tiết không hợp lệ.")
+	init_src_det_raw = parse_optional_str(initial_source_detail, "Tham số nguồn gốc chi tiết không hợp lệ.")
+	unified_det_raw = parse_optional_str(source_detail, "Tham số nguồn chi tiết không hợp lệ.")
+	if unified_det_raw:
+		if src_mode_val == "original" and not init_src_det_raw:
+			init_src_det_raw = unified_det_raw
+		elif src_mode_val != "original" and not cyc_src_det_raw:
+			cyc_src_det_raw = unified_det_raw
+
+	eff_cyc_grp, eff_cyc_det = lead_sources.parse_unified_source_filter(
+		source=src_unified if src_mode_val != "original" else None,
+		source_group=cyc_src_grp_raw,
+		source_detail=cyc_src_det_raw,
+		strict_group=False,
+	)
+	eff_init_grp, eff_init_det = lead_sources.parse_unified_source_filter(
+		source=src_unified if src_mode_val == "original" else None,
+		source_group=init_src_grp_raw,
+		source_detail=init_src_det_raw,
+		strict_group=False,
+	)
 
 	camp_val = parse_optional_str(campaign, "Tham số chiến dịch không hợp lệ.")
 	ref_val = parse_optional_str(referrer, "Tham số CTV không hợp lệ.")
@@ -298,8 +322,10 @@ def build_filter_spec(
 		as_of_date=as_of_d,
 		team=team_val,
 		staff=staff_val,
-		cycle_source_group=normalize_source_group(cyc_src) if cyc_src else None,
-		initial_source_group=normalize_source_group(init_src) if init_src else None,
+		cycle_source_group=eff_cyc_grp,
+		cycle_source_detail=eff_cyc_det,
+		initial_source_group=eff_init_grp,
+		initial_source_detail=eff_init_det,
 		campaign=camp_val,
 		referrer=ref_val,
 		receiving_unit=unit_val,
@@ -330,7 +356,9 @@ def _filter_echo(spec: MarketingFilterSpec) -> dict[str, object]:
 		"team": spec.team,
 		"staff": spec.staff,
 		"cycle_source_group": spec.cycle_source_group,
+		"cycle_source_detail": spec.cycle_source_detail,
 		"initial_source_group": spec.initial_source_group,
+		"initial_source_detail": spec.initial_source_detail,
 		"campaign": spec.campaign,
 		"referrer": spec.referrer,
 		"receiving_unit": spec.receiving_unit,
@@ -427,7 +455,7 @@ def _sql_opened_dt_range_pred(alias: str, p_start_str: str, p_end_str: str) -> t
 
 
 def _spec_needs_lead_join(spec: MarketingFilterSpec) -> bool:
-	return bool(spec.initial_source_group)
+	return bool(spec.initial_source_group or spec.initial_source_detail)
 
 
 def _spec_needs_plc_join(spec: MarketingFilterSpec) -> bool:
@@ -548,9 +576,19 @@ def _append_dimension_filters_sql(
 	if spec.cycle_source_group:
 		clauses.append(f"{_sql_cycle_source_expr(wi_alias)} = %s")
 		params.append(spec.cycle_source_group)
+	if spec.cycle_source_detail:
+		wi_acq = _col("CSKH Work Item", wi_alias, "acquisition_channel", "''")
+		clauses.append(f"(trim(coalesce({wi_acq}, '')) = %s or lower(trim(coalesce({wi_acq}, ''))) = %s)")
+		params.extend([spec.cycle_source_detail, spec.cycle_source_detail.lower()])
 	if spec.initial_source_group:
 		clauses.append(f"{_sql_initial_source_expr(lead_alias)} = %s")
 		params.append(spec.initial_source_group)
+	if spec.initial_source_detail:
+		l_isd = _col("CRM Lead", lead_alias, "cskh_initial_source_detail", "''")
+		l_src = _col("CRM Lead", lead_alias, "source", "''")
+		orig_det_expr = f"coalesce(nullif({l_isd}, ''), {l_src}, '')"
+		clauses.append(f"(trim({orig_det_expr}) = %s or lower(trim({orig_det_expr})) = %s)")
+		params.extend([spec.initial_source_detail, spec.initial_source_detail.lower()])
 	if spec.referrer:
 		wi_ref = _col("CSKH Work Item", wi_alias, "referrer", "''")
 		plc_ref = _col("CSKH Placement", plc_alias, "referrer", "''") if has_plc_join else "''"
@@ -1566,7 +1604,7 @@ def _serialize_joined_sql_row(
 		"national_phone": primary_phone,
 		"pii_redacted": pii_redacted,
 		"pii_redacted_due_to_transfer": pii_redacted_due_to_transfer,
-		"campaign": str(row.get("wi_campaign") or ""),
+		"campaign": None if bod_redacted else str(row.get("wi_campaign") or ""),
 		"initial_source_group": eff_init_src,
 		"initial_source_label_vi": SOURCE_GROUP_LABELS_VI.get(eff_init_src, eff_init_src),
 		"initial_source_detail": raw_init_detail or eff_init_src,
@@ -1575,17 +1613,17 @@ def _serialize_joined_sql_row(
 		"cycle_source_label_vi": SOURCE_GROUP_LABELS_VI.get(eff_cyc_src, eff_cyc_src),
 		"cycle_source_detail": raw_cyc_detail or eff_cyc_src,
 		"cycle_source": raw_cyc_detail or eff_cyc_src,
-		"referrer": str(row.get("wi_referrer") or row.get("plc_referrer") or ""),
+		"referrer": None if bod_redacted else str(row.get("wi_referrer") or row.get("plc_referrer") or ""),
 		"receiving_company": str(row.get("plc_receiving_company") or row.get("wi_target_factory") or ""),
 		"target_factory": str(row.get("plc_receiving_company") or row.get("wi_target_factory") or ""),
 		"industrial_zone": str(row.get("plc_industrial_zone") or row.get("wi_target_industrial_zone") or ""),
 		"target_industrial_zone": str(
 			row.get("plc_industrial_zone") or row.get("wi_target_industrial_zone") or ""
 		),
-		"current_owner": str(row.get("wi_assigned_to") or ""),
-		"assigned_to": str(row.get("wi_assigned_to") or ""),
-		"owner_at_placement": str(row.get("plc_owner_at_placement") or ""),
-		"attributed_user": str(row.get("attributed_user") or ""),
+		"current_owner": None if bod_redacted else str(row.get("wi_assigned_to") or ""),
+		"assigned_to": None if bod_redacted else str(row.get("wi_assigned_to") or ""),
+		"owner_at_placement": None if bod_redacted else str(row.get("plc_owner_at_placement") or ""),
+		"attributed_user": None if bod_redacted else str(row.get("attributed_user") or ""),
 		"cycle_status": str(row.get("wi_status") or ""),
 		"worker_stage": str(row.get("wi_worker_stage") or "new_contact"),
 		"attempt_count": cint(row.get("wi_attempt_count") or 0),
@@ -1732,28 +1770,25 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 		has_ref = frappe.db.has_column("CSKH Work Item", "referrer")
 		has_tf = frappe.db.has_column("CSKH Work Item", "target_factory")
 		if spec.allowed_users is None:
-			# Global Admin/BOD dropdowns: single-column Loose Index Scans avoid full-table CASE/temp sorts
-			for ur in (
-				frappe.db.sql(
+			# Global Admin/BOD dropdowns: single-column index scans in minimal round-trips
+			if has_oac:
+				staff_union_sql = (
+					"select `u` from ("
 					"select distinct `assigned_to` as `u` from `tabCSKH Work Item` "
-					"where `assigned_to` is not null and `assigned_to` != '' limit 200",
-					as_dict=True,
+					"where `assigned_to` is not null and `assigned_to` != '' "
+					"union "
+					"select distinct `owner_at_close` as `u` from `tabCSKH Work Item` "
+					"where `owner_at_close` is not null and `owner_at_close` != ''"
+					") `wi_u` limit 200"
 				)
-				or []
-			):
+			else:
+				staff_union_sql = (
+					"select distinct `assigned_to` as `u` from `tabCSKH Work Item` "
+					"where `assigned_to` is not null and `assigned_to` != '' limit 200"
+				)
+			for ur in frappe.db.sql(staff_union_sql, as_dict=True) or []:
 				if ur.get("u") and _user_in_scope(str(ur["u"]), spec):
 					opt_staff_set.add(str(ur["u"]))
-			if has_oac:
-				for ur in (
-					frappe.db.sql(
-						"select distinct `owner_at_close` as `u` from `tabCSKH Work Item` "
-						"where `owner_at_close` is not null and `owner_at_close` != '' limit 200",
-						as_dict=True,
-					)
-					or []
-				):
-					if ur.get("u") and _user_in_scope(str(ur["u"]), spec):
-						opt_staff_set.add(str(ur["u"]))
 
 			if has_csg:
 				for sr in (
@@ -1893,10 +1928,13 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 				opt_companies.add(str(pr["receiving_company"]))
 
 	names_map = _load_user_full_names(opt_staff_set)
+	# `spec.actor` is already RBAC-verified by `_resolve_reporting_actor`; load 0-PII catalog rows in 1 query.
+	lead_source_opts = lead_sources._load_all_lead_source_rows()
 	return {
 		"teams": opt_teams,
 		"staff": [{"user": u, "full_name": names_map.get(u, u)} for u in sorted(opt_staff_set)],
 		"sources": sorted(opt_sources),
+		"lead_sources": lead_source_opts,
 		"campaigns": [
 			{"campaign": k, "title": v} for k, v in sorted(opt_camps_map.items(), key=lambda pair: pair[1])
 		],
@@ -1957,6 +1995,7 @@ def _collect_overview_care_cycle_metrics(
 	grouped_by_staff: dict[str, dict[str, int]],
 	extra_staff: set[str],
 	source_groups: dict[str, dict[str, int]],
+	source_details: dict[tuple[str, str], dict[str, int]] | None = None,
 ) -> None:
 	"""Aggregate Family 1 CareCycle metrics in 4 single-pass index-backed SQL queries."""
 	if not frappe.db.table_exists("CSKH Work Item"):
@@ -1974,6 +2013,8 @@ def _collect_overview_care_cycle_metrics(
 	closed_by_col = _col("CSKH Work Item", "wi", "closed_by", "''")
 	hist_owner_expr = f"coalesce(nullif(`wi`.`assigned_to`, ''), nullif({owner_close_col}, ''), nullif({closed_by_col}, ''), '')"
 	sg_expr = _sql_cycle_source_expr("wi")
+	wi_acq_col = _col("CSKH Work Item", "wi", "acquisition_channel", "''")
+	sd_expr = f"coalesce(nullif(trim({wi_acq_col}), ''), {sg_expr})"
 
 	# Query 1A: `cycles_opened_in_period` + `cycle_conversion:*` + `by_source.cycles_opened`
 	open_from = "\n".join(
@@ -2008,6 +2049,7 @@ def _collect_overview_care_cycle_metrics(
 			f"""
 			select {hist_owner_expr} as `staff_user`,
 			       {sg_expr} as `sg`,
+			       {sd_expr} as `sd`,
 			       count(*) as `total_cnt`,
 			       {placed_sum_sql} as `placed_cnt`,
 			       sum(case when ({has_gt7d_sql}) then 1 else 0 end) as `gt7d_cnt`,
@@ -2015,7 +2057,7 @@ def _collect_overview_care_cycle_metrics(
 			       sum(case when (not ({has_gt7d_sql}) and not ({in_prog_sql})) then 1 else 0 end) as `closed_no_gt7d_cnt`
 			from {open_from}
 			where {" and ".join(open_clauses)}
-			group by {hist_owner_expr}, {sg_expr}
+			group by {hist_owner_expr}, {sg_expr}, {sd_expr}
 			""",
 			tuple(open_params),
 			as_dict=True,
@@ -2032,7 +2074,11 @@ def _collect_overview_care_cycle_metrics(
 		counts["cycle_conversion:gt7d"] += cint(r["gt7d_cnt"])
 		counts["cycle_conversion:in_progress"] += cint(r["in_prog_cnt"])
 		counts["cycle_conversion:closed_without_gt7d"] += cint(r["closed_no_gt7d_cnt"])
-		source_groups[str(r.get("sg") or "other")]["cycles_opened"] += t_cnt
+		sg_k = str(r.get("sg") or "other")
+		sd_k = str(r.get("sd") or sg_k)
+		source_groups[sg_k]["cycles_opened"] += t_cnt
+		if source_details is not None:
+			source_details[(sg_k, sd_k)]["cycles_opened"] += t_cnt
 
 	# Query 1B: `active_cycles_now` + `uncontacted_active_cycles_now`
 	act_from = "\n".join(
@@ -2417,6 +2463,7 @@ def _collect_overview_appointment_metrics(
 	grouped_by_staff: dict[str, dict[str, int]],
 	extra_staff: set[str],
 	source_groups: dict[str, dict[str, int]],
+	source_details: dict[tuple[str, str], dict[str, int]] | None = None,
 ) -> None:
 	"""Aggregate Family 4 Interviews & Family 5 Joining Appointments in 4 index-backed queries."""
 	p_start_str = spec.period_start_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -2443,6 +2490,8 @@ def _collect_overview_appointment_metrics(
 		iv_owner_expr = "coalesce(nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
 		res_owner_expr = "coalesce(nullif(`iv`.`result_owner`, ''), nullif(`iv`.`owner_user`, ''), nullif(`wi`.`assigned_to`, ''), '')"
 		sg_expr = _sql_cycle_source_expr("wi")
+		wi_acq_col = _col("CSKH Work Item", "wi", "acquisition_channel", "''")
+		sd_expr = f"coalesce(nullif(trim({wi_acq_col}), ''), {sg_expr})"
 
 		# Query 4A: `interviews_scheduled_in_period` + `by_source.interviews_scheduled`
 		sc_clauses: list[str] = [
@@ -2456,10 +2505,10 @@ def _collect_overview_appointment_metrics(
 		for r in (
 			frappe.db.sql(
 				f"""
-				select {iv_owner_expr} as `staff_user`, {sg_expr} as `sg`, count(*) as `cnt`
+				select {iv_owner_expr} as `staff_user`, {sg_expr} as `sg`, {sd_expr} as `sd`, count(*) as `cnt`
 				from {iv_from}
 				where {" and ".join(sc_clauses)}
-				group by {iv_owner_expr}, {sg_expr}
+				group by {iv_owner_expr}, {sg_expr}, {sd_expr}
 				""",
 				tuple(sc_params),
 				as_dict=True,
@@ -2476,7 +2525,11 @@ def _collect_overview_appointment_metrics(
 				str(r.get("staff_user") or ""),
 				cnt,
 			)
-			source_groups[str(r.get("sg") or "other")]["interviews_scheduled"] += cnt
+			sg_k = str(r.get("sg") or "other")
+			sd_k = str(r.get("sd") or sg_k)
+			source_groups[sg_k]["interviews_scheduled"] += cnt
+			if source_details is not None:
+				source_details[(sg_k, sd_k)]["interviews_scheduled"] += cnt
 
 		# Query 4B: `interviews_attended_passed_in_period` + `interviews_attended_failed_in_period`
 		att_clauses: list[str] = [
@@ -2602,6 +2655,7 @@ def _collect_overview_placement_and_milestone_metrics(
 	extra_staff: set[str],
 	source_groups: dict[str, dict[str, int]],
 	trend_map: dict[str, dict[str, int]],
+	source_details: dict[tuple[str, str], dict[str, int]] | None = None,
 ) -> None:
 	"""Aggregate Family 6 Placements & Cohort A-D plus Family 7 Milestones in 4 queries."""
 	has_plc = frappe.db.table_exists("CSKH Placement")
@@ -2656,6 +2710,8 @@ def _collect_overview_placement_and_milestone_metrics(
 	safe_as_of_lit = f"'{date.fromisoformat(as_of_d_str).isoformat()}'"
 	inline_bucket = bucket_expr.replace("%s", safe_as_of_lit)
 	sg_expr = _sql_cycle_source_expr("wi")
+	wi_acq_col = _col("CSKH Work Item", "wi", "acquisition_channel", "''")
+	sd_expr = f"coalesce(nullif(trim({wi_acq_col}), ''), {sg_expr})"
 
 	# Query 6A: `new_placements_in_period` + `cohort:A/B/C/D` + `by_source` + `trend.placements`
 	plc_owner_expr = "coalesce(`p`.`owner_at_placement`, '')"
@@ -2668,6 +2724,7 @@ def _collect_overview_placement_and_milestone_metrics(
 			f"""
 			select {plc_owner_expr} as `staff_user`,
 			       {sg_expr} as `sg`,
+			       {sd_expr} as `sd`,
 			       substr(`p`.`actual_start_date`, 1, 10) as `dk`,
 			       count(*) as `total_cnt`,
 			       sum(case when {inline_bucket} = 'A' then 1 else 0 end) as `a_cnt`,
@@ -2676,7 +2733,7 @@ def _collect_overview_placement_and_milestone_metrics(
 			       sum(case when {inline_bucket} = 'D' then 1 else 0 end) as `d_cnt`
 			from {plc_bucket_from}
 			where {" and ".join(coh_clauses)}
-			group by {plc_owner_expr}, {sg_expr}, substr(`p`.`actual_start_date`, 1, 10)
+			group by {plc_owner_expr}, {sg_expr}, {sd_expr}, substr(`p`.`actual_start_date`, 1, 10)
 			""",
 			tuple(coh_params),
 			as_dict=True,
@@ -2693,8 +2750,12 @@ def _collect_overview_placement_and_milestone_metrics(
 			grouped_by_staff["cohort:C"][u] += cint(r["c_cnt"])
 			grouped_by_staff["cohort:D"][u] += cint(r["d_cnt"])
 		sg_key = str(r.get("sg") or "other")
+		sd_key = str(r.get("sd") or sg_key)
 		source_groups[sg_key]["placements"] += t_cnt
 		source_groups[sg_key]["milestones_gt7d"] += a_cnt
+		if source_details is not None:
+			source_details[(sg_key, sd_key)]["placements"] += t_cnt
+			source_details[(sg_key, sd_key)]["milestones_gt7d"] += a_cnt
 		dk = str(r.get("dk") or "")[:10]
 		if dk in trend_map:
 			trend_map[dk]["placements"] += t_cnt
@@ -2828,8 +2889,11 @@ def get_cskh_overview(
 	team: str | None = None,
 	staff: str | None = None,
 	cycle_source_group: str | None = None,
+	cycle_source_detail: str | None = None,
 	source_group: str | None = None,
+	source_detail: str | None = None,
 	initial_source_group: str | None = None,
+	initial_source_detail: str | None = None,
 	source: str | None = None,
 	source_mode: str | None = None,
 	campaign: str | None = None,
@@ -2847,8 +2911,11 @@ def get_cskh_overview(
 		team=team,
 		staff=staff,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		source=source,
 		source_mode=source_mode,
 		campaign=campaign,
@@ -2917,6 +2984,9 @@ def get_cskh_overview(
 	source_groups: dict[str, dict[str, int]] = defaultdict(
 		lambda: {"cycles_opened": 0, "interviews_scheduled": 0, "placements": 0, "milestones_gt7d": 0}
 	)
+	source_details: dict[tuple[str, str], dict[str, int]] = defaultdict(
+		lambda: {"cycles_opened": 0, "interviews_scheduled": 0, "placements": 0, "milestones_gt7d": 0}
+	)
 	trend_map: dict[str, dict[str, int]] = {}
 	cur_d = spec.date_from
 	while cur_d <= spec.date_to:
@@ -2930,12 +3000,16 @@ def get_cskh_overview(
 
 	staff_candidates: set[str] = set()
 	if spec.allowed_users is None or len(spec.allowed_users) > 0:
-		_collect_overview_care_cycle_metrics(spec, counts, grouped_by_staff, staff_candidates, source_groups)
+		_collect_overview_care_cycle_metrics(
+			spec, counts, grouped_by_staff, staff_candidates, source_groups, source_details
+		)
 		_collect_overview_contact_metrics(spec, counts, grouped_by_staff, staff_candidates, trend_map)
 		_collect_overview_task_metrics(spec, counts, grouped_by_staff, staff_candidates)
-		_collect_overview_appointment_metrics(spec, counts, grouped_by_staff, staff_candidates, source_groups)
+		_collect_overview_appointment_metrics(
+			spec, counts, grouped_by_staff, staff_candidates, source_groups, source_details
+		)
 		_collect_overview_placement_and_milestone_metrics(
-			spec, counts, grouped_by_staff, staff_candidates, source_groups, trend_map
+			spec, counts, grouped_by_staff, staff_candidates, source_groups, trend_map, source_details
 		)
 
 	on_time_rate = _rate_metric(
@@ -3217,6 +3291,16 @@ def get_cskh_overview(
 		}
 		for sg, vals in sorted(source_groups.items())
 	]
+	by_source_detail_rows = [
+		{
+			"source_group": sg,
+			"source_group_label_vi": SOURCE_GROUP_LABELS_VI.get(sg, sg),
+			"source_detail": sd,
+			**vals,
+			"cycle_to_placement_rate": _rate_metric(vals["placements"], vals["cycles_opened"]),
+		}
+		for (sg, sd), vals in sorted(source_details.items(), key=lambda kv: (kv[0][0], kv[0][1].casefold()))
+	]
 
 	funnel_steps = [
 		{"step": "cycles_opened", "label_vi": "Đợt chăm sóc mở trong kỳ", "count": total_opened},
@@ -3287,6 +3371,7 @@ def get_cskh_overview(
 		"cycle_conversion": cycle_conversion,
 		"per_cskh_rows": per_cskh_rows,
 		"by_source_rows": by_source_rows,
+		"by_source_detail_rows": by_source_detail_rows,
 		"funnel_steps": funnel_steps,
 		"daily_activity_trend": daily_activity_trend,
 		"upcoming_interviews": upcoming_interviews,
@@ -3303,8 +3388,11 @@ def get_placement_cohort_report(
 	team: str | None = None,
 	staff: str | None = None,
 	cycle_source_group: str | None = None,
+	cycle_source_detail: str | None = None,
 	source_group: str | None = None,
+	source_detail: str | None = None,
 	initial_source_group: str | None = None,
+	initial_source_detail: str | None = None,
 	source: str | None = None,
 	source_mode: str | None = None,
 	campaign: str | None = None,
@@ -3322,8 +3410,11 @@ def get_placement_cohort_report(
 		team=team,
 		staff=staff,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		source=source,
 		source_mode=source_mode,
 		campaign=campaign,
@@ -3460,8 +3551,11 @@ def get_marketing_drilldown(
 	team: str | None = None,
 	staff: str | None = None,
 	cycle_source_group: str | None = None,
+	cycle_source_detail: str | None = None,
 	source_group: str | None = None,
+	source_detail: str | None = None,
 	initial_source_group: str | None = None,
+	initial_source_detail: str | None = None,
 	source: str | None = None,
 	source_mode: str | None = None,
 	campaign: str | None = None,
@@ -3486,8 +3580,11 @@ def get_marketing_drilldown(
 		team=team,
 		staff=staff,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		source=source,
 		source_mode=source_mode,
 		campaign=campaign,
@@ -3594,8 +3691,11 @@ def export_marketing_excel(
 	team: str | None = None,
 	staff: str | None = None,
 	cycle_source_group: str | None = None,
+	cycle_source_detail: str | None = None,
 	source_group: str | None = None,
+	source_detail: str | None = None,
 	initial_source_group: str | None = None,
+	initial_source_detail: str | None = None,
 	source: str | None = None,
 	source_mode: str | None = None,
 	campaign: str | None = None,
@@ -3624,8 +3724,11 @@ def export_marketing_excel(
 		team=team,
 		staff=staff,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		source=source,
 		source_mode=source_mode,
 		campaign=campaign,
@@ -3649,7 +3752,9 @@ def export_marketing_excel(
 			team=spec.team,
 			staff=spec.staff,
 			cycle_source_group=spec.cycle_source_group,
+			cycle_source_detail=spec.cycle_source_detail,
 			initial_source_group=spec.initial_source_group,
+			initial_source_detail=spec.initial_source_detail,
 			campaign=spec.campaign,
 			referrer=spec.referrer,
 			receiving_unit=spec.receiving_unit,
@@ -3708,24 +3813,46 @@ def export_marketing_excel(
 			)
 		)
 		src_headers = [
+			"Cấp tổng hợp",
 			"Nhóm nguồn đợt",
 			"Tên nguồn hiển thị",
+			"Tên nguồn chi tiết",
 			"Đợt mở trong kỳ",
+			"Hẹn phỏng vấn",
 			"Nhận việc thực tế",
 			"Đạt >=8 ngày",
 			"Tỷ lệ nhận việc/đợt",
 		]
-		src_rows = [
+		src_group_rows = [
 			[
+				"Nhóm nguồn",
 				s["source_group"],
 				s.get("label_vi") or SOURCE_GROUP_LABELS_VI.get(s["source_group"], s["source_group"]),
+				"Tổng nhóm",
 				s["cycles_opened"],
+				s.get("interviews_scheduled", 0),
 				s["placements"],
 				s["milestones_gt7d"],
 				s["cycle_to_placement_rate"]["display_vi"],
 			]
 			for s in ov["by_source_rows"]  # type: ignore[index]
 		]
+		src_detail_rows = [
+			[
+				"Nguồn chi tiết",
+				d["source_group"],
+				d.get("source_group_label_vi")
+				or SOURCE_GROUP_LABELS_VI.get(d["source_group"], d["source_group"]),
+				d["source_detail"],
+				d["cycles_opened"],
+				d.get("interviews_scheduled", 0),
+				d["placements"],
+				d["milestones_gt7d"],
+				d["cycle_to_placement_rate"]["display_vi"],
+			]
+			for d in ov["by_source_detail_rows"]  # type: ignore[index]
+		]
+		src_rows = [*src_group_rows, *src_detail_rows]
 		sheet_specs.append(
 			(
 				"Theo_Nguon",
@@ -3743,7 +3870,9 @@ def export_marketing_excel(
 			team=spec.team,
 			staff=spec.staff,
 			cycle_source_group=spec.cycle_source_group,
+			cycle_source_detail=spec.cycle_source_detail,
 			initial_source_group=spec.initial_source_group,
+			initial_source_detail=spec.initial_source_detail,
 			campaign=spec.campaign,
 			referrer=spec.referrer,
 			receiving_unit=spec.receiving_unit,
@@ -3835,11 +3964,11 @@ def export_marketing_excel(
 							not in (item["cycle_source_group"], item["cycle_source_label_vi"])
 							else item.get("cycle_source_label_vi") or item["cycle_source_group"]
 						),
-						item["referrer"],
+						item["referrer"] or "",
 						item["receiving_company"],
 						item["industrial_zone"],
-						item["current_owner"],
-						item["owner_at_placement"],
+						item["current_owner"] or "",
+						item["owner_at_placement"] or "",
 						item["actual_start_date"] or "",
 						item["confirmed_workdays"],
 						item["milestone_achieved"],
