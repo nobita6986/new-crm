@@ -109,7 +109,8 @@
    "fieldname": "import_batch",
    "fieldtype": "Link",
    "label": "Import Batch",
-   "options": "CSKH Import Batch"
+   "options": "CSKH Import Batch",
+   "permlevel": 1
   },
   {
    "fieldname": "assignment_mode",
@@ -120,7 +121,8 @@
    "fieldname": "requested_by",
    "fieldtype": "Link",
    "label": "Requested By",
-   "options": "User"
+   "options": "User",
+   "permlevel": 1
   },
   {
    "fieldname": "team_scope",

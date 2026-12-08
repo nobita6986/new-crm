@@ -2,7 +2,7 @@ import re
 
 import frappe
 
-from crm_cskh.hooks import P1_DOCTYPES, P2_DOCTYPES, P3_DOCTYPES
+from crm_cskh.hooks import P1_DOCTYPES, P2_DOCTYPES, P3_DOCTYPES, V6_DOCTYPES
 from crm_cskh.p1_permissions import (
 	PERMLEVEL_PROTECTED_FIELDS,
 	can_read_protected_field,
@@ -12,7 +12,16 @@ from crm_cskh.p2_models import assert_no_lead_dnc_mutation_fields
 from crm_cskh.permissions import LEAD_LINKS, _is_system, user_in_scope
 
 GUARDED_SEARCH_DOCTYPES = frozenset(
-	(*P1_DOCTYPES, *P2_DOCTYPES, *P3_DOCTYPES, "CRM Holiday List", "CRM Lead", "CRM Deal", *LEAD_LINKS)
+	(
+		*P1_DOCTYPES,
+		*P2_DOCTYPES,
+		*P3_DOCTYPES,
+		*V6_DOCTYPES,
+		"CRM Holiday List",
+		"CRM Lead",
+		"CRM Deal",
+		*LEAD_LINKS,
+	)
 )
 
 
@@ -477,7 +486,21 @@ def validate_link(doctype: str, docname: str, fields: list[str] | str | None = N
 	existing_name = frappe.db.get_value(doctype, docname, cache=True)
 	if not existing_name or not frappe.has_permission(doctype, "read", doc=existing_name, throw=False):
 		return frappe._dict()
-	return upstream(doctype, docname, fields=fields)
+	user = frappe.session.user
+	safe_fields = fields
+	if fields is not None and PERMLEVEL_PROTECTED_FIELDS.get(doctype):
+		parsed_fields = frappe.parse_json(fields) if isinstance(fields, str) else fields
+		if isinstance(parsed_fields, list | tuple):
+			filtered = [
+				str(f) for f in parsed_fields if f and _is_field_readable_by_user(doctype, str(f), user)
+			]
+			safe_fields = filtered or None
+	res = upstream(doctype, docname, fields=safe_fields)
+	if isinstance(res, dict) and PERMLEVEL_PROTECTED_FIELDS.get(doctype):
+		for key in list(res.keys()):
+			if not _is_field_readable_by_user(doctype, str(key), user):
+				res.pop(key, None)
+	return res
 
 
 def _is_field_readable_by_user(doctype: str | None, fieldname: str, user: str) -> bool:

@@ -951,6 +951,8 @@ class TestUiP1Endpoints(P1TestCase):
 			"state_json",
 			"error",
 			"lease_expires_at",
+			"requested_by",
+			"import_batch",
 		):
 			self.assertIsNone(raw_run_bod.get(restricted_field))
 		self.assertIn(raw_run_bod.get("progress"), (None, 0))
@@ -965,6 +967,8 @@ class TestUiP1Endpoints(P1TestCase):
 				"progress",
 				"error",
 				"lease_expires_at",
+				"requested_by",
+				"import_batch",
 			],
 			filters={"name": run_shared.name},
 		)
@@ -976,6 +980,8 @@ class TestUiP1Endpoints(P1TestCase):
 			"progress",
 			"error",
 			"lease_expires_at",
+			"requested_by",
+			"import_batch",
 		):
 			self.assertNotIn(restricted_field, list_run_bod[0])
 		with self.assertRaises(frappe.PermissionError):

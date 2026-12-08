@@ -1875,20 +1875,38 @@ def get_filter_options(
 		for sv in src_vals or ():
 			lead_sources.append({"value": str(sv), "label": str(sv)})
 
-	# 5. Revisions (`CSKH KPI Run` history — company-wide metadata restricted to `crm_admin` & `bod`)
+	# 5. Revisions (`CSKH KPI Run` history — `crm_admin` sees all; `bod` sees latest published aggregate run only, `R2`)
 	revisions: list[dict] = []
 	if act.role_profile in ("crm_admin", "bod") and frappe.db.table_exists("CSKH KPI Run"):
-		r_rows = frappe.db.sql(
-			"""
-			select name, run_mode, status, metric_version, as_of, is_latest_published, is_restated, restated_from_run
-			from `tabCSKH KPI Run`
-			where period_type = %s and period_key = %s and coalesce(campaign_filter, '') = ''
-			order by creation desc
-			limit 20
-			""",
-			(period.period_type, period.period_key),
-			as_dict=True,
-		)
+		if act.role_profile == "bod":
+			r_rows = frappe.db.sql(
+				"""
+				select name, run_mode, status, metric_version, as_of, is_latest_published, is_restated, restated_from_run
+				from `tabCSKH KPI Run`
+				where period_type = %s
+				  and period_key = %s
+				  and coalesce(campaign_filter, '') = ''
+				  and status = 'completed'
+				  and is_latest_published = 1
+				  and coalesce(target_scope_type, 'all') in ('all', 'company', 'team', 'campaign')
+				order by creation desc
+				limit 20
+				""",
+				(period.period_type, period.period_key),
+				as_dict=True,
+			)
+		else:
+			r_rows = frappe.db.sql(
+				"""
+				select name, run_mode, status, metric_version, as_of, is_latest_published, is_restated, restated_from_run
+				from `tabCSKH KPI Run`
+				where period_type = %s and period_key = %s and coalesce(campaign_filter, '') = ''
+				order by creation desc
+				limit 20
+				""",
+				(period.period_type, period.period_key),
+				as_dict=True,
+			)
 		for rr in r_rows:
 			revisions.append(
 				{

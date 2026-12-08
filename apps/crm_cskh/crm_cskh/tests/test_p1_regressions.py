@@ -3318,6 +3318,8 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 		"progress",
 		"error",
 		"lease_expires_at",
+		"requested_by",
+		"import_batch",
 	)
 
 	def _build_fixture(self):
@@ -3459,14 +3461,24 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 		fx = self._build_fixture()
 		doctypes = ("CSKH Campaign", "CSKH Assignment Rule", "CSKH Distribution Run")
 
-		# DocType-level read (`doc=None`): Admin, BOD, Leader A/B -> True; Staff & Guest -> False.
+		# DocType-level read (`doc=None`): Admin & Leader A/B -> True on all 3; BOD -> True on Campaign & Distribution Run, False on Assignment Rule (R3); Staff & Guest -> False.
 		for dt in doctypes:
-			for allowed_actor in (self.admin_user, self.bod_user, self.leader_a, self.leader_b):
+			allowed_actors = (
+				(self.admin_user, self.leader_a, self.leader_b)
+				if dt == "CSKH Assignment Rule"
+				else (self.admin_user, self.bod_user, self.leader_a, self.leader_b)
+			)
+			denied_actors = (
+				(self.bod_user, self.staff_a, "Guest")
+				if dt == "CSKH Assignment Rule"
+				else (self.staff_a, "Guest")
+			)
+			for allowed_actor in allowed_actors:
 				self.assertTrue(
 					frappe.has_permission(dt, "read", doc=None, user=allowed_actor, throw=False),
 					f"{allowed_actor} must pass DocType read on {dt}",
 				)
-			for denied_actor in (self.staff_a, "Guest"):
+			for denied_actor in denied_actors:
 				self.assertFalse(
 					frappe.has_permission(dt, "read", doc=None, user=denied_actor, throw=False),
 					f"{denied_actor} must be denied DocType read on {dt}",
@@ -3510,26 +3522,26 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 			(
 				"CSKH Assignment Rule",
 				fx["rule_a"],
-				(self.admin_user, self.bod_user, self.leader_a),
-				(self.leader_b, self.staff_a, "Guest"),
+				(self.admin_user, self.leader_a),
+				(self.bod_user, self.leader_b, self.staff_a, "Guest"),
 			),
 			(
 				"CSKH Assignment Rule",
 				fx["rule_b"],
-				(self.admin_user, self.bod_user, self.leader_b),
-				(self.leader_a, self.staff_a, "Guest"),
+				(self.admin_user, self.leader_b),
+				(self.bod_user, self.leader_a, self.staff_a, "Guest"),
 			),
 			(
 				"CSKH Assignment Rule",
 				fx["rule_shared_a"],
-				(self.admin_user, self.bod_user, self.leader_a),
-				(self.leader_b, self.staff_a, "Guest"),
+				(self.admin_user, self.leader_a),
+				(self.bod_user, self.leader_b, self.staff_a, "Guest"),
 			),
 			(
 				"CSKH Assignment Rule",
 				fx["rule_shared_b"],
-				(self.admin_user, self.bod_user, self.leader_b),
-				(self.leader_a, self.staff_a, "Guest"),
+				(self.admin_user, self.leader_b),
+				(self.bod_user, self.leader_a, self.staff_a, "Guest"),
 			),
 			(
 				"CSKH Distribution Run",
@@ -3648,7 +3660,15 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 			dr_doc = _desk_getdoc_dict("CSKH Assignment Rule", rule_id)
 			self.assertEqual(dr_doc["name"], rule_id)
 
-		non_int_raw_fields = ("preview_json", "actual_json", "state_json", "error", "lease_expires_at")
+		non_int_raw_fields = (
+			"preview_json",
+			"actual_json",
+			"state_json",
+			"error",
+			"lease_expires_at",
+			"requested_by",
+			"import_batch",
+		)
 		for run_id in (fx["run_a"], fx["run_shared"]):
 			run_doc = frappe_client.get("CSKH Distribution Run", run_id)
 			self.assertEqual(run_doc["name"], run_id)
@@ -3789,6 +3809,26 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 				filters=[["preview_json", "like", "%L29%"]],
 				user=self.bod_user,
 			)
+		# R3: BOD is denied direct Desk/REST list & document reads on `CSKH Assignment Rule`
+		with self.assertRaises(frappe.PermissionError):
+			frappe_client.get("CSKH Assignment Rule", fx["rule_a"])
+		with self.assertRaises(frappe.PermissionError):
+			frappe_client.get_list("CSKH Assignment Rule", fields=["name"])
+		with self.assertRaises(frappe.PermissionError):
+			_desk_getdoc_dict("CSKH Assignment Rule", fx["rule_a"])
+		with self.assertRaises(frappe.PermissionError):
+			guarded_crm.validate_link("CSKH Assignment Rule", fx["rule_a"])
+		# R5: `requested_by` & `import_batch` filter oracles blocked on `CSKH Distribution Run`
+		for protected_flt in (
+			[["requested_by", "=", self.admin_user]],
+			[["import_batch", "is", "set"]],
+		):
+			with self.assertRaises(frappe.PermissionError):
+				validate_p1_filter_fields(
+					"CSKH Distribution Run",
+					filters=protected_flt,
+					user=self.bod_user,
+				)
 		# Permitted projection APIs continue to work for BOD with 0-PII/identifier & staff email redaction (M4-01):
 		bod_proj = distribution_api.get_run(run_id=fx["run_shared"])
 		self.assertIsNone(bod_proj["run_id"])

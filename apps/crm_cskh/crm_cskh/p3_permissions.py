@@ -56,6 +56,35 @@ BOD_ALLOWED_EXPORT_REPORT_TYPES = frozenset(
 		"campaign_quality",
 	)
 )
+VALID_P3_EXPORT_REPORT_TYPES = frozenset(
+	(
+		"executive_overview",
+		"team_comparison",
+		"employee_quality",
+		"campaign_quality",
+		"my_scorecard",
+		"metric_drilldown",
+	)
+)
+BOD_ALLOWED_KPI_RUN_SCOPES = frozenset(("all", "company", "team", "campaign"))
+
+
+def is_kpi_run_readable_by_bod(row: dict | None) -> bool:
+	"""Single source of truth for BOD read access on `CSKH KPI Run` (`R2`).
+
+	BOD may read ONLY the latest completed & published run within aggregate scopes
+	(`all`, `company`, `team`, `campaign`) — never `employee`, queued/running/failed,
+	or superseded (`is_latest_published = 0`) runs.
+	"""
+	if not row:
+		return False
+	status = str(row.get("status") or "").strip().lower()
+	scope_type = str(row.get("target_scope_type") or "all").strip().lower()
+	return bool(
+		status == "completed"
+		and cint(row.get("is_latest_published")) == 1
+		and scope_type in BOD_ALLOWED_KPI_RUN_SCOPES
+	)
 
 
 def _safe_parse_json_dict(raw: object) -> dict:
@@ -303,8 +332,9 @@ def kpi_run_query_conditions(user=None, doctype=None) -> str:
 		return ""
 	if ROLE_BOD in roles:
 		return (
-			"`tabCSKH KPI Run`.`is_latest_published` = 1 "
-			"and `tabCSKH KPI Run`.`target_scope_type` in ('all', 'company', 'team', 'campaign')"
+			"`tabCSKH KPI Run`.`status` = 'completed' "
+			"and `tabCSKH KPI Run`.`is_latest_published` = 1 "
+			"and coalesce(`tabCSKH KPI Run`.`target_scope_type`, 'all') in ('all', 'company', 'team', 'campaign')"
 		)
 	if _is_leader(user):
 		nodes_sql = _subtree_nodes_sql(user)
@@ -333,10 +363,7 @@ def kpi_run_has_permission(doc=None, ptype="read", user=None) -> bool:
 	if not resolved:
 		return False
 	if ROLE_BOD in roles:
-		return bool(
-			cint(resolved.get("is_latest_published"))
-			and (resolved.get("target_scope_type") or "all") in ("all", "company", "team", "campaign")
-		)
+		return is_kpi_run_readable_by_bod(resolved)
 	if _is_leader(user):
 		t_type = (resolved.get("target_scope_type") or "all").lower()
 		if t_type not in ("team", "employee"):
@@ -484,7 +511,10 @@ def is_export_job_currently_authorized(job_row: dict, user: str | None = None) -
 	if not req_by or req_by != user:
 		return False, "FORBIDDEN_SCOPE"
 
-	report_type = job_row.get("report_type") or ""
+	report_type = str(job_row.get("report_type") or "").strip().lower()
+	export_format = str(job_row.get("export_format") or "csv").strip().lower()
+	if report_type not in VALID_P3_EXPORT_REPORT_TYPES or export_format != "csv":
+		return False, "FORBIDDEN_SCOPE"
 	scope_type = job_row.get("scope_type") or "company"
 	scope_id = job_row.get("scope_id") or ""
 	includes_pii = bool(cint(job_row.get("includes_pii")))
@@ -570,7 +600,7 @@ def authorized_export_job_names_for_user(
 	status_clause = "`status` = 'completed'" if completed_only else "`status` not in ('revoked', 'expired')"
 	rows = frappe.db.sql(
 		f"""
-		select name, report_type, scope_type, scope_id, includes_pii, requested_by, status, expires_at, filter_payload_json
+		select name, report_type, export_format, scope_type, scope_id, includes_pii, requested_by, status, expires_at, filter_payload_json
 		from `tabCSKH Export Job`
 		where requested_by = %s
 		  and {status_clause}
@@ -604,6 +634,7 @@ def is_export_file_downloadable(export_job_name: str, user: str | None = None) -
 		[
 			"name",
 			"report_type",
+			"export_format",
 			"scope_type",
 			"scope_id",
 			"includes_pii",
@@ -616,6 +647,12 @@ def is_export_file_downloadable(export_job_name: str, user: str | None = None) -
 	)
 	if not job_row:
 		return False
+	# Marketing XLSX exports are NEVER served via raw `/private/files/...` for non-system users (`F-CI-21`, `R1`)
+	if not _is_system(user):
+		r_type = str(job_row.get("report_type") or "").strip().lower()
+		e_fmt = str(job_row.get("export_format") or "csv").strip().lower()
+		if r_type not in VALID_P3_EXPORT_REPORT_TYPES or e_fmt != "csv":
+			return False
 	if job_row.status != "completed":
 		return False
 	if not job_row.expires_at or now_datetime() >= get_datetime(job_row.expires_at):

@@ -108,6 +108,25 @@ def is_worker_lead_readable(lead_id: str | None, user: str | None = None) -> boo
 	return bool(lead_permissions._user_owns_in_scope(user, lead_owner))
 
 
+def referrer_query_conditions(user: str | None = None, **kwargs) -> str:
+	"""`CSKH Referrer` holds collaborator identity/phone PII -> operational roles only, 0 Desk/REST access for BOD (`R4`)."""
+	user = user or frappe.session.user
+	if _is_v6_admin(user) or _is_leader(user) or _is_staff(user):
+		return ""
+	return "1=0"
+
+
+def referrer_has_permission(doc=None, ptype: str = "read", user: str | None = None, **kwargs):
+	"""Deny BOD on both DocType-level (`doc=None`) and document-level reads of `CSKH Referrer` (`R4`)."""
+	user = user or frappe.session.user
+	eff_ptype = (ptype or "read").lower()
+	if eff_ptype in WRITE_PTYPES or eff_ptype not in READ_PTYPES:
+		return None if (_is_system(user) and is_v6_write_authorized()) else False
+	if _is_v6_admin(user) or _is_leader(user) or _is_staff(user):
+		return None
+	return False
+
+
 def catalog_query_conditions(user: str | None = None, doctype: str | None = None, **kwargs) -> str:
 	user = user or frappe.session.user
 	if _is_v6_admin(user) or _is_leader(user) or _is_staff(user):

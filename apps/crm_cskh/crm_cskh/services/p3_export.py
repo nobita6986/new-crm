@@ -681,6 +681,7 @@ def get_export_status(export_id: str, *, actor: str | None = None) -> dict:
 		[
 			"name",
 			"report_type",
+			"export_format",
 			"period_type",
 			"period_key",
 			"scope_type",
@@ -700,6 +701,12 @@ def get_export_status(export_id: str, *, actor: str | None = None) -> dict:
 		if act.role_profile == "crm_admin":
 			raise NotFound("Không tìm thấy tiến trình xuất báo cáo.")
 		raise ForbiddenScope("Bạn không có quyền truy cập tiến trình xuất báo cáo này.")
+
+	if (
+		str(job_row.get("report_type") or "").strip().lower() not in VALID_EXPORT_REPORT_TYPES
+		or str(job_row.get("export_format") or "csv").strip().lower() != "csv"
+	):
+		raise ForbiddenScope("API này chỉ phục vụ tiến trình xuất báo cáo P3 định dạng CSV.")
 
 	if act.role_profile != "crm_admin" and job_row.requested_by != act.user:
 		raise ForbiddenScope("Bạn không có quyền xem tiến trình xuất báo cáo của người khác.")
@@ -749,6 +756,7 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 		[
 			"name",
 			"report_type",
+			"export_format",
 			"scope_type",
 			"scope_id",
 			"includes_pii",
@@ -766,6 +774,12 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 		if act.role_profile == "crm_admin":
 			raise NotFound("Không tìm thấy tiến trình xuất báo cáo.")
 		raise ForbiddenScope("Bạn không có quyền tải tệp xuất báo cáo này.")
+
+	if (
+		str(job_row.get("report_type") or "").strip().lower() not in VALID_EXPORT_REPORT_TYPES
+		or str(job_row.get("export_format") or "csv").strip().lower() != "csv"
+	):
+		raise ForbiddenScope("API này chỉ phục vụ tải báo cáo P3 định dạng CSV.")
 
 	if act.role_profile != "crm_admin" and job_row.requested_by != act.user:
 		raise ForbiddenScope("Bạn không có quyền tải tệp xuất báo cáo của người khác.")
@@ -789,6 +803,12 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 		raise Conflict("Tiến trình xuất báo cáo chưa hoàn tất hoặc đã gặp lỗi.")
 
 	file_doc = frappe.get_doc("File", job_row.file_doc)
+	if getattr(file_doc, "is_private", None) is not None and not cint(file_doc.get("is_private")):
+		raise ForbiddenScope("Tệp xuất báo cáo P3 bắt buộc phải ở chế độ riêng tư.")
+	att_dt = str(getattr(file_doc, "attached_to_doctype", None) or "").strip()
+	att_dn = str(getattr(file_doc, "attached_to_name", None) or "").strip()
+	if (att_dt or att_dn) and (att_dt != "CSKH Export Job" or att_dn != job_row.name):
+		raise ForbiddenScope("Tệp xuất báo cáo P3 không gắn với đúng tiến trình xuất.")
 	content = file_doc.get_content()
 	if isinstance(content, str):
 		content_bytes = content.encode("utf-8")

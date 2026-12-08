@@ -119,6 +119,7 @@
    "fieldtype": "Link",
    "label": "Requested By",
    "options": "User",
+   "permlevel": 1,
    "read_only": 1
   },
   {

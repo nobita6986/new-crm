@@ -40,6 +40,20 @@ P3_DOCTYPES = (
 	"CSKH Export Job",
 )
 
+V6_DOCTYPES = (
+	"CSKH Referrer",
+	"CSKH Receiving Unit",
+	"CSKH Worker Phone",
+	"CSKH Import Row",
+	"CSKH Phone Conflict",
+	"CSKH Interview Appointment",
+	"CSKH Joining Appointment",
+	"CSKH Placement",
+	"CSKH Workday Confirmation",
+	"CSKH Milestone Event",
+	"CSKH Audit Event",
+)
+
 # Fixtures
 # ------------------
 # Metadata do crm_cskh quản lý qua file (P0-B §B2, P1 §6.2, P2 §6).
@@ -515,7 +529,7 @@ permission_query_conditions.update(
 		"CSKH KPI Snapshot": "crm_cskh.p3_permissions.kpi_snapshot_query_conditions",
 		"CSKH QA Review": "crm_cskh.p3_permissions.qa_review_query_conditions",
 		"CSKH Export Job": "crm_cskh.p3_permissions.export_job_query_conditions",
-		"CSKH Referrer": "crm_cskh.v6_permissions.catalog_query_conditions",
+		"CSKH Referrer": "crm_cskh.v6_permissions.referrer_query_conditions",
 		"CSKH Receiving Unit": "crm_cskh.v6_permissions.catalog_query_conditions",
 		"CSKH Worker Phone": "crm_cskh.v6_permissions.worker_phone_query_conditions",
 		"CSKH Import Row": "crm_cskh.v6_permissions.import_row_query_conditions",
@@ -552,7 +566,7 @@ has_permission.update(
 		"CSKH KPI Snapshot": "crm_cskh.p3_permissions.kpi_snapshot_has_permission",
 		"CSKH QA Review": "crm_cskh.p3_permissions.qa_review_has_permission",
 		"CSKH Export Job": "crm_cskh.p3_permissions.export_job_has_permission",
-		"CSKH Referrer": "crm_cskh.v6_permissions.catalog_has_permission",
+		"CSKH Referrer": "crm_cskh.v6_permissions.referrer_has_permission",
 		"CSKH Receiving Unit": "crm_cskh.v6_permissions.catalog_has_permission",
 		"CSKH Worker Phone": "crm_cskh.v6_permissions.worker_phone_has_permission",
 		"CSKH Import Row": "crm_cskh.v6_permissions.import_row_has_permission",

@@ -3753,6 +3753,17 @@ def _save_private_export_xlsx(file_name: str, content: bytes) -> tuple[str, str]
 	return str(file_doc.name), str(getattr(file_doc, "file_url", None) or f"/private/files/{file_name}")
 
 
+MARKETING_EXPORT_REPORT_TYPES = frozenset(
+	(
+		"marketing_cskh_overview",
+		"marketing_placement_cohort",
+		"marketing_drilldown",
+	)
+)
+MARKETING_EXPORT_FORMAT = "xlsx"
+BOD_MARKETING_EXPORT_POLICY_VERSION = 2
+
+
 def export_marketing_excel(
 	*,
 	export_target: str = "overview_per_cskh",
@@ -4068,7 +4079,8 @@ def export_marketing_excel(
 		if (spec.staff_display or spec.staff)
 		else ("team" if spec.team or spec.role_profile == "team" else "company")
 	)
-	filter_payload = {
+	is_bod_export = bool(spec.role_profile == "bod" or not spec.allow_pii)
+	filter_payload: dict[str, object] = {
 		**_filter_echo(spec),
 		"export_target": target,
 		"metric_key": metric_key,
@@ -4080,6 +4092,9 @@ def export_marketing_excel(
 		"allow_pii": spec.allow_pii,
 		"sha256": hashlib.sha256(xlsx_bytes).hexdigest(),
 	}
+	if is_bod_export:
+		filter_payload["bod_staff_anonymized"] = True
+		filter_payload["bod_export_policy_version"] = BOD_MARKETING_EXPORT_POLICY_VERSION
 
 	with authorized_export_write():
 		job_doc = frappe.get_doc(
@@ -4094,7 +4109,7 @@ def export_marketing_excel(
 				"scope_id": staff_filter_arg or spec.team or "",
 				"campaign_filter": spec.campaign or "",
 				"metric_code": metric_key or target,
-				"export_format": "xlsx",
+				"export_format": MARKETING_EXPORT_FORMAT,
 				"includes_pii": includes_pii,
 				"requested_by": spec.actor,
 				"status": "completed",
@@ -4108,6 +4123,14 @@ def export_marketing_excel(
 			}
 		)
 		job_doc.insert(ignore_permissions=True)
+		if file_doc_id and frappe.db.exists("File", file_doc_id):
+			bind_vals: dict[str, object] = {}
+			if frappe.db.has_column("File", "attached_to_doctype"):
+				bind_vals["attached_to_doctype"] = "CSKH Export Job"
+			if frappe.db.has_column("File", "attached_to_name"):
+				bind_vals["attached_to_name"] = str(job_doc.name)
+			if bind_vals:
+				frappe.db.set_value("File", file_doc_id, bind_vals, update_modified=False)
 
 	return {
 		"job_id": str(job_doc.name),
@@ -4173,16 +4196,75 @@ def _read_private_file_url(file_url: object) -> bytes | None:
 	return _read_regular_file_under_private_root(candidate_path)
 
 
-def _load_persisted_export_xlsx_bytes(job: dict[str, object], *, default_file_name: str) -> tuple[str, bytes]:
+def _parse_export_filter_payload(raw: object) -> dict[str, object]:
+	if isinstance(raw, dict):
+		return raw
+	if not raw or not isinstance(raw, str):
+		return {}
+	try:
+		parsed = json.loads(raw)
+	except (TypeError, ValueError):
+		return {}
+	return parsed if isinstance(parsed, dict) else {}
+
+
+def _verify_export_file_ownership_and_binding(
+	fdoc,
+	job: dict[str, object],
+	*,
+	require_strict_binding: bool,
+) -> None:
+	"""Verify `File` privacy, ownership, URL consistency, and `CSKH Export Job` attachment binding (`R1`)."""
+	if getattr(fdoc, "is_private", None) is not None and not cint(fdoc.get("is_private")):
+		raise Forbidden("Tệp xuất Excel bắt buộc phải ở chế độ riêng tư.")
+
+	req_by = str(job.get("requested_by") or "").strip()
+	job_name = str(job.get("name") or "").strip()
+
+	file_owner = str(getattr(fdoc, "owner", None) or "").strip()
+	if require_strict_binding:
+		if frappe.db.has_column("File", "owner") and file_owner != "Administrator":
+			raise Forbidden("Tệp xuất Excel không thuộc quyền sở hữu hệ thống hợp lệ.")
+	elif file_owner and file_owner not in ("Administrator", req_by):
+		raise Forbidden("Tệp xuất Excel không thuộc quyền sở hữu hợp lệ của phiên xuất.")
+
+	att_dt = str(getattr(fdoc, "attached_to_doctype", None) or "").strip()
+	att_dn = str(getattr(fdoc, "attached_to_name", None) or "").strip()
+	if att_dt or att_dn:
+		if att_dt != "CSKH Export Job" or att_dn != job_name:
+			raise Forbidden("Tệp xuất Excel không gắn với đúng bản ghi tiến trình xuất báo cáo.")
+	elif (
+		require_strict_binding
+		and frappe.db.has_column("File", "attached_to_doctype")
+		and frappe.db.has_column("File", "attached_to_name")
+	):
+		raise Forbidden("Tệp xuất Excel thiếu liên kết sở hữu hợp lệ với tiến trình xuất báo cáo.")
+
+	job_url = str(job.get("file_url") or "").strip()
+	fdoc_url = str(getattr(fdoc, "file_url", None) or "").strip()
+	if job_url and fdoc_url and job_url != fdoc_url:
+		raise Forbidden("Đường dẫn tệp xuất Excel không khớp với tiến trình yêu cầu.")
+
+
+def _load_persisted_export_xlsx_bytes(
+	job: dict[str, object],
+	*,
+	default_file_name: str,
+	require_strict_binding: bool = False,
+	expected_sha256: str | None = None,
+) -> tuple[str, bytes]:
 	"""Load non-empty `.xlsx` bytes via Frappe `File.get_content()` or site-private storage."""
 	file_name = default_file_name
 	content: bytes | None = None
 	url_candidates: list[str] = []
 
-	if job.get("file_doc") and frappe.db.exists("File", job["file_doc"]):
+	has_file_doc = bool(job.get("file_doc") and frappe.db.exists("File", job["file_doc"]))
+	if require_strict_binding and not has_file_doc:
+		raise Forbidden("Tệp xuất Excel thiếu bản ghi File hợp lệ để xác minh quyền sở hữu.")
+
+	if has_file_doc:
 		fdoc = frappe.get_doc("File", job["file_doc"])
-		if getattr(fdoc, "is_private", None) is not None and not cint(fdoc.get("is_private")):
-			raise Forbidden("Tệp xuất Excel bắt buộc phải ở chế độ riêng tư.")
+		_verify_export_file_ownership_and_binding(fdoc, job, require_strict_binding=require_strict_binding)
 		file_name = str(getattr(fdoc, "file_name", None) or file_name)
 
 		if hasattr(fdoc, "get_content"):
@@ -4226,11 +4308,17 @@ def _load_persisted_export_xlsx_bytes(job: dict[str, object], *, default_file_na
 
 	if content is None:
 		raise NotFound("Không tìm thấy dữ liệu tệp xuất trên máy chủ.")
+	if not str(file_name).lower().endswith(".xlsx"):
+		raise Forbidden("Tệp xuất không đúng định dạng Excel (.xlsx).")
+	if not content.startswith(b"PK\x03\x04"):
+		raise Forbidden("Nội dung tệp xuất không phải tệp Excel (.xlsx) hợp lệ.")
+	if expected_sha256 and hashlib.sha256(content).hexdigest() != expected_sha256:
+		raise Forbidden("Mã kiểm tra toàn vẹn (SHA-256) của tệp xuất Excel không khớp.")
 	return file_name, content
 
 
 def download_marketing_export(*, job_id: str, actor: str | None = None) -> dict[str, object]:
-	"""3-stage RBAC verification before serving `.xlsx` bytes (`NT18`, `NT19`)."""
+	"""3-stage RBAC, report-type/format, file-ownership & legacy BOD anonymization verification (`NT18`, `NT19`, `R1`)."""
 	user, role_profile, allow_pii, allowed_users = _resolve_reporting_actor(actor)
 	jid = (parse_optional_str(job_id, "Mã job xuất Excel không hợp lệ.") or "").strip()
 	if not jid or not frappe.db.exists("CSKH Export Job", jid):
@@ -4243,25 +4331,32 @@ def download_marketing_export(*, job_id: str, actor: str | None = None) -> dict[
 		jid,
 		[
 			"name",
+			"report_type",
+			"export_format",
+			"scope_type",
+			"scope_id",
 			"requested_by",
 			"status",
 			"expires_at",
 			"includes_pii",
 			"file_doc",
 			"file_url",
+			"filter_payload_json",
 		],
 		as_dict=True,
 	)
-	if not job or job.get("status") != "completed":
-		raise Conflict("Tệp xuất Excel chưa sẵn sàng hoặc đã bị thu hồi.")
-	if job.get("expires_at") and get_datetime(job["expires_at"]) < now_datetime():
-		raise Forbidden("Liên kết tải tệp xuất Excel đã hết hạn.")
+	if not job:
+		if role_profile == "system":
+			raise NotFound("Không tìm thấy yêu cầu xuất Excel.")
+		raise Forbidden("Bạn không có quyền tải tệp xuất Excel này.")
 
-	# Stage 1: BOD 0-PII guard — BOD can NEVER download a job containing PII!
-	if not allow_pii and cint(job.get("includes_pii")):
-		raise Forbidden("Vai trò Ban Giám đốc (0 PII) không được tải tệp có chứa thông tin cá nhân.")
+	# Stage 0 (R1): Strictly serve ONLY Marketing XLSX exports on this endpoint (reject P3 CSV & other formats/types)
+	report_type = str(job.get("report_type") or "").strip().lower()
+	export_format = str(job.get("export_format") or "").strip().lower()
+	if report_type not in MARKETING_EXPORT_REPORT_TYPES or export_format != MARKETING_EXPORT_FORMAT:
+		raise Forbidden("API này chỉ phục vụ tải báo cáo Marketing định dạng Excel (.xlsx).")
 
-	# Stage 2: Requester / Team / Admin ownership check
+	# Stage 1: Requester / Team / Admin ownership check (before status/TTL to avoid existence/state oracles)
 	req_by = str(job.get("requested_by") or "")
 	if role_profile == "self" and req_by != user:
 		raise Forbidden("Nhân viên CSKH chỉ được tải tệp do chính mình yêu cầu xuất.")
@@ -4270,8 +4365,42 @@ def download_marketing_export(*, job_id: str, actor: str | None = None) -> dict[
 	if role_profile == "bod" and req_by != user:
 		raise Forbidden("Chỉ được tải tệp xuất báo cáo do chính tài khoản của bạn khởi tạo.")
 
-	# Stage 3: Load private File bytes without treating empty DB `content=b""` as valid data
-	file_name, content = _load_persisted_export_xlsx_bytes(job, default_file_name=f"export-{jid}.xlsx")
+	# Stage 2: BOD 0-PII + legacy anonymization proof guard (`R1`)
+	payload = _parse_export_filter_payload(job.get("filter_payload_json"))
+	is_bod_actor = bool(role_profile == "bod" or not allow_pii)
+	if is_bod_actor:
+		if cint(job.get("includes_pii")):
+			raise Forbidden("Vai trò Ban Giám đốc (0 PII) không được tải tệp có chứa thông tin cá nhân.")
+		scope_type = str(job.get("scope_type") or "").strip().lower()
+		scope_id = str(job.get("scope_id") or "").strip()
+		has_valid_bod_proof = (
+			payload.get("bod_staff_anonymized") is True
+			and payload.get("allow_pii") is False
+			and str(payload.get("actor_role_profile") or "").strip().lower() == "bod"
+			and cint(payload.get("bod_export_policy_version")) >= BOD_MARKETING_EXPORT_POLICY_VERSION
+			and bool(str(payload.get("sha256") or "").strip())
+			and (scope_type != "employee" or not scope_id or bod_anonymizer.is_anonymous_staff_code(scope_id))
+		)
+		if not has_valid_bod_proof:
+			if job.get("status") not in ("revoked", "expired"):
+				frappe.db.set_value("CSKH Export Job", jid, "status", "revoked", update_modified=False)
+			raise Forbidden(
+				"Tệp xuất báo cáo BOD cũ không có bằng chứng ẩn danh hợp lệ đã bị chặn tải lại. Vui lòng xuất lại bản mới."
+			)
+
+	if job.get("status") != "completed":
+		raise Conflict("Tệp xuất Excel chưa sẵn sàng hoặc đã bị thu hồi.")
+	if job.get("expires_at") and get_datetime(job["expires_at"]) < now_datetime():
+		raise Forbidden("Liên kết tải tệp xuất Excel đã hết hạn.")
+
+	# Stage 3: Load private File bytes + verify ownership, attachment binding, XLSX magic header & SHA-256 integrity
+	expected_sha = str(payload.get("sha256") or "").strip() or None
+	file_name, content = _load_persisted_export_xlsx_bytes(
+		job,
+		default_file_name=f"export-{jid}.xlsx",
+		require_strict_binding=is_bod_actor,
+		expected_sha256=expected_sha,
+	)
 
 	return {
 		"job_id": jid,

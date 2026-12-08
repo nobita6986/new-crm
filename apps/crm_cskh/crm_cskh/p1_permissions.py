@@ -51,7 +51,16 @@ READ_PTYPES = frozenset(("read", "select", "email", "print", "report"))
 
 PERMLEVEL_PROTECTED_FIELDS = {
 	"CSKH Distribution Run": frozenset(
-		("preview_json", "actual_json", "state_json", "progress", "error", "lease_expires_at")
+		(
+			"preview_json",
+			"actual_json",
+			"state_json",
+			"progress",
+			"error",
+			"lease_expires_at",
+			"requested_by",
+			"import_batch",
+		)
 	),
 	"CSKH Campaign": frozenset(("selection_json",)),
 	"CSKH Work Item": frozenset(("completion_reason", "reopen_reason")),
@@ -60,7 +69,7 @@ PERMLEVEL_PROTECTED_FIELDS = {
 	"CSKH SLA Obligation": frozenset(
 		("waive_reason", "policy_snapshot_json", "calendar_snapshot_json", "audit_events_json")
 	),
-	"CSKH KPI Run": frozenset(("reconciliation_json", "checkpoint_json", "error_message")),
+	"CSKH KPI Run": frozenset(("reconciliation_json", "checkpoint_json", "error_message", "requested_by")),
 	"CSKH QA Review": frozenset(("internal_note", "scores_json")),
 	"CSKH Export Job": frozenset(("file_doc", "file_url", "filter_payload_json", "error_summary")),
 }
@@ -253,9 +262,9 @@ def campaign_query_conditions(user=None, **kwargs):
 
 
 def rule_query_conditions(user=None, **kwargs):
-	"""The rules of a campaign follow both campaign scope and assignee team scope."""
+	"""The rules of a campaign follow both campaign scope and assignee team scope (BOD denied, R3)."""
 	user = user or frappe.session.user
-	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
+	if _is_system(user) or ROLE_ADMIN in _roles(user):
 		return ""
 	if _is_leader(user):
 		return _campaign_and_assignee_scope_condition(user, "campaign", "user")
@@ -363,7 +372,7 @@ def campaign_has_permission(doc, ptype="read", user=None, **kwargs):
 
 
 def rule_has_permission(doc, ptype="read", user=None, **kwargs):
-	"""Rules are read-only for BOD and scoped leaders; foreign-team rules are denied (`L-29`)."""
+	"""Rules are read-only for Admin and scoped leaders; BOD & foreign-team rules are denied (`L-29`, `R3`)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return None
@@ -371,7 +380,7 @@ def rule_has_permission(doc, ptype="read", user=None, **kwargs):
 	if effective_ptype in WRITE_PTYPES:
 		return False
 	if effective_ptype in READ_PTYPES:
-		if _admin_or_bod(user):
+		if ROLE_ADMIN in _roles(user):
 			return None
 		if _is_leader(user):
 			resolved, is_doctype_level = _resolve_doc("CSKH Assignment Rule", doc)
