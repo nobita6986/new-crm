@@ -324,3 +324,26 @@ Bộ tham số lọc dùng chung (`CommonFilterParams` — đẩy toàn bộ l�
    - Bảng phân bổ `/cskh/dashboard` hiển thị `row.display_name || row.user` cho cột người phụ trách và dropdown lọc khi `allow_pii === false` / `row.is_anonymized === true`.
    - Trang `/cskh/progress` (`progress.js`, hợp đồng B1): khi `data.allow_pii === false` / `row.is_anonymized === true`, hiển thị `row.display_name || row.user` (không nối `@`, không để lộ chuỗi có `@`) và ẩn cột `Team` (`team = null`) hoặc hiển thị `—`.
    - Vai trò có quyền PII (`CSKH CRM Admin`, `Sales Manager`, `Sales User`) giữ nguyên hành vi cũ (`is_anonymized = false`, hiển thị đầy đủ email và họ tên trong đúng phạm vi quyền).
+
+### 3.7. Chính sách chặn BOD S1–S3, Desk/REST & Ẩn danh / Chặn Chi tiết P3 S4 (`S1–S4`)
+
+1. **S1–S3 (Chặn BOD tại máy chủ & Đồng bộ quyền Desk/REST):**
+   - `GET crm_cskh.api.ownership_ui.assigned_list` (S1): thu quyền `CSKH BOD Viewer` (`403 Forbidden`); giữ nguyên quyền `System Manager` / `CSKH CRM Admin` (toàn hệ thống), `Sales Manager` (nhánh nhóm), `Sales User` (chính mình).
+   - `GET crm_cskh.api.ownership.history` (S2): chặn `CSKH BOD Viewer` & `Guest` ngay đầu hàm trước khi kiểm tra tồn tại `work_item` (`403 Forbidden`); giữ nguyên phạm vi cho `Admin` / `Sales Manager` / `Sales User`.
+   - `GET crm_cskh.api.workflow.reconcile` (S3): chỉ cho phép `Administrator` / `System Manager` / `CSKH CRM Admin`; từ chối `CSKH BOD Viewer`, `Sales Manager`, `Sales User`, `Guest` (`403 Forbidden`).
+   - **Quyền đọc trực tiếp Desk/REST (`CSKH Work Item` & `CSKH Assignment History`):** gỡ quyền đọc của `CSKH BOD Viewer` đồng bộ tại cả DocType JSON (`cskh_work_item.json`, `cskh_assignment_history.json`) và `p1_permissions.py` (`work_item_query_conditions`, `assignment_history_query_conditions`, `work_item_has_permission`, `assignment_history_has_permission`). Mọi truy cập trực tiếp của BOD qua `frappe.get_list`, `frappe.client.get`, `frappe.client.get_list`, `reportview`, `getdoc`, `has_permission` đều trả `PermissionError` (`403`) / rỗng.
+2. **S4 — Báo cáo chất lượng P3 & Xuất CSV cho BOD (áp dụng đồng nhất cho API chính `crm_cskh.api.p3_reporting.*` và alias `crm_cskh.api.reporting.*`):**
+   - `actor_scope`: bổ sung `allow_pii`, `pii_redacted`, `drilldown_allowed`, `detail_export_allowed` (`false` cho BOD, `true` cho các vai trò vận hành).
+   - `get_employee_quality`:
+     - BOD: `allow_pii = false`, `pii_redacted = true`; mỗi dòng `rows[i]` trả `employee_id = "CSKH-XXXXXXXX"` (trùng 1:1 với Tổng quan), `employee_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true`, `_tie_id = "CSKH-XXXXXXXX"`, làm sạch `team_id`/`team_name` nếu chứa `@`.
+     - Lọc `employee` của BOD bắt buộc đúng định dạng `^CSKH-[0-9A-F]{8}$` (truyền email thô trả `400 InvalidRequest`; mã hợp lệ không khớp trả `rows = []`).
+   - `get_filter_options`:
+     - BOD: `employees[i]` trả `{"value": "CSKH-XXXXXXXX", "employee_id": "CSKH-XXXXXXXX", "label": "Nhân sự CSKH-XXXXXXXX", "is_anonymized": true, "team_id": ..., "team_name": ...}` sắp theo mã ẩn danh.
+   - `get_metric_drilldown` (API chính & alias):
+     - Chặn hoàn toàn `CSKH BOD Viewer` (`403 ForbiddenScope`) kể cả khi `include_pii = 0`/bỏ trống và bất kể trạng thái cờ P3 (mặc định, bật hay tắt).
+   - Xuất CSV P3 (`request_export`, `execute_export_job_now`, `get_export_status`, `download_export` — API chính, alias & `/private/files/...`):
+     - Cho phép BOD xuất các báo cáo tổng hợp (`executive_overview`, `team_comparison`, `employee_quality`, `campaign_quality`); CSV `employee_quality` dùng đúng dữ liệu đã ẩn danh `CSKH-XXXXXXXX` / `Nhân sự CSKH-XXXXXXXX` và gắn dấu `"bod_staff_anonymized": true` trong `filter_payload_json` (nếu `scope_type = "employee"`, `scope_id` chỉ lưu mã `CSKH-XXXXXXXX`).
+     - Chặn BOD xuất CSV chi tiết (`metric_drilldown`) và `my_scorecard` ngay tại lúc yêu cầu (`request_export`), lúc worker chạy (`execute_export_job_now`), lúc xem trạng thái (`get_export_status`), lúc tải (`download_export`) và đường dẫn tệp riêng `/private/files/...` (`403 ForbiddenScope`).
+     - **Chặn tải lại tệp tạo trước bản vá:** Mọi `CSKH Export Job` đã tồn tại từ trước của BOD có `report_type = "metric_drilldown"` hoặc `report_type = "employee_quality"` chưa có dấu `"bod_staff_anonymized": true` (hoặc `scope_type = "employee"` chứa email thô) bị `is_export_job_currently_authorized` thu hồi ngay (`403 ForbiddenScope`, cập nhật `status = "revoked"`, chặn cả `File.has_permission` / `is_export_file_downloadable`).
+   - **Hướng dẫn UI P3 cho T1A:**
+     - Khi `caps.pii === false` hoặc `actor_scope.drilldown_allowed === false`: ẩn nút `Drill down` (cả trên thẻ KPI lẫn bảng `/cskh/employee-quality`, `/cskh/quality-overview`, `/cskh/team-quality`, `/cskh/campaign-quality`, `/cskh/sla-operations`), chặn mở modal drilldown phòng thủ, ẩn nút xuất CSV trên `/cskh/sla-operations` (vì ánh xạ sang `metric_drilldown`), hiển thị mã/nhãn `Nhân sự CSKH-XXXXXXXX` sạch `@` trên bảng và dropdown nhân viên `/cskh/employee-quality`, vẫn giữ nút xuất CSV tổng hợp cho `executive_overview` / `team_comparison` / `employee_quality` / `campaign_quality`.

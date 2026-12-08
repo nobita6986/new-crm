@@ -387,6 +387,132 @@ window.cskhP3Api = (function () {
 
 	const teamLabelsById = {}
 
+	const ANON_STAFF_CODE_RE = /^CSKH-[0-9A-F]{8}$/
+
+	const REPORT_TYPE_MAP = {
+		quality_overview: 'executive_overview',
+		executive_overview: 'executive_overview',
+		team_quality: 'team_comparison',
+		team_comparison: 'team_comparison',
+		employee_quality: 'employee_quality',
+		campaign_quality: 'campaign_quality',
+		sla_operations: 'metric_drilldown',
+		metric_drilldown: 'metric_drilldown',
+		personal_scorecard: 'my_scorecard',
+		my_scorecard: 'my_scorecard',
+	}
+
+	function isAnonymousStaffCode(value) {
+		if (!value || typeof value !== 'string') return false
+		return ANON_STAFF_CODE_RE.test(value.trim().toUpperCase())
+	}
+
+	function normalizeAnonymousStaffCode(value) {
+		const clean = String(value || '')
+			.trim()
+			.toUpperCase()
+		return ANON_STAFF_CODE_RE.test(clean) ? clean : ''
+	}
+
+	function isCapBodRestricted() {
+		const caps = (window.cskh && window.cskh.capabilities && window.cskh.capabilities()) || {}
+		if (caps.pii === false) return true
+		return Boolean(caps.bod && !caps.admin)
+	}
+
+	function isBodAnonymizedMode(meta) {
+		if (meta && typeof meta === 'object') {
+			if (meta.allow_pii === false || meta.pii_allowed === false || meta.pii_redacted === true) {
+				return true
+			}
+			if (String(meta.scope || '').toLowerCase() === 'bod') {
+				return true
+			}
+		}
+		return isCapBodRestricted()
+	}
+
+	function canViewDrilldown(meta) {
+		if (isBodAnonymizedMode(meta)) return false
+		if (meta && meta.drilldown_allowed === false) return false
+		return true
+	}
+
+	function resolveReportType(reportKey) {
+		const key = String(reportKey || '').trim().toLowerCase()
+		return REPORT_TYPE_MAP[key] || key || 'executive_overview'
+	}
+
+	function canExportReportType(reportKey, meta) {
+		const caps = (window.cskh && window.cskh.capabilities && window.cskh.capabilities()) || {}
+		if (caps.can_export_report === false) return false
+		const rtype = resolveReportType(reportKey)
+		if (rtype === 'metric_drilldown') {
+			if (isBodAnonymizedMode(meta)) return false
+			if (meta && meta.detail_export_allowed === false) return false
+			return true
+		}
+		if (rtype === 'my_scorecard') {
+			return !isBodAnonymizedMode(meta)
+		}
+		return true
+	}
+
+	function sanitizeEmployeeFilter(rawEmployee, meta) {
+		const trimmed = String(rawEmployee || '').trim()
+		if (!trimmed) return ''
+		if (isBodAnonymizedMode(meta)) {
+			return normalizeAnonymousStaffCode(trimmed)
+		}
+		if (isAnonymousStaffCode(trimmed)) {
+			return ''
+		}
+		return trimmed
+	}
+
+	function sanitizeSafeLabel(value, anonMode) {
+		const text = String(value || '').trim()
+		if (!text) return ''
+		if (anonMode && text.indexOf('@') !== -1) return ''
+		return text
+	}
+
+	function sanitizeEmployeeOption(item, anonMode) {
+		if (!item) return null
+		const isObj = typeof item === 'object'
+		const rawVal = isObj
+			? item.value || item.employee_id || item.staff_user || item.user || item.name || ''
+			: String(item)
+		const rawLbl = isObj
+			? item.label || item.employee_name || item.full_name || item.display_name || rawVal
+			: String(item)
+		const isAnon = Boolean((isObj && item.is_anonymized) || anonMode)
+		if (isAnon) {
+			const code = normalizeAnonymousStaffCode(rawVal)
+			if (!code) return null
+			const safeLbl = sanitizeSafeLabel(rawLbl, true)
+			return {
+				value: code,
+				label: safeLbl || 'Nhân sự ' + code,
+				is_anonymized: true,
+			}
+		}
+		const cleanVal = String(rawVal || '').trim()
+		if (!cleanVal) return null
+		return {
+			value: cleanVal,
+			label: String(rawLbl || cleanVal).trim() || cleanVal,
+			is_anonymized: false,
+		}
+	}
+
+	function makeForbiddenError(message) {
+		const err = new Error(message || 'Forbidden')
+		err.code = 'FORBIDDEN_SCOPE'
+		err.status = 403
+		return err
+	}
+
 	function registerTeamLabel(teamId, teamLabel) {
 		const id = String(teamId || '').trim()
 		const lbl = String(teamLabel || '').trim()
@@ -467,12 +593,43 @@ window.cskhP3Api = (function () {
 			exclSummary.push('unknown_team: ' + excl.historical_attribution_unknown)
 		}
 
+		const caps = (window.cskh && window.cskh.capabilities && window.cskh.capabilities()) || {}
+		const capPii =
+			caps.pii !== undefined ? toBool(caps.pii, false) : !(caps.bod && !caps.admin)
+		let piiAllowed =
+			actor.pii_allowed !== undefined ? toBool(actor.pii_allowed, false) : capPii
+		if (r.allow_pii !== undefined) {
+			piiAllowed = piiAllowed && toBool(r.allow_pii, false)
+		}
+		if (r.pii_redacted !== undefined && toBool(r.pii_redacted, false)) {
+			piiAllowed = false
+		}
+		const scopeVal = actor.role_profile || fresh.scope || r.scope || 'system'
+		if (String(scopeVal).toLowerCase() === 'bod') {
+			piiAllowed = false
+		}
+		const piiRedacted =
+			r.pii_redacted !== undefined ? toBool(r.pii_redacted, false) : !piiAllowed
+		const drilldownAllowed =
+			actor.drilldown_allowed !== undefined
+				? toBool(actor.drilldown_allowed, false)
+				: r.drilldown_allowed !== undefined
+					? toBool(r.drilldown_allowed, false)
+					: piiAllowed
+		const detailExportAllowed =
+			actor.detail_export_allowed !== undefined
+				? toBool(actor.detail_export_allowed, false)
+				: r.detail_export_allowed !== undefined
+					? toBool(r.detail_export_allowed, false)
+					: piiAllowed
+
 		return {
-			scope: actor.role_profile || fresh.scope || r.scope || 'system',
-			pii_allowed: toBool(
-				actor.pii_allowed !== undefined ? actor.pii_allowed : window.cskh.capabilities().pii,
-				false
-			),
+			scope: scopeVal,
+			pii_allowed: piiAllowed,
+			allow_pii: piiAllowed,
+			pii_redacted: piiRedacted,
+			drilldown_allowed: drilldownAllowed,
+			detail_export_allowed: detailExportAllowed,
 			period_type: period.period_type || r.period_type || 'monthly',
 			period_key: period.period_key || r.period_key || '',
 			from_date: period.from_date || fresh.from_date || r.from_date || '',
@@ -691,7 +848,8 @@ window.cskhP3Api = (function () {
 		if (s.campaign) params.campaign = s.campaign
 		if (s.lead_source) params.lead_source = s.lead_source
 		if (s.team) params.team = s.team
-		if (s.employee) params.employee = s.employee
+		const cleanEmp = sanitizeEmployeeFilter(s.employee)
+		if (cleanEmp) params.employee = cleanEmp
 		if (s.snapshot_revision) params.run_id = s.snapshot_revision
 		if (s.include_inactive) params.include_inactive = 1
 		if (s.search) params.search = s.search
@@ -705,9 +863,14 @@ window.cskhP3Api = (function () {
 	function resolveScopePair(filterState) {
 		const s = filterState || {}
 		if (s.scope_type) {
-			return { scope_type: s.scope_type, scope_id: s.scope_id || '' }
+			const sid =
+				s.scope_type === 'employee'
+					? sanitizeEmployeeFilter(s.scope_id || '')
+					: s.scope_id || ''
+			return { scope_type: s.scope_type, scope_id: sid }
 		}
-		if (s.employee) return { scope_type: 'employee', scope_id: s.employee }
+		const cleanEmp = sanitizeEmployeeFilter(s.employee)
+		if (cleanEmp) return { scope_type: 'employee', scope_id: cleanEmp }
 		if (s.team) return { scope_type: 'team', scope_id: s.team }
 		if (s.campaign) return { scope_type: 'campaign', scope_id: s.campaign }
 		const caps = window.cskh.capabilities()
@@ -786,6 +949,16 @@ window.cskhP3Api = (function () {
 	return {
 		ENDPOINTS: ENDPOINTS,
 		METRIC_CATALOG_DEFAULTS: METRIC_CATALOG_DEFAULTS,
+		ANON_STAFF_CODE_RE: ANON_STAFF_CODE_RE,
+		isAnonymousStaffCode: isAnonymousStaffCode,
+		normalizeAnonymousStaffCode: normalizeAnonymousStaffCode,
+		isBodAnonymizedMode: isBodAnonymizedMode,
+		canViewDrilldown: canViewDrilldown,
+		resolveReportType: resolveReportType,
+		canExportReportType: canExportReportType,
+		sanitizeEmployeeFilter: sanitizeEmployeeFilter,
+		sanitizeEmployeeOption: sanitizeEmployeeOption,
+		sanitizeSafeLabel: sanitizeSafeLabel,
 		extractEnvelopeMeta: extractEnvelopeMeta,
 		normalizeMetric: normalizeMetric,
 		normalizeMetricsCollection: normalizeMetricsCollection,
@@ -800,6 +973,11 @@ window.cskhP3Api = (function () {
 			let employees = []
 			let leadSources = []
 			let revisions = []
+			let optMeta = extractEnvelopeMeta({})
+			let optSucceeded = false
+			let hasOptCampaigns = false
+			let hasOptTeams = false
+			let hasOptEmployees = false
 
 			// Prefer unified server filter-options endpoint when available
 			try {
@@ -808,6 +986,13 @@ window.cskhP3Api = (function () {
 					filterState ? buildPeriodParams(filterState) : {}
 				)
 				if (optRes && typeof optRes === 'object') {
+					optSucceeded = true
+					optMeta = extractEnvelopeMeta(optRes)
+					const anonMode = isBodAnonymizedMode(optMeta)
+					hasOptCampaigns = Array.isArray(optRes.campaigns)
+					hasOptTeams = Array.isArray(optRes.teams)
+					hasOptEmployees = Array.isArray(optRes.employees)
+
 					campaigns = toArray(optRes.campaigns).map(function (c) {
 						return typeof c === 'object'
 							? {
@@ -816,22 +1001,23 @@ window.cskhP3Api = (function () {
 								}
 							: { value: String(c), label: String(c) }
 					})
-					teams = toArray(optRes.teams).map(function (tm) {
-						const val =
-							typeof tm === 'object' ? tm.value || tm.team_id || tm.name || '' : String(tm)
-						const lbl =
-							typeof tm === 'object' ? tm.label || tm.team_name || tm.full_name || val : String(tm)
-						registerTeamLabel(val, lbl)
-						return { value: val, label: lbl }
-					})
-					employees = toArray(optRes.employees).map(function (em) {
-						return typeof em === 'object'
-							? {
-									value: em.value || em.employee_id || em.user || em.name || '',
-									label: em.label || em.employee_name || em.full_name || em.user || '',
-								}
-							: { value: String(em), label: String(em) }
-					})
+					teams = toArray(optRes.teams)
+						.map(function (tm) {
+							const val =
+								typeof tm === 'object' ? tm.value || tm.team_id || tm.name || '' : String(tm)
+							const rawLbl =
+								typeof tm === 'object' ? tm.label || tm.team_name || tm.full_name || val : String(tm)
+							const lbl = sanitizeSafeLabel(rawLbl, anonMode) || sanitizeSafeLabel(val, anonMode)
+							if (!val || (anonMode && !lbl)) return null
+							registerTeamLabel(val, lbl)
+							return { value: val, label: lbl }
+						})
+						.filter(Boolean)
+					employees = toArray(optRes.employees)
+						.map(function (em) {
+							return sanitizeEmployeeOption(em, anonMode)
+						})
+						.filter(Boolean)
 					leadSources = toArray(optRes.lead_sources || optRes.sources).map(function (ls) {
 						return typeof ls === 'object'
 							? {
@@ -853,7 +1039,9 @@ window.cskhP3Api = (function () {
 				/* fallback to individual scoped endpoints below */
 			}
 
-			if (!campaigns.length && (caps.admin || caps.bod || caps.leader)) {
+			const anonMode = isBodAnonymizedMode(optMeta)
+
+			if ((!optSucceeded || !hasOptCampaigns) && !campaigns.length && (caps.admin || caps.bod || caps.leader)) {
 				try {
 					const res = await window.cskh.get(ENDPOINTS.campaignsList, {})
 					const rows = toArray(res && (res.items || res.rows || res.campaigns || res))
@@ -868,13 +1056,14 @@ window.cskhP3Api = (function () {
 				}
 			}
 
-			if (!teams.length && (caps.admin || caps.bod || caps.leader)) {
+			if ((!optSucceeded || !hasOptTeams) && !teams.length && (caps.admin || caps.bod || caps.leader)) {
 				try {
 					const tcRes = await window.cskh.get(ENDPOINTS.teamComparison, buildPeriodParams(filterState || {}))
 					toArray(tcRes && (tcRes.rows || tcRes.teams)).forEach(function (r) {
 						const tid = r.team_id || r.team || ''
 						if (!tid || tid === '__unattributed_historical_team__' || r.is_unattributed_bucket) return
-						const tname = r.team_name || r.team_label || tid
+						const tname = sanitizeSafeLabel(r.team_name || r.team_label || tid, anonMode)
+						if (!tname) return
 						registerTeamLabel(tid, tname)
 						teams.push({ value: tid, label: tname })
 					})
@@ -883,18 +1072,21 @@ window.cskhP3Api = (function () {
 				}
 			}
 
-			if (!employees.length && (caps.admin || caps.bod || caps.leader)) {
+			if ((!optSucceeded || !hasOptEmployees) && !employees.length && (caps.admin || caps.bod || caps.leader)) {
 				try {
 					const eqRes = await window.cskh.get(
 						ENDPOINTS.employeeQuality,
 						Object.assign(buildPeriodParams(filterState || {}), { page: 1, page_size: 100 })
 					)
+					const eqMeta = extractEnvelopeMeta(eqRes || {})
+					const eqAnon = anonMode || isBodAnonymizedMode(eqMeta)
 					toArray(eqRes && (eqRes.rows || eqRes.employees)).forEach(function (r) {
-						const eid = r.employee_id || r.employee || ''
-						if (!eid) return
-						const ename = r.employee_name || r.full_name || eid
-						if (r.team_id && r.team_name) registerTeamLabel(r.team_id, r.team_name)
-						employees.push({ value: eid, label: ename })
+						const opt = sanitizeEmployeeOption(r, eqAnon)
+						if (!opt) return
+						if (r.team_id && r.team_name && (!eqAnon || String(r.team_name).indexOf('@') === -1)) {
+							registerTeamLabel(r.team_id, r.team_name)
+						}
+						employees.push(opt)
 					})
 				} catch (_eqErr) {
 					/* ignore */
@@ -902,6 +1094,7 @@ window.cskhP3Api = (function () {
 			}
 
 			return {
+				meta: optMeta,
 				campaigns: campaigns,
 				teams: teams,
 				employees: employees,
@@ -1025,20 +1218,36 @@ window.cskhP3Api = (function () {
 			)
 			const raw = res || {}
 			const meta = extractEnvelopeMeta(raw)
+			const anonMode = isBodAnonymizedMode(meta)
 			const rows = toArray(raw.rows || raw.employees).map(function (r) {
 				const rowMetrics = r.metrics || {}
 				const pScore = rowMetrics.PROCESS_SCORE || r.process_compliance_score || {}
 				const rawSt = String((pScore && pScore.status) || r.score_status || 'provisional').toLowerCase()
 				const mappedSt = rawSt === 'final' || rawSt === 'ok' ? 'finalized' : rawSt
 				const attBrk = r.attempt_breakdown || {}
+				const rowAnon = Boolean(r.is_anonymized) || anonMode
+				const rawEmp = r.employee_id || r.employee || r.staff_user || r.user || ''
+				const rawEmpName = r.employee_name || r.full_name || r.display_name || ''
+				let empId = rawEmp
+				let empName = rawEmpName || rawEmp
+				if (rowAnon) {
+					empId = normalizeAnonymousStaffCode(rawEmp)
+					const safeName = sanitizeSafeLabel(rawEmpName, true)
+					empName = safeName || (empId ? 'Nhân sự ' + empId : '')
+				}
 				const rawTeamId = r.team_id || r.team || ''
 				const rawTeamName = r.team_name || r.team_label || ''
-				if (rawTeamId && rawTeamName) registerTeamLabel(rawTeamId, rawTeamName)
+				const safeTeamId = rowAnon ? sanitizeSafeLabel(rawTeamId, true) : rawTeamId
+				const safeTeamName = rowAnon
+					? sanitizeSafeLabel(rawTeamName || resolveTeamLabel(safeTeamId) || safeTeamId, true)
+					: rawTeamName || resolveTeamLabel(rawTeamId) || rawTeamId
+				if (safeTeamId && safeTeamName) registerTeamLabel(safeTeamId, safeTeamName)
 				return {
-					employee: r.employee_id || r.employee || '',
-					employee_name: r.employee_name || r.full_name || r.employee_id || '',
-					team: rawTeamId,
-					team_label: rawTeamName || resolveTeamLabel(rawTeamId) || rawTeamId,
+					employee: empId,
+					employee_name: empName,
+					is_anonymized: rowAnon,
+					team: safeTeamId,
+					team_label: safeTeamName,
 					rank_in_group: r.rank_in_group !== undefined ? r.rank_in_group : null,
 					score_status: mappedSt,
 					process_compliance_score: pScore,
@@ -1141,42 +1350,21 @@ window.cskhP3Api = (function () {
 		},
 
 		getSlaOperations: async function (filterState) {
-			const caps = window.cskh.capabilities()
 			const s = filterState || {}
 
-			// Per `report-api-contract.md` §2 & Prompt Item 4: `sla.list_obligations` denies BOD (`403`)
-			// to protect customer PII; BOD views 0-PII aggregate SLA + server-paginated redacted SLA rows.
-			if (caps.bod && !caps.admin) {
-				let targetMetric = 'FIRST_ATTEMPT_SLA_RATE'
-				if (s.obligation_type === 'FOLLOWUP') targetMetric = 'FOLLOWUP_SLA_RATE'
-				else if (s.obligation_type === 'FIRST_CONNECTED') targetMetric = 'FIRST_CONNECTED_TRACKING_RATE'
-				else if (s.obligation_type === 'MIN_ATTEMPTS') targetMetric = 'MIN_ATTEMPTS_COMPLIANCE_RATE'
-
-				let targetSegment = 'all'
-				if (s.sla_status === 'fulfilled_on_time') targetSegment = 'met'
-				else if (
-					s.sla_status === 'waived' ||
-					s.sla_status === 'canceled_validly' ||
-					s.sla_status === 'handoff_closed' ||
-					s.sla_status === 'superseded'
-				) {
-					targetSegment = 'excluded'
-				} else if (s.sla_status) {
-					targetSegment = 'unmet'
-				}
-
-				const [ovRaw, ddRaw] = await Promise.all([
-					window.cskh.get(ENDPOINTS.executiveOverview, buildPeriodParams(s)),
-					this.drilldownMetric(
-						Object.assign({}, s, {
-							metric_key: targetMetric,
-							segment: targetSegment,
-							search: s.search || s.sla_status || '',
-							page: s.page || 1,
-							page_size: s.page_size || 20,
-						})
-					),
-				])
+			// Settled P3 BOD contract: `sla.list_obligations` and `get_metric_drilldown` deny BOD (`403`)
+			// to protect per-record PII; BOD views aggregate Compliance SLA metrics only with 0 background 403s.
+			if (!canViewDrilldown()) {
+				const aggFilter = Object.assign({}, s, {
+					employee: '',
+					obligation_type: '',
+					sla_status: '',
+					search: '',
+				})
+				const ovRaw = await window.cskh.get(
+					ENDPOINTS.executiveOverview,
+					buildPeriodParams(aggFilter)
+				)
 				const meta = extractEnvelopeMeta(ovRaw || {})
 				const ovMetrics = normalizeMetricsCollection((ovRaw && ovRaw.metrics) || {}, meta)
 				const slaMetrics = ovMetrics.list.filter(function (m) {
@@ -1185,8 +1373,9 @@ window.cskhP3Api = (function () {
 				return {
 					meta: meta,
 					summaryMetrics: slaMetrics,
-					rows: ddRaw.rows,
-					total: ddRaw.total,
+					rows: [],
+					total: 0,
+					detail_restricted: true,
 				}
 			}
 
@@ -1214,6 +1403,7 @@ window.cskhP3Api = (function () {
 				summaryMetrics: slaMetrics,
 				rows: rawRows.map(normalizeObligationRow),
 				total: Number(obRaw && obRaw.total !== undefined ? obRaw.total : pag.total !== undefined ? pag.total : rawRows.length),
+				detail_restricted: false,
 			}
 		},
 
@@ -1368,6 +1558,12 @@ window.cskhP3Api = (function () {
 		},
 
 		drilldownMetric: async function (args) {
+			if (!canViewDrilldown()) {
+				const t = window.cskh ? window.cskh.t : function (s) { return s }
+				throw makeForbiddenError(
+					t('Detail drill-down is restricted by your role authorization policy.')
+				)
+			}
 			const params = buildPeriodParams(args)
 			const scope = resolveScopePair(args)
 			params.metric_code = args.metric_key || args.metric_code
@@ -1454,6 +1650,10 @@ window.cskhP3Api = (function () {
 						: r.run_mode === 'backfill'
 							? t('Historical backfill')
 							: t('Incremental recompute')
+				const rawTriggeredBy = r.requested_by || r.triggered_by || ''
+				const safeTriggeredBy = isBodAnonymizedMode()
+					? sanitizeSafeLabel(rawTriggeredBy, true) || t('System / Automated')
+					: rawTriggeredBy || t('System / Automated')
 				return {
 					run_id: r.run_id || r.name || '—',
 					revision: r.revision || (idx !== undefined ? 'v' + (idx + 1) : r.run_mode || '1'),
@@ -1464,7 +1664,7 @@ window.cskhP3Api = (function () {
 							: r.status || 'fresh',
 					as_of: r.as_of || null,
 					finished_at: r.completed_at || r.finished_at || r.as_of || null,
-					triggered_by: r.requested_by || r.triggered_by || t('System / Automated'),
+					triggered_by: safeTriggeredBy,
 					delta_note: r.restated_from_run
 						? t('Restated from run') + ': ' + r.restated_from_run
 						: r.delta_note || modeLabel,
@@ -1540,27 +1740,34 @@ window.cskhP3Api = (function () {
 		},
 
 		createExport: async function (payload) {
-			const params = buildPeriodParams(payload.filters || {})
-			const scope = resolveScopePair(payload.filters || {})
-			const reportTypeMap = {
-				quality_overview: 'executive_overview',
-				executive_overview: 'executive_overview',
-				team_quality: 'team_comparison',
-				team_comparison: 'team_comparison',
-				employee_quality: 'employee_quality',
-				campaign_quality: 'campaign_quality',
-				sla_operations: 'metric_drilldown',
-				personal_scorecard: 'my_scorecard',
-				my_scorecard: 'my_scorecard',
+			const filters = (payload && payload.filters) || {}
+			const reportType = resolveReportType(payload && payload.report_key)
+			if (!canExportReportType(reportType)) {
+				const t = window.cskh ? window.cskh.t : function (s) { return s }
+				throw makeForbiddenError(
+					t('Detail CSV export is restricted by your role authorization policy.')
+				)
 			}
-			params.report_type = reportTypeMap[payload.report_key] || payload.report_key || 'executive_overview'
+			const params = buildPeriodParams(filters)
+			const scope = resolveScopePair(filters)
+			params.report_type = reportType
 			params.scope_type = scope.scope_type
 			if (scope.scope_id) params.scope_id = scope.scope_id
-			if (params.report_type === 'metric_drilldown') {
-				params.metric_code = payload.metric_code || 'FIRST_ATTEMPT_SLA_RATE'
+			if (isBodAnonymizedMode()) {
+				params.include_pii = 0
 			}
-			params.format = payload.export_format || 'csv'
-			params.purpose = payload.purpose || ''
+			if (params.report_type === 'metric_drilldown') {
+				let defaultMetric = 'FIRST_ATTEMPT_SLA_RATE'
+				if (filters.obligation_type === 'FOLLOWUP') defaultMetric = 'FOLLOWUP_SLA_RATE'
+				else if (filters.obligation_type === 'FIRST_CONNECTED') {
+					defaultMetric = 'FIRST_CONNECTED_TRACKING_RATE'
+				} else if (filters.obligation_type === 'MIN_ATTEMPTS') {
+					defaultMetric = 'MIN_ATTEMPTS_COMPLIANCE_RATE'
+				}
+				params.metric_code = (payload && payload.metric_code) || defaultMetric
+			}
+			params.format = (payload && payload.export_format) || 'csv'
+			params.purpose = (payload && payload.purpose) || ''
 			const res = await window.cskh.post(ENDPOINTS.createExport, params)
 			return this.normalizeExportJob(res)
 		},

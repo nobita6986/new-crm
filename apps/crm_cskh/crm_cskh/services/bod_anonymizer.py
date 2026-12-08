@@ -9,6 +9,7 @@ and display label (`Nhân sự CSKH-XXXXXXXX`) shared 1:1 across:
   * `reporting.distribution_dashboard` (`crm_cskh.api.dashboard.distribution` -> `per_user`)
   * `read_model.progress_summary` (`crm_cskh.api.workflow.progress_summary` -> `per_user`, `team = None`)
   * `worker_lifecycle.get_daily_acceptance_board` & `export_acceptance_csv` (`per_staff` & CSV)
+  * `report_query.get_employee_quality` & `get_filter_options` & `p3_export` (`employee_quality` CSV)
 
 Security invariants:
   * Codes are derived via HMAC-SHA256 keyed by the site secret/encryption key so
@@ -110,6 +111,14 @@ def anonymize_staff_identity(user_id: str | None) -> tuple[str, str]:
 	"""Return `(anonymous_code, anonymous_label)` for `user_id`."""
 	code = anonymize_staff_user(user_id)
 	return code, anonymous_staff_label(code)
+
+
+def sanitize_bod_team_field(value: str | None) -> str | None:
+	"""Return `None` for blank or email-like hierarchy/team identifiers so BOD never sees raw staff/leader emails."""
+	text = str(value or "").strip()
+	if not text or "@" in text:
+		return None
+	return text
 
 
 def _match_users_from_table(doctype: str, column: str, target_code: str) -> set[str]:

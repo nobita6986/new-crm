@@ -263,10 +263,10 @@ def rule_query_conditions(user=None, **kwargs):
 
 
 def work_item_query_conditions(user=None, **kwargs):
-	"""A work item is visible to the leader of its team and to its authorized owner."""
+	"""A work item is visible to Admin, the leader of its team, and its authorized owner (BOD denied, S1-S3)."""
 	user = user or frappe.session.user
 	_check_active_db_query_oracles("CSKH Work Item", user)
-	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
+	if _is_system(user) or ROLE_ADMIN in _roles(user):
 		return ""
 	if _is_leader(user):
 		from crm_cskh.p2_permissions import leader_authorized_work_item_sql
@@ -280,10 +280,10 @@ def work_item_query_conditions(user=None, **kwargs):
 
 
 def assignment_history_query_conditions(user=None, **kwargs):
-	"""The history follows the current owner/scope of the work item, not historical `to_user` (`SEC2-04`)."""
+	"""The history follows current work-item authorization (BOD denied on direct reads, `SEC2-04`, S1-S3)."""
 	user = user or frappe.session.user
 	_check_active_db_query_oracles("CSKH Assignment History", user)
-	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
+	if _is_system(user) or ROLE_ADMIN in _roles(user):
 		return ""
 	if _is_leader(user):
 		from crm_cskh.p2_permissions import leader_authorized_work_item_sql
@@ -398,7 +398,7 @@ def rule_has_permission(doc, ptype="read", user=None, **kwargs):
 
 
 def work_item_has_permission(doc, ptype="read", user=None, **kwargs):
-	"""A staff member may read only the work items they own; a leader only their team."""
+	"""A staff member may read only owned work items; a leader only their team; BOD denied direct reads (S1-S3)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return None
@@ -406,7 +406,7 @@ def work_item_has_permission(doc, ptype="read", user=None, **kwargs):
 	if effective_ptype in WRITE_PTYPES:
 		return False
 	if effective_ptype in READ_PTYPES:
-		if _admin_or_bod(user):
+		if ROLE_ADMIN in _roles(user):
 			return None
 		resolved, is_doctype_level = _resolve_doc("CSKH Work Item", doc)
 		if is_doctype_level:
@@ -421,7 +421,7 @@ def work_item_has_permission(doc, ptype="read", user=None, **kwargs):
 
 
 def assignment_history_has_permission(doc, ptype="read", user=None, **kwargs):
-	"""The history is append-only and follows current work-item authorization (`SEC2-04`)."""
+	"""The history is append-only and follows current work-item authorization; BOD denied direct reads (S1-S3)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return None
@@ -429,7 +429,7 @@ def assignment_history_has_permission(doc, ptype="read", user=None, **kwargs):
 	if effective_ptype in WRITE_PTYPES:
 		return False
 	if effective_ptype in READ_PTYPES:
-		if _admin_or_bod(user):
+		if ROLE_ADMIN in _roles(user):
 			return None
 		resolved, is_doctype_level = _resolve_doc("CSKH Assignment History", doc)
 		if is_doctype_level:

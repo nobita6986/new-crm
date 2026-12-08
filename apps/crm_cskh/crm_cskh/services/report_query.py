@@ -11,8 +11,9 @@ Guarantees (`docs/p3/report-api-contract.md`, `docs/p3/authorization-matrix.md`)
     - `Team Leader`: strictly bounded to live `CRM Sales Hierarchy` subtree AND historical `team-as-of` slice
       (`scope_type = 'employee_team'`). `Leader B` never sees `Team A` historical intervals/attempts/PII after a staff
       transfer; `Leader A` retains exact historical access to the `Team A` slice with transferred/closed-outside PII redacted.
-    - `BOD Viewer`: company-wide aggregate KPIs without `System Manager` (`0` customer PII ever; `403 FORBIDDEN_SCOPE`
-      on `get_my_scorecard` or `get_metric_drilldown(..., include_pii=1)`).
+    - `BOD Viewer`: company-wide aggregate KPIs & anonymized staff quality without `System Manager`
+      (`0` customer PII and `0` real staff identity ever; `403 FORBIDDEN_SCOPE` on `get_my_scorecard`
+      or `get_metric_drilldown` regardless of `include_pii`).
     - `CRM Admin` / `System`: full operational & audit visibility.
   * **Append-Only Metric Revisioning (`F-P3-06`):**
     Runs computed under an older `metric_version` trigger append-only `CSKH Dirty Scope` invalidation and restated
@@ -41,7 +42,7 @@ from crm_cskh.p1_permissions import (
 	_subtree_nodes,
 )
 from crm_cskh.p2_permissions import _is_leader, _is_staff, is_work_item_readable_for_workflow
-from crm_cskh.services import p3_flags, reporting, runtime_cache
+from crm_cskh.services import bod_anonymizer, p3_flags, reporting, runtime_cache
 from crm_cskh.services.attribution import AUTHORITATIVE, UNKNOWN_HISTORICAL
 from crm_cskh.services.calendar import (
 	DEFAULT_TIMEZONE,
@@ -194,6 +195,10 @@ def _actor_scope_dict(actor: ReportActor, flags: dict) -> dict:
 		"user": actor.user,
 		"role_profile": actor.role_profile,
 		"pii_allowed": actor.pii_allowed,
+		"allow_pii": actor.pii_allowed,
+		"pii_redacted": not actor.pii_allowed,
+		"drilldown_allowed": actor.role_profile != "bod",
+		"detail_export_allowed": actor.role_profile != "bod",
 		"p3_enabled": bool(flags.get("p3_enabled", True)),
 		"qa_enabled": bool(flags["qa_enabled"]),
 		"p3_sla_enabled": bool(flags["p3_sla_enabled"]),
@@ -219,6 +224,8 @@ def _disabled_report_envelope(
 		"ok": True,
 		"reporting_enabled": False,
 		"status": "disabled_by_policy",
+		"allow_pii": actor.pii_allowed,
+		"pii_redacted": not actor.pii_allowed,
 		"actor_scope": _actor_scope_dict(actor, flags),
 		"period": _period_dict(period),
 		"freshness": {
@@ -637,12 +644,61 @@ def _sort_rows_nulls_last(rows: list[dict], sort_by: str, sort_dir: str) -> list
 	return ordered
 
 
-def _format_team_row(s: dict) -> dict:
+def _bod_hierarchy_user_names() -> set[str]:
+	"""Return lowercase `User.full_name` values for hierarchy users so BOD team labels never echo real personal names."""
+	snap = runtime_cache.get_hierarchy_snapshot() or {}
+	uids = sorted({str(n.get("user")) for n in (snap.get("ordered") or ()) if n.get("user")})
+	if not uids or not frappe.db.table_exists("User"):
+		return set()
+	ph = ", ".join(["%s"] * len(uids))
+	rows = frappe.db.sql(
+		f"select name, full_name from `tabUser` where name in ({ph})",
+		tuple(uids),
+		as_dict=True,
+	)
+	names: set[str] = set()
+	for r in rows or ():
+		if r.get("name"):
+			names.add(str(r["name"]).strip().lower())
+		if r.get("full_name"):
+			names.add(str(r["full_name"]).strip().lower())
+	return names
+
+
+def _bod_safe_team_label(
+	team_id: str | None,
+	raw_label: str | None,
+	*,
+	user_names: set[str] | None = None,
+	fallback_to_id: bool = False,
+) -> str | None:
+	"""Sanitize a team label for BOD so neither raw emails nor leader `User.full_name` leak into team fields."""
+	clean = bod_anonymizer.sanitize_bod_team_field(raw_label)
+	blocked = user_names if user_names is not None else _bod_hierarchy_user_names()
+	if clean and clean.lower() in blocked:
+		clean = None
+	if clean:
+		return clean
+	if fallback_to_id:
+		return bod_anonymizer.sanitize_bod_team_field(team_id)
+	return None
+
+
+def _format_team_row(s: dict, *, bod_anon: bool = False, bod_user_names: set[str] | None = None) -> dict:
 	metrics = s["metrics"]
+	raw_team_name = s.scope_label or s.scope_id
+	team_name = (
+		(
+			_bod_safe_team_label(s.scope_id, raw_team_name, user_names=bod_user_names, fallback_to_id=True)
+			or s.scope_id
+		)
+		if bod_anon
+		else raw_team_name
+	)
 	return {
 		"_tie_id": s.scope_id,
 		"team_id": s.scope_id,
-		"team_name": s.scope_label or s.scope_id,
+		"team_name": team_name,
 		"is_unattributed_bucket": s.scope_id == UNATTRIBUTED_TEAM_ID,
 		"active_staff_count": int(s.active_staff_count or 0),
 		"distinct_work_items": int(s.distinct_work_items or 0),
@@ -775,8 +831,9 @@ def get_executive_overview(
 		lead_source_filter=src_filter,
 		scope_ids=team_scope_ids,
 	)
+	bod_u_names = _bod_hierarchy_user_names() if act.role_profile == "bod" else None
 	teams_summary_raw = [
-		_format_team_row(ts)
+		_format_team_row(ts, bod_anon=(act.role_profile == "bod"), bod_user_names=bod_u_names)
 		for ts in team_snaps
 		if not (act.role_profile == "team_leader" and ts.scope_id == UNATTRIBUTED_TEAM_ID)
 	]
@@ -910,8 +967,9 @@ def get_team_comparison(
 		)
 	)
 
+	bod_u_names = _bod_hierarchy_user_names() if act.role_profile == "bod" else None
 	formatted = [
-		_format_team_row(s)
+		_format_team_row(s, bod_anon=(act.role_profile == "bod"), bod_user_names=bod_u_names)
 		for s in snaps
 		if not (act.role_profile == "team_leader" and s.scope_id == UNATTRIBUTED_TEAM_ID)
 	]
@@ -1031,6 +1089,12 @@ def get_employee_quality(
 		return _disabled_report_envelope(act, period, flags, page_num, limit)
 
 	emp_param = parse_optional_str(employee, "Tham số employee không hợp lệ.")
+	bod_anon = act.role_profile == "bod"
+	bod_u_names = _bod_hierarchy_user_names() if bod_anon else None
+	bod_emp_code: str | None = None
+	if bod_anon and emp_param:
+		bod_emp_code = bod_anonymizer.normalize_anonymous_staff_code(emp_param)
+		emp_param = None
 	if act.role_profile == "staff":
 		if team:
 			raise ForbiddenScope("Nhân viên không được phép lọc bảng chất lượng theo đội nhóm.")
@@ -1051,23 +1115,48 @@ def get_employee_quality(
 
 	if not use_team_slice:
 		# `crm_admin` / `bod` (unfiltered by team) or `staff` (`self` only)
-		emp_scope_ids = [emp_param] if emp_param else None
-		snaps_used = _fetch_or_compute_snapshots(
-			period,
-			"employee",
-			run_row=run_row,
-			campaign_filter=camp_filter,
-			lead_source_filter=src_filter,
-			scope_ids=emp_scope_ids,
-		)
+		if bod_anon and bod_emp_code:
+			all_emp_snaps = _fetch_or_compute_snapshots(
+				period,
+				"employee",
+				run_row=run_row,
+				campaign_filter=camp_filter,
+				lead_source_filter=src_filter,
+				scope_ids=None,
+			)
+			snaps_used = [
+				s for s in all_emp_snaps if bod_anonymizer.anonymize_staff_user(s.scope_id) == bod_emp_code
+			]
+		else:
+			emp_scope_ids = [emp_param] if emp_param else None
+			snaps_used = _fetch_or_compute_snapshots(
+				period,
+				"employee",
+				run_row=run_row,
+				campaign_filter=camp_filter,
+				lead_source_filter=src_filter,
+				scope_ids=emp_scope_ids,
+			)
 		for s in snaps_used:
+			if bod_anon:
+				emp_id_out, emp_name_out = bod_anonymizer.anonymize_staff_identity(s.scope_id)
+				team_id_out = bod_anonymizer.sanitize_bod_team_field(s.parent_team_id)
+				team_name_out = _bod_safe_team_label(
+					team_id_out, s.parent_team_label, user_names=bod_u_names, fallback_to_id=False
+				)
+			else:
+				emp_id_out = s.scope_id
+				emp_name_out = s.scope_label or s.scope_id
+				team_id_out = s.parent_team_id or None
+				team_name_out = s.parent_team_label or None
 			formatted.append(
 				{
-					"_tie_id": s.scope_id,
-					"employee_id": s.scope_id,
-					"employee_name": s.scope_label or s.scope_id,
-					"team_id": s.parent_team_id or None,
-					"team_name": s.parent_team_label or None,
+					"_tie_id": emp_id_out,
+					"employee_id": emp_id_out,
+					"employee_name": emp_name_out,
+					"team_id": team_id_out,
+					"team_name": team_name_out,
+					"is_anonymized": bod_anon,
 					"intervals_count": int(s.ownership_intervals_count or 0),
 					"work_items_touched": int(s.work_items_touched or 0),
 					"contact_attempt_count": int(s.contact_attempt_count or 0),
@@ -1111,7 +1200,14 @@ def get_employee_quality(
 					"Nhân viên được chọn nằm ngoài phạm vi quản lý và lịch sử của đội nhóm bạn."
 				)
 
-		candidate_uids = [emp_param] if emp_param else sorted(set(by_uid.keys()) | active_members)
+		if bod_anon and bod_emp_code:
+			candidate_uids = [
+				u
+				for u in sorted(set(by_uid.keys()) | active_members)
+				if bod_anonymizer.anonymize_staff_user(u) == bod_emp_code
+			]
+		else:
+			candidate_uids = [emp_param] if emp_param else sorted(set(by_uid.keys()) | active_members)
 		for uid in candidate_uids:
 			if not uid:
 				continue
@@ -1128,7 +1224,11 @@ def get_employee_quality(
 					period,
 					run_row,
 					uid=uid,
-					emp_label=u_slices[0].scope_label or uid,
+					emp_label=(
+						bod_anonymizer.anonymize_staff_identity(uid)[1]
+						if bod_anon
+						else (u_slices[0].scope_label or uid)
+					),
 					target_team_nodes=target_team_nodes,
 					primary_team_id=u_slices[0].parent_team_id,
 					primary_team_label=u_slices[0].parent_team_label,
@@ -1154,7 +1254,11 @@ def get_employee_quality(
 						period,
 						run_row,
 						uid=uid,
-						emp_label=str(frappe.db.get_value("User", uid, "full_name") or uid),
+						emp_label=(
+							bod_anonymizer.anonymize_staff_identity(uid)[1]
+							if bod_anon
+							else str(frappe.db.get_value("User", uid, "full_name") or uid)
+						),
 						target_team_nodes=target_team_nodes,
 						primary_team_id=pt_id,
 						primary_team_label=t_lbls.get(pt_id or "") if pt_id else None,
@@ -1163,13 +1267,25 @@ def get_employee_quality(
 					)
 
 			snaps_used.append(chosen)
+			if bod_anon:
+				emp_id_out, emp_name_out = bod_anonymizer.anonymize_staff_identity(uid)
+				team_id_out = bod_anonymizer.sanitize_bod_team_field(chosen.parent_team_id)
+				team_name_out = _bod_safe_team_label(
+					team_id_out, chosen.parent_team_label, user_names=bod_u_names, fallback_to_id=False
+				)
+			else:
+				emp_id_out = uid
+				emp_name_out = chosen.scope_label or uid
+				team_id_out = chosen.parent_team_id or None
+				team_name_out = chosen.parent_team_label or None
 			formatted.append(
 				{
-					"_tie_id": uid,
-					"employee_id": uid,
-					"employee_name": chosen.scope_label or uid,
-					"team_id": chosen.parent_team_id or None,
-					"team_name": chosen.parent_team_label or None,
+					"_tie_id": emp_id_out,
+					"employee_id": emp_id_out,
+					"employee_name": emp_name_out,
+					"team_id": team_id_out,
+					"team_name": team_name_out,
+					"is_anonymized": bod_anon,
 					"intervals_count": int(chosen.ownership_intervals_count or 0),
 					"work_items_touched": int(chosen.work_items_touched or 0),
 					"contact_attempt_count": int(chosen.contact_attempt_count or 0),
@@ -1186,6 +1302,8 @@ def get_employee_quality(
 
 	return {
 		"ok": True,
+		"allow_pii": act.pii_allowed,
+		"pii_redacted": not act.pii_allowed,
 		"actor_scope": _actor_scope_dict(act, flags),
 		"period": _period_dict(period),
 		"freshness": _build_freshness(period, run_row, campaign_filter=camp_filter),
@@ -1569,6 +1687,8 @@ def get_filter_options(
 			"ok": True,
 			"reporting_enabled": False,
 			"status": "disabled_by_policy",
+			"allow_pii": act.pii_allowed,
+			"pii_redacted": not act.pii_allowed,
 			"actor_scope": _actor_scope_dict(act, flags),
 			"period": _period_dict(period),
 			"campaigns": [],
@@ -1578,6 +1698,8 @@ def get_filter_options(
 			"revisions": [],
 		}
 
+	bod_anon = act.role_profile == "bod"
+	bod_u_names = _bod_hierarchy_user_names() if bod_anon else None
 	team_labels = _resolve_team_label_map()
 
 	# 1. Scoped Campaigns (`0` customer PII)
@@ -1630,19 +1752,36 @@ def get_filter_options(
 		for g in group_nodes:
 			if allowed_set is not None and g.name not in allowed_set:
 				continue
+			raw_t_lbl = team_labels.get(str(g.name), str(g.name))
+			t_lbl = (
+				(
+					_bod_safe_team_label(str(g.name), raw_t_lbl, user_names=bod_u_names, fallback_to_id=True)
+					or str(g.name)
+				)
+				if bod_anon
+				else raw_t_lbl
+			)
 			teams.append(
 				{
 					"value": g.name,
 					"team_id": g.name,
-					"label": team_labels.get(str(g.name), str(g.name)),
+					"label": t_lbl,
 				}
 			)
 
-	# 3. Scoped Employees (`0` customer PII)
+	# 3. Scoped Employees (`0` customer PII; anonymized `CSKH-XXXXXXXX` for BOD)
 	employees: list[dict] = []
 	if act.role_profile == "staff":
 		u_lbl = frappe.db.get_value("User", act.user, "full_name") or act.user
-		employees.append({"value": act.user, "employee_id": act.user, "label": str(u_lbl), "team_id": None})
+		employees.append(
+			{
+				"value": act.user,
+				"employee_id": act.user,
+				"label": str(u_lbl),
+				"team_id": None,
+				"is_anonymized": False,
+			}
+		)
 	elif frappe.db.table_exists("CRM Sales Hierarchy"):
 		emp_uids: set[str] = set()
 		uid_team: dict[str, str | None] = {}
@@ -1668,23 +1807,53 @@ def get_filter_options(
 					emp_uids.add(uid)
 					uid_team.setdefault(uid, et.parent_team_id)
 		if emp_uids:
-			ph_u = ", ".join(["%s"] * len(emp_uids))
-			u_rows = frappe.db.sql(
-				f"select name, full_name from `tabUser` where name in ({ph_u}) order by full_name asc, name asc",
-				tuple(sorted(emp_uids)),
-				as_dict=True,
-			)
-			for ur in u_rows:
-				tid = uid_team.get(str(ur.name))
-				employees.append(
-					{
-						"value": ur.name,
-						"employee_id": ur.name,
-						"label": str(ur.full_name or ur.name),
-						"team_id": tid,
-						"team_name": team_labels.get(str(tid)) if tid else None,
-					}
+			if bod_anon:
+				seen_codes: set[str] = set()
+				anon_rows: list[dict] = []
+				for uid in sorted(emp_uids):
+					code, label = bod_anonymizer.anonymize_staff_identity(uid)
+					if code in seen_codes:
+						continue
+					seen_codes.add(code)
+					tid = bod_anonymizer.sanitize_bod_team_field(uid_team.get(uid))
+					t_lbl = (
+						_bod_safe_team_label(
+							tid, team_labels.get(str(tid)), user_names=bod_u_names, fallback_to_id=False
+						)
+						if tid
+						else None
+					)
+					anon_rows.append(
+						{
+							"value": code,
+							"employee_id": code,
+							"label": label,
+							"team_id": tid,
+							"team_name": t_lbl,
+							"is_anonymized": True,
+						}
+					)
+				anon_rows.sort(key=lambda r: str(r["employee_id"]))
+				employees.extend(anon_rows)
+			else:
+				ph_u = ", ".join(["%s"] * len(emp_uids))
+				u_rows = frappe.db.sql(
+					f"select name, full_name from `tabUser` where name in ({ph_u}) order by full_name asc, name asc",
+					tuple(sorted(emp_uids)),
+					as_dict=True,
 				)
+				for ur in u_rows:
+					tid = uid_team.get(str(ur.name))
+					employees.append(
+						{
+							"value": ur.name,
+							"employee_id": ur.name,
+							"label": str(ur.full_name or ur.name),
+							"team_id": tid,
+							"team_name": team_labels.get(str(tid)) if tid else None,
+							"is_anonymized": False,
+						}
+					)
 
 	# 4. Scoped Lead Sources (distinct `CRM Lead.source` values, `0` customer PII)
 	lead_sources: list[dict] = []
@@ -1736,6 +1905,8 @@ def get_filter_options(
 
 	return {
 		"ok": True,
+		"allow_pii": act.pii_allowed,
+		"pii_redacted": not act.pii_allowed,
 		"actor_scope": _actor_scope_dict(act, flags),
 		"period": _period_dict(period),
 		"campaigns": campaigns,
@@ -3609,11 +3780,11 @@ def get_metric_drilldown(
 	actor: str | None = None,
 ) -> dict:
 	act = resolve_report_actor(actor)
-	wants_pii = parse_bool(include_pii, default=False) if include_pii is not None else False
-	if act.role_profile == "bod" and wants_pii:
+	if act.role_profile == "bod":
 		raise ForbiddenScope(
-			"BOD Viewer không được phép yêu cầu dữ liệu định danh khách hàng (PII) trên drill-down."
+			"Vai trò Ban Giám đốc (BOD) không được phép truy cập drill-down chi tiết hồ sơ (get_metric_drilldown)."
 		)
+	wants_pii = parse_bool(include_pii, default=False) if include_pii is not None else False
 
 	mcode = (parse_optional_str(metric_code, "Tham số metric_code không hợp lệ.") or "").upper()
 	if mcode == "BREACH_COUNT":

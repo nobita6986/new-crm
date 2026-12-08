@@ -18,7 +18,7 @@ from crm_cskh.jobs import distribution_worker
 from crm_cskh.p2_models import ensure_p2_indexes, ensure_p2_seeds
 from crm_cskh.p3_models import ensure_p3_indexes, ensure_p3_seeds
 from crm_cskh.services import contact_attempt, distribution, eligibility, import_service, ownership
-from crm_cskh.services.errors import Conflict, Forbidden, InvalidRequest
+from crm_cskh.services.errors import Conflict, Forbidden, ForbiddenScope, InvalidRequest
 from crm_cskh.services.kpi_periods import resolve_period_spec
 from crm_cskh.services.kpi_runs import execute_kpi_recompute
 from crm_cskh.tests.p1_base import P1TestCase
@@ -474,6 +474,15 @@ class TestP4SecurityAndScaleGaps(P1TestCase):
 		self.assertTrue(plan and plan[0].get("key") == "idx_cskh_kpisnap_lookup", plan)
 
 		frappe.set_user(self.bod_user)
+		with self.assertRaises(ForbiddenScope):
+			p3_api.get_metric_drilldown(
+				metric_code="CONNECTED_RATE",
+				period_type="monthly",
+				period_key=m_key,
+				scope_type="company",
+				include_pii=0,
+			)
+		frappe.set_user(self.admin_user)
 		dd = p3_api.get_metric_drilldown(
 			metric_code="CONNECTED_RATE",
 			period_type="monthly",

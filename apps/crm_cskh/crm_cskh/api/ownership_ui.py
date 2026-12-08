@@ -13,10 +13,10 @@ ownership. The mutations themselves are the frozen contract of T1B
 
 **No permission is widened.** The scope of the list is the scope of the
 dashboard (ADR-P1-07): the whole installation for the CRM Admin, the subtree
-of the team for a leader, the own work items for a staff member. For the BOD
-viewer (`pii = False`), lead PII (`display_name`, `phone`) is omitted. The
-mutations stay restricted to the CRM Admin business role inside
-`crm_cskh.services.ownership`.
+of the team for a leader, the own work items for a staff member. `CSKH BOD
+Viewer` is denied on `assigned_list` (S1) because BOD operates strictly on
+0-PII aggregate reporting APIs. The mutations stay restricted to the CRM Admin
+business role inside `crm_cskh.services.ownership`.
 """
 
 import frappe
@@ -29,7 +29,7 @@ from crm_cskh.services.errors import Forbidden, NotFound
 from crm_cskh.services.marketing_import import _get_authorized_team_users
 
 ROLE_ADMIN = "CSKH CRM Admin"
-READ_ROLES = {"Sales User", "Sales Manager", ROLE_ADMIN, "CSKH BOD Viewer"}
+READ_ROLES = {"Sales User", "Sales Manager", ROLE_ADMIN}
 ACTIVE_TRANSFERABLE_STATES = ("queued", "assigned", "in_progress", "on_hold")
 
 

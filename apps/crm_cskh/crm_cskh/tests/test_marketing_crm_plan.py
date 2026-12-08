@@ -67,6 +67,7 @@ class _SqliteFrappeHarness:
 	SCHEMA_DDL = """
 	CREATE TABLE `tabUser` (
 		`name` TEXT PRIMARY KEY, `full_name` TEXT, `enabled` INTEGER DEFAULT 1,
+		`time_zone` TEXT DEFAULT 'Asia/Ho_Chi_Minh', `user_image` TEXT,
 		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabHas Role` (
@@ -95,7 +96,7 @@ class _SqliteFrappeHarness:
 	);
 	CREATE TABLE `tabCRM Lead` (
 		`name` TEXT PRIMARY KEY, `first_name` TEXT, `last_name` TEXT, `lead_name` TEXT,
-		`mobile_no` TEXT, `email` TEXT, `source` TEXT, `status` TEXT DEFAULT 'New', `lead_owner` TEXT,
+		`mobile_no` TEXT, `phone` TEXT, `email` TEXT, `source` TEXT, `status` TEXT DEFAULT 'New', `lead_owner` TEXT,
 		`cskh_is_placeholder_name` INTEGER DEFAULT 0,
 		`cskh_do_not_contact` INTEGER DEFAULT 0, `cskh_dnc_reason` TEXT, `cskh_dnc_at` TEXT,
 		`cskh_dnc_work_item` TEXT,
@@ -138,6 +139,10 @@ class _SqliteFrappeHarness:
 		`allow_leader_reopen` INTEGER DEFAULT 1,
 		`allow_staff_self_close` INTEGER DEFAULT 1,
 		`max_followup_horizon_days` INTEGER DEFAULT 60,
+		`p3_enabled` INTEGER DEFAULT 1,
+		`p3_reporting_enabled` INTEGER DEFAULT 1,
+		`p3_sla_enabled` INTEGER DEFAULT 1,
+		`qa_enabled` INTEGER DEFAULT 0,
 		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Outcome Code` (
@@ -203,6 +208,7 @@ class _SqliteFrappeHarness:
 		`to_user` TEXT, `actor` TEXT, `event_at` TEXT, `reason` TEXT, `private_reason` TEXT,
 		`payload_hash` TEXT, `ownership_start` TEXT, `ownership_end` TEXT,
 		`event_id` TEXT UNIQUE, `distribution_run` TEXT, `team_at_assignment` TEXT,
+		`attribution_status` TEXT DEFAULT 'authoritative',
 		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Contact Attempt` (
@@ -262,7 +268,61 @@ class _SqliteFrappeHarness:
 	CREATE TABLE `tabFile` (
 		`name` TEXT PRIMARY KEY, `file_name` TEXT, `file_url` TEXT,
 		`is_private` INTEGER DEFAULT 1, `owner` TEXT, `content` BLOB,
+		`attached_to_doctype` TEXT, `attached_to_name` TEXT,
 		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH KPI Run` (
+		`name` TEXT PRIMARY KEY, `period_type` TEXT, `period_key` TEXT,
+		`from_date` TEXT, `to_date` TEXT, `campaign_filter` TEXT DEFAULT '',
+		`scope_type` TEXT DEFAULT 'all', `scope_id` TEXT,
+		`run_mode` TEXT DEFAULT 'full', `status` TEXT DEFAULT 'published',
+		`metric_version` TEXT DEFAULT 'cskh-metrics-v2', `as_of` TEXT,
+		`source_watermark` TEXT, `is_latest_published` INTEGER DEFAULT 1,
+		`is_restated` INTEGER DEFAULT 0, `restated_from_run` TEXT,
+		`requested_by` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH KPI Snapshot` (
+		`name` TEXT PRIMARY KEY, `kpi_run` TEXT, `period_type` TEXT, `period_key` TEXT,
+		`from_date` TEXT, `to_date` TEXT, `campaign_filter` TEXT DEFAULT '',
+		`lead_source_filter` TEXT DEFAULT '',
+		`scope_type` TEXT, `scope_id` TEXT, `scope_label` TEXT,
+		`parent_team_id` TEXT, `parent_team_label` TEXT,
+		`metric_version` TEXT DEFAULT 'cskh-metrics-v2', `is_latest_published` INTEGER DEFAULT 1,
+		`active_staff_count` INTEGER DEFAULT 0, `distinct_work_items` INTEGER DEFAULT 0,
+		`ownership_intervals_count` INTEGER DEFAULT 0, `work_items_touched` INTEGER DEFAULT 0,
+		`contact_attempt_count` INTEGER DEFAULT 0, `connected_attempt_count` INTEGER DEFAULT 0,
+		`metrics_json` TEXT, `attempt_breakdown_json` TEXT, `exclusion_counts_json` TEXT,
+		`score_components_json` TEXT, `trend_series_json` TEXT, `extra_json` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Dirty Scope` (
+		`name` TEXT PRIMARY KEY, `period_month` TEXT, `campaign` TEXT DEFAULT '',
+		`status` TEXT DEFAULT 'pending', `reason` TEXT, `trigger_reference` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH SLA Obligation` (
+		`name` TEXT PRIMARY KEY, `obligation_type` TEXT, `work_item` TEXT, `lead` TEXT,
+		`campaign` TEXT, `owner_user` TEXT, `team_at_obligation` TEXT,
+		`attribution_status` TEXT DEFAULT 'authoritative', `status` TEXT DEFAULT 'open',
+		`started_at` TEXT, `original_due_at` TEXT, `effective_due_at` TEXT,
+		`fulfilled_at` TEXT, `breached_at` TEXT, `is_paused` INTEGER DEFAULT 0,
+		`informational_only` INTEGER DEFAULT 0, `followup_task` TEXT, `reschedule_seq` INTEGER DEFAULT 0,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH QA Review` (
+		`name` TEXT PRIMARY KEY, `work_item` TEXT, `campaign` TEXT, `reviewed_staff` TEXT,
+		`team_at_review` TEXT, `status` TEXT DEFAULT 'draft', `cohort_type` TEXT DEFAULT 'random_sample',
+		`passed` INTEGER DEFAULT 0, `reviewed_at` TEXT, `feedback_summary` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Working Calendar` (
+		`name` TEXT PRIMARY KEY, `title` TEXT, `timezone` TEXT DEFAULT 'Asia/Ho_Chi_Minh',
+		`enabled` INTEGER DEFAULT 1, `is_default` INTEGER DEFAULT 1,
+		`workdays_json` TEXT, `holidays_json` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Team Membership History` (
+		`name` TEXT PRIMARY KEY, `user` TEXT, `team_node` TEXT,
+		`effective_from` TEXT, `effective_to` TEXT, `creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Import Batch` (
 		`name` TEXT PRIMARY KEY, `source_file` TEXT, `file_display_name` TEXT,
@@ -539,6 +599,7 @@ class _SqliteFrappeHarness:
 
 	def sql(self, query: str, params=(), as_dict: bool = False, pluck: bool = False):
 		q = re.sub(r"\s+(?:for\s+update|lock\s+in\s+share\s+mode)\b", "", query, flags=re.IGNORECASE)
+		q = re.sub(r"\b(?:use|force)\s+index\s*\([^)]+\)", "", q, flags=re.IGNORECASE)
 		q = q.replace("%s", "?")
 		norm_p = tuple(self._norm_param(x) for x in (params or ()))
 		try:
@@ -792,6 +853,14 @@ class _SqliteFrappeHarness:
 				if self["doctype"] == "File" and self["name"] in harness.file_blobs:
 					return harness.file_blobs[self["name"]]
 				return self.get("content")
+
+			def as_dict(self):
+				return dict(self)
+
+			def reload(self):
+				fresh = harness.get_doc(self["doctype"], self["name"])
+				self.update(fresh)
+				return self
 
 		doc = _SqliteDoc(payload)
 		if not is_existing:
@@ -7761,6 +7830,982 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				campaigns_api.rules(campaign=camp_other)
 			self.assertEqual(mgr_foreign_ctx.exception.code, "FORBIDDEN")
 			self.assertEqual(mgr_foreign_ctx.exception.http_status, 403)
+
+	def test_s1_s2_s3_s4_bod_blocks_desk_rest_p3_modes_and_prepatch_export_guard(self) -> None:
+		"""S1-S4: Block BOD on ownership_ui/ownership.history/workflow.reconcile + Desk/REST DocTypes;
+		anonymize P3 employee_quality/filter_options/aggregate CSV consistently with Overview;
+		block BOD on get_metric_drilldown & detailed CSV (primary + alias + pre-patch re-download);
+		verify P3 default/enabled/disabled modes and 4-role RBAC scopes.
+		"""
+		import csv as _csv
+		import io as _io
+		import json as _json
+		from pathlib import Path as _Path
+
+		from crm_cskh import p1_permissions, p3_permissions
+		from crm_cskh.api import ownership as ownership_api
+		from crm_cskh.api import ownership_ui, p3_reporting
+		from crm_cskh.api import reporting as reporting_alias
+		from crm_cskh.api import workflow as workflow_api
+		from crm_cskh.services import bod_anonymizer, p3_export
+		from crm_cskh.services.errors import ForbiddenScope, P3DisabledError
+
+		self.h.now = datetime(2026, 10, 15, 10, 0, 0)
+		self.h.roles_by_user.update(
+			{
+				"mgr.north@crm.vn": {"Sales Manager", "Sales User"},
+				"mgr.other@crm.vn": {"Sales Manager", "Sales User"},
+				"staff.other@crm.vn": {"Sales User"},
+				"bod@crm.vn": {"CSKH BOD Viewer"},
+				"Guest": set(),
+			}
+		)
+		for u_id, u_name in (
+			("mgr.north@crm.vn", "Quản Lý Nhóm Bắc"),
+			("mgr.other@crm.vn", "Quản Lý Nhóm Khác"),
+			("staff.other@crm.vn", "Trần Thị Khác"),
+			("bod@crm.vn", "Giám Đốc BOD"),
+		):
+			if not self.h.exists("User", u_id):
+				self.h.conn.execute(
+					"INSERT INTO `tabUser` (`name`, `full_name`, `enabled`) VALUES (?, ?, 1)",
+					(u_id, u_name),
+				)
+
+		self.h.conn.execute("DELETE FROM `tabCRM Sales Hierarchy`")
+		for node_name, user_id, rep_to, is_grp, lft, rgt in (
+			("NODE-ROOT", "admin@crm.vn", None, 1, 1, 10),
+			("NODE-MGR-N", "mgr.north@crm.vn", "NODE-ROOT", 1, 2, 5),
+			("NODE-STAFF-A", "staff.a@crm.vn", "NODE-MGR-N", 0, 3, 4),
+			("NODE-MGR-O", "mgr.other@crm.vn", "NODE-ROOT", 1, 6, 9),
+			("NODE-OTHER", "staff.other@crm.vn", "NODE-MGR-O", 0, 7, 8),
+		):
+			self.h.conn.execute(
+				"""
+				INSERT INTO `tabCRM Sales Hierarchy` (`name`, `user`, `reports_to`, `is_group`, `lft`, `rgt`)
+				VALUES (?, ?, ?, ?, ?, ?)
+				""",
+				(node_name, user_id, rep_to, is_grp, lft, rgt),
+			)
+		self.h.conn.commit()
+
+		# Seed 2 campaigns (Team North + Team Other) and 2 Work Items + Assignment History + Attempts
+		camp_north = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"code": "CAMP-S14-N",
+					"title": "Chiến dịch S1-S4 Bắc",
+					"status": "Active",
+					"team_scope": "NODE-MGR-N",
+				}
+			)
+			.insert()
+			.name
+		)
+		camp_other = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"code": "CAMP-S14-O",
+					"title": "Chiến dịch S1-S4 Khác",
+					"status": "Active",
+					"team_scope": "NODE-MGR-O",
+				}
+			)
+			.insert()
+			.name
+		)
+		lead_a = (
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"first_name": "Nguyễn",
+					"last_name": "Văn Bắc",
+					"lead_name": "Nguyễn Văn Bắc",
+					"mobile_no": "0914999001",
+					"source": "Facebook Ads",
+					"lead_owner": "staff.a@crm.vn",
+				}
+			)
+			.insert()
+			.name
+		)
+		lead_o = (
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"first_name": "Lê",
+					"last_name": "Thị Khác",
+					"lead_name": "Lê Thị Khác",
+					"mobile_no": "0914999002",
+					"source": "Zalo OA",
+					"lead_owner": "staff.other@crm.vn",
+				}
+			)
+			.insert()
+			.name
+		)
+		wi_a = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"campaign": camp_north,
+					"lead": lead_a,
+					"status": "assigned",
+					"assigned_to": "staff.a@crm.vn",
+					"assigned_at": "2026-10-05 09:00:00",
+					"cycle_source_group": "facebook_ads",
+					"active_lead_lock": lead_a,
+				}
+			)
+			.insert()
+			.name
+		)
+		wi_o = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"campaign": camp_other,
+					"lead": lead_o,
+					"status": "assigned",
+					"assigned_to": "staff.other@crm.vn",
+					"assigned_at": "2026-10-05 09:30:00",
+					"cycle_source_group": "zalo_ads",
+					"active_lead_lock": lead_o,
+				}
+			)
+			.insert()
+			.name
+		)
+		ah_a = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment History",
+					"work_item": wi_a,
+					"action": "assign",
+					"to_user": "staff.a@crm.vn",
+					"actor": "admin@crm.vn",
+					"event_at": "2026-10-05 09:00:00",
+					"ownership_start": "2026-10-05 09:00:00",
+					"reason": "Phân công Bắc",
+					"team_at_assignment": "NODE-MGR-N",
+					"attribution_status": "authoritative",
+				}
+			)
+			.insert()
+			.name
+		)
+		ah_o = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment History",
+					"work_item": wi_o,
+					"action": "assign",
+					"to_user": "staff.other@crm.vn",
+					"actor": "admin@crm.vn",
+					"event_at": "2026-10-05 09:30:00",
+					"ownership_start": "2026-10-05 09:30:00",
+					"reason": "Phân công Khác",
+					"team_at_assignment": "NODE-MGR-O",
+					"attribution_status": "authoritative",
+				}
+			)
+			.insert()
+			.name
+		)
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"work_item": wi_a,
+				"lead": lead_a,
+				"campaign": camp_north,
+				"ownership_event": ah_a,
+				"owner_at_attempt": "staff.a@crm.vn",
+				"performed_by": "staff.a@crm.vn",
+				"occurred_at": "2026-10-06 10:00:00",
+				"recorded_at": "2026-10-06 10:00:00",
+				"channel": "phone_call",
+				"outcome_code": "connected_interested",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 1,
+				"complete_fields": 1,
+				"note": "Ghi chú riêng miền Bắc",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"work_item": wi_o,
+				"lead": lead_o,
+				"campaign": camp_other,
+				"ownership_event": ah_o,
+				"owner_at_attempt": "staff.other@crm.vn",
+				"performed_by": "staff.other@crm.vn",
+				"occurred_at": "2026-10-06 11:00:00",
+				"recorded_at": "2026-10-06 11:00:00",
+				"channel": "phone_call",
+				"outcome_code": "no_answer",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 0,
+				"complete_fields": 1,
+				"note": "Ghi chú riêng miền Khác",
+			}
+		).insert()
+
+		# ------------------------------------------------------------------
+		# S1: `ownership_ui.assigned_list` blocks BOD & Guest; preserves Admin/Leader/Staff
+		# ------------------------------------------------------------------
+		for denied_u in ("bod@crm.vn", "Guest"):
+			self._as_user(denied_u)
+			with self.assertRaises(Forbidden) as s1_ctx:
+				ownership_ui.assigned_list(page=1, page_size=50)
+			self.assertEqual(s1_ctx.exception.http_status, 403)
+
+		self._as_user("admin@crm.vn")
+		adm_asg = ownership_ui.assigned_list(page=1, page_size=50)
+		self.assertIn(adm_asg["scope"], ("all", "system"))
+		self.assertTrue(adm_asg["can_manage"])
+		self.assertEqual({r["work_item"] for r in adm_asg["items"]}, {wi_a, wi_o})
+
+		self._as_user("mgr.north@crm.vn")
+		mgr_asg = ownership_ui.assigned_list(page=1, page_size=50)
+		self.assertEqual(mgr_asg["scope"], "team")
+		self.assertEqual({r["work_item"] for r in mgr_asg["items"]}, {wi_a})
+
+		self._as_user("staff.a@crm.vn")
+		stf_asg = ownership_ui.assigned_list(page=1, page_size=50)
+		self.assertEqual(stf_asg["scope"], "self")
+		self.assertEqual({r["work_item"] for r in stf_asg["items"]}, {wi_a})
+
+		# ------------------------------------------------------------------
+		# S2: `ownership.history` blocks BOD & Guest (zero existence oracle); preserves Admin/Leader/Staff
+		# ------------------------------------------------------------------
+		def _fake_wi_has_perm(doctype, ptype="read", doc=None, user=None, throw=False):
+			if doctype == "CSKH Work Item":
+				return p1_permissions.work_item_has_permission(doc, ptype=ptype, user=user) is not False
+			if doctype == "CSKH Assignment History":
+				return (
+					p1_permissions.assignment_history_has_permission(doc, ptype=ptype, user=user) is not False
+				)
+			return True
+
+		def _fake_get_list_hist(
+			doctype, filters=None, fields=None, order_by=None, limit_start=0, limit_page_length=50
+		):
+			actor_u = frappe.session.user
+			if doctype == "CSKH Assignment History":
+				cond = p1_permissions.assignment_history_query_conditions(actor_u)
+				if cond == "1=0":
+					raise frappe.PermissionError("Denied")
+				rows = self.h.get_all(doctype, filters=filters, fields=fields, order_by=order_by)
+				return [
+					r
+					for r in rows
+					if p1_permissions.assignment_history_has_permission(r["name"], "read", user=actor_u)
+					is not False
+				]
+			return self.h.get_all(doctype, filters=filters, fields=fields, order_by=order_by)
+
+		with (
+			mock.patch.object(frappe, "has_permission", side_effect=_fake_wi_has_perm, create=True),
+			mock.patch.object(frappe, "get_list", side_effect=_fake_get_list_hist, create=True),
+		):
+			for denied_u in ("bod@crm.vn", "Guest"):
+				self._as_user(denied_u)
+				for target_wi in (wi_a, wi_o, "WI-NONEXISTENT-999"):
+					with self.assertRaises(Forbidden) as s2_ctx:
+						ownership_api.history(work_item=target_wi)
+					self.assertEqual(s2_ctx.exception.http_status, 403)
+
+			self._as_user("admin@crm.vn")
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_a)["total"], 1)
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_o)["total"], 1)
+
+			self._as_user("mgr.north@crm.vn")
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_a)["total"], 1)
+			with self.assertRaises(Forbidden):
+				ownership_api.history(work_item=wi_o)
+
+			self._as_user("staff.a@crm.vn")
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_a)["total"], 1)
+			with self.assertRaises(Forbidden):
+				ownership_api.history(work_item=wi_o)
+
+		# ------------------------------------------------------------------
+		# S3: `workflow.reconcile` blocks BOD, Sales Manager, Sales User, Guest; allows Admin/System
+		# ------------------------------------------------------------------
+		for denied_u in ("bod@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn", "Guest"):
+			self._as_user(denied_u)
+			with self.assertRaises(Forbidden) as s3_ctx:
+				workflow_api.reconcile()
+			self.assertEqual(s3_ctx.exception.http_status, 403)
+
+		for ok_u in ("admin@crm.vn", "Administrator"):
+			self._as_user(ok_u)
+			rec = workflow_api.reconcile()
+			self.assertIsInstance(rec, dict)
+			self.assertIn("ok", rec)
+
+		# ------------------------------------------------------------------
+		# Desk/REST direct DocType alignment: `CSKH Work Item` & `CSKH Assignment History`
+		# ------------------------------------------------------------------
+		app_root = _Path(__file__).resolve().parents[1] / "crm_cskh" / "doctype"
+		for dt_slug in ("cskh_work_item", "cskh_assignment_history"):
+			dt_json = _json.loads((app_root / dt_slug / f"{dt_slug}.json").read_text(encoding="utf-8"))
+			dt_roles = [p.get("role") for p in dt_json.get("permissions") or []]
+			self.assertNotIn(
+				"CSKH BOD Viewer", dt_roles, f"BOD must not have direct DocType read on {dt_slug}"
+			)
+			self.assertIn("CSKH CRM Admin", dt_roles)
+			self.assertIn("Sales Manager", dt_roles)
+			self.assertIn("Sales User", dt_roles)
+
+		self.assertEqual(p1_permissions.work_item_query_conditions("bod@crm.vn"), "1=0")
+		self.assertEqual(p1_permissions.assignment_history_query_conditions("bod@crm.vn"), "1=0")
+		self.assertIs(p1_permissions.work_item_has_permission(None, "read", user="bod@crm.vn"), False)
+		self.assertIs(p1_permissions.work_item_has_permission(wi_a, "read", user="bod@crm.vn"), False)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(None, "read", user="bod@crm.vn"), False
+		)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(ah_a, "read", user="bod@crm.vn"), False
+		)
+
+		# Operational roles keep exact Desk/REST DocType scopes (`None` = allowed, `False` = denied)
+		self.assertEqual(p1_permissions.work_item_query_conditions("admin@crm.vn"), "")
+		self.assertIsNot(p1_permissions.work_item_has_permission(wi_a, "read", user="admin@crm.vn"), False)
+		self.assertIsNot(
+			p1_permissions.work_item_has_permission(wi_a, "read", user="mgr.north@crm.vn"), False
+		)
+		self.assertIs(p1_permissions.work_item_has_permission(wi_o, "read", user="mgr.north@crm.vn"), False)
+		self.assertIsNot(p1_permissions.work_item_has_permission(wi_a, "read", user="staff.a@crm.vn"), False)
+		self.assertIs(p1_permissions.work_item_has_permission(wi_o, "read", user="staff.a@crm.vn"), False)
+		self.assertIsNot(
+			p1_permissions.assignment_history_has_permission(ah_a, "read", user="mgr.north@crm.vn"), False
+		)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(ah_o, "read", user="mgr.north@crm.vn"), False
+		)
+		self.assertIsNot(
+			p1_permissions.assignment_history_has_permission(ah_a, "read", user="staff.a@crm.vn"), False
+		)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(ah_o, "read", user="staff.a@crm.vn"), False
+		)
+
+		# ------------------------------------------------------------------
+		# S4: Seed published P3 KPI Run & Snapshots + verify consistency with Overview,
+		#     anonymized employee_quality/filter_options/CSV, drilldown/detailed CSV blocks,
+		#     pre-patch export re-download guard, and P3 default/enabled/disabled modes!
+		# ------------------------------------------------------------------
+		self._as_user("bod@crm.vn")
+		ov_mkt = mkt_rpc.get_cskh_overview(date_from="2026-10-01", date_to="2026-10-31")
+		ov_codes = {r["staff"] for r in ov_mkt["per_cskh_rows"]}
+		code_a, label_a = bod_anonymizer.anonymize_staff_identity("staff.a@crm.vn")
+		code_o, label_o = bod_anonymizer.anonymize_staff_identity("staff.other@crm.vn")
+		self.assertEqual(ov_codes, {code_a, code_o})
+
+		run_doc = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "all",
+				"scope_id": "__company__",
+				"run_mode": "full",
+				"status": "published",
+				"metric_version": "cskh-metrics-v2",
+				"as_of": "2026-10-15 10:00:00",
+				"is_latest_published": 1,
+				"is_restated": 0,
+				"requested_by": "admin@crm.vn",
+			}
+		).insert()
+
+		def _snap_metrics(attempts: int, connected: int, score: float) -> str:
+			return _json.dumps(
+				{
+					"PROCESS_SCORE": {
+						"value": score,
+						"numerator": int(score),
+						"denominator": 100,
+						"unit": "score",
+						"status": "provisional",
+					},
+					"FIRST_ATTEMPT_SLA_RATE": {
+						"value": 100.0,
+						"numerator": 1,
+						"denominator": 1,
+						"unit": "percent",
+						"status": "ok",
+					},
+					"FOLLOWUP_SLA_RATE": {
+						"value": None,
+						"numerator": 0,
+						"denominator": 0,
+						"unit": "percent",
+						"status": "na",
+					},
+					"CONNECTED_RATE": {
+						"value": round((connected / attempts) * 100.0, 2) if attempts else None,
+						"numerator": connected,
+						"denominator": attempts,
+						"unit": "percent",
+						"status": "ok" if attempts else "na",
+					},
+					"CONTACT_ATTEMPT_COUNT": {
+						"value": attempts,
+						"numerator": attempts,
+						"denominator": attempts,
+						"unit": "count",
+						"status": "ok",
+					},
+					"CONNECTED_ATTEMPT_COUNT": {
+						"value": connected,
+						"numerator": connected,
+						"denominator": attempts,
+						"unit": "count",
+						"status": "ok",
+					},
+				},
+				ensure_ascii=False,
+			)
+
+		abd_a = _json.dumps(
+			{"attempted": 1, "connected": 1, "self_reported": 1, "verified": 0, "disputed": 0}
+		)
+		abd_o = _json.dumps(
+			{"attempted": 1, "connected": 0, "self_reported": 1, "verified": 0, "disputed": 0}
+		)
+		abd_all = _json.dumps(
+			{"attempted": 2, "connected": 1, "self_reported": 2, "verified": 0, "disputed": 0}
+		)
+		excl_zero = _json.dumps(
+			{
+				"historical_attribution_unknown": 0,
+				"waived_obligations": 0,
+				"canceled_validly_dnc": 0,
+				"voided_attempts": 0,
+			}
+		)
+
+		snap_company = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"scope_label": "Toàn công ty",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"active_staff_count": 2,
+				"distinct_work_items": 2,
+				"ownership_intervals_count": 2,
+				"work_items_touched": 2,
+				"contact_attempt_count": 2,
+				"connected_attempt_count": 1,
+				"metrics_json": _snap_metrics(2, 1, 88.5),
+				"attempt_breakdown_json": abd_all,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		snap_emp_a = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "employee",
+				"scope_id": "staff.a@crm.vn",
+				"scope_label": "Nguyễn Văn A",
+				"parent_team_id": "NODE-MGR-N",
+				"parent_team_label": "Nhóm Miền Bắc",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"ownership_intervals_count": 1,
+				"work_items_touched": 1,
+				"contact_attempt_count": 1,
+				"connected_attempt_count": 1,
+				"metrics_json": _snap_metrics(1, 1, 92.0),
+				"attempt_breakdown_json": abd_a,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "employee",
+				"scope_id": "staff.other@crm.vn",
+				"scope_label": "Trần Thị Khác",
+				"parent_team_id": "NODE-MGR-O",
+				"parent_team_label": "mgr.other@crm.vn",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"ownership_intervals_count": 1,
+				"work_items_touched": 1,
+				"contact_attempt_count": 1,
+				"connected_attempt_count": 0,
+				"metrics_json": _snap_metrics(1, 0, 74.0),
+				"attempt_breakdown_json": abd_o,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "employee_team",
+				"scope_id": "staff.a@crm.vn::NODE-MGR-N",
+				"scope_label": "Nguyễn Văn A",
+				"parent_team_id": "NODE-MGR-N",
+				"parent_team_label": "Nhóm Miền Bắc",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"ownership_intervals_count": 1,
+				"work_items_touched": 1,
+				"contact_attempt_count": 1,
+				"connected_attempt_count": 1,
+				"metrics_json": _snap_metrics(1, 1, 92.0),
+				"attempt_breakdown_json": abd_a,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "team",
+				"scope_id": "NODE-MGR-N",
+				"scope_label": "Nhóm Miền Bắc",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"active_staff_count": 1,
+				"distinct_work_items": 1,
+				"ownership_intervals_count": 1,
+				"contact_attempt_count": 1,
+				"metrics_json": _snap_metrics(1, 1, 92.0),
+				"attempt_breakdown_json": abd_a,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+
+		# Direct `CSKH KPI Snapshot` ORM permission: BOD sees `company`, blocked on `employee` snapshots!
+		self.assertTrue(p3_permissions.kpi_snapshot_has_permission(snap_company, "read", user="bod@crm.vn"))
+		self.assertFalse(p3_permissions.kpi_snapshot_has_permission(snap_emp_a, "read", user="bod@crm.vn"))
+		self.assertIn(
+			"('company', 'team', 'campaign')", p3_permissions.kpi_snapshot_query_conditions("bod@crm.vn")
+		)
+
+		# Seed pre-patch BOD export jobs BEFORE running mode checks:
+		# (1) pre-patch `metric_drilldown` (`includes_pii=0`, completed, file on disk)
+		# (2) pre-patch `employee_quality` (NO `bod_staff_anonymized` marker, completed, un-anonymized CSV on disk)
+		# (3) pre-patch `metric_drilldown` (queued)
+		f_leg_dd = self.h.make_doc(
+			{
+				"doctype": "File",
+				"file_name": "legacy_dd.csv",
+				"is_private": 1,
+				"owner": "Administrator",
+				"content": b"lead,owner_user\nLEAD-1,staff.a@crm.vn\n",
+				"attached_to_doctype": "CSKH Export Job",
+			}
+		).insert()
+		f_leg_eq = self.h.make_doc(
+			{
+				"doctype": "File",
+				"file_name": "legacy_eq.csv",
+				"is_private": 1,
+				"owner": "Administrator",
+				"content": "employee_id,employee_name\nstaff.a@crm.vn,Nguyễn Văn A\n".encode(),
+				"attached_to_doctype": "CSKH Export Job",
+			}
+		).insert()
+		from frappe.utils import add_to_date as _add_to_date
+		from frappe.utils import now_datetime as _now_dt
+
+		future_exp = _add_to_date(_now_dt(), seconds=3600).strftime("%Y-%m-%d %H:%M:%S")
+		legacy_dd_job = self.h.make_doc(
+			{
+				"doctype": "CSKH Export Job",
+				"report_type": "metric_drilldown",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"metric_code": "CONTACT_ATTEMPT_COUNT",
+				"export_format": "csv",
+				"includes_pii": 0,
+				"requested_by": "bod@crm.vn",
+				"status": "completed",
+				"row_count": 1,
+				"requested_at": "2026-10-15 09:00:00",
+				"completed_at": "2026-10-15 09:01:00",
+				"expires_at": future_exp,
+				"file_doc": f_leg_dd.name,
+				"file_url": f_leg_dd.file_url,
+				"filter_payload_json": _json.dumps({"report_type": "metric_drilldown", "include_pii": False}),
+			}
+		).insert()
+		legacy_eq_job = self.h.make_doc(
+			{
+				"doctype": "CSKH Export Job",
+				"report_type": "employee_quality",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"export_format": "csv",
+				"includes_pii": 0,
+				"requested_by": "bod@crm.vn",
+				"status": "completed",
+				"row_count": 1,
+				"requested_at": "2026-10-15 09:00:00",
+				"completed_at": "2026-10-15 09:01:00",
+				"expires_at": future_exp,
+				"file_doc": f_leg_eq.name,
+				"file_url": f_leg_eq.file_url,
+				"filter_payload_json": _json.dumps({"report_type": "employee_quality", "include_pii": False}),
+			}
+		).insert()
+		legacy_queued_dd = self.h.make_doc(
+			{
+				"doctype": "CSKH Export Job",
+				"report_type": "metric_drilldown",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"metric_code": "CONTACT_ATTEMPT_COUNT",
+				"export_format": "csv",
+				"includes_pii": 0,
+				"requested_by": "bod@crm.vn",
+				"status": "queued",
+				"row_count": 0,
+				"requested_at": "2026-10-15 09:50:00",
+				"expires_at": future_exp,
+				"filter_payload_json": _json.dumps({"report_type": "metric_drilldown", "include_pii": False}),
+			}
+		).insert()
+
+		def _assert_p3_active_contract(mode_label: str) -> str:
+			self._as_user("bod@crm.vn")
+			for api_mod in (p3_reporting, reporting_alias):
+				# 1. `get_employee_quality` returns consistent anonymized codes & zero staff/customer PII
+				eq_bod = api_mod.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertTrue(eq_bod["ok"], mode_label)
+				self.assertFalse(eq_bod["allow_pii"], mode_label)
+				self.assertTrue(eq_bod["pii_redacted"], mode_label)
+				self.assertFalse(eq_bod["actor_scope"]["drilldown_allowed"], mode_label)
+				eq_by_id = {r["employee_id"]: r for r in eq_bod["rows"]}
+				self.assertEqual(set(eq_by_id), {code_a, code_o}, mode_label)
+				self.assertEqual(eq_by_id[code_a]["employee_name"], label_a)
+				self.assertTrue(eq_by_id[code_a]["is_anonymized"])
+				self.assertEqual(eq_by_id[code_a]["team_name"], "Nhóm Miền Bắc")
+				self.assertEqual(eq_by_id[code_o]["employee_name"], label_o)
+				self.assertIsNone(eq_by_id[code_o]["team_name"])  # email-shaped team label stripped!
+
+				# Filter by anonymous code succeeds; raw email rejected with 400 InvalidRequest
+				eq_filt = api_mod.get_employee_quality(
+					period_type="monthly", period_key="2026-10", employee=code_a.lower()
+				)
+				self.assertEqual([r["employee_id"] for r in eq_filt["rows"]], [code_a])
+				with self.assertRaises(InvalidRequest):
+					api_mod.get_employee_quality(
+						period_type="monthly", period_key="2026-10", employee="staff.a@crm.vn"
+					)
+
+				# 2. `get_filter_options` returns anonymized `employees` matching Overview & zero emails/real names
+				opts_bod = api_mod.get_filter_options(period_type="monthly", period_key="2026-10")
+				self.assertFalse(opts_bod["allow_pii"])
+				self.assertTrue(opts_bod["pii_redacted"])
+				opt_ids = {e["employee_id"] for e in opts_bod["employees"]}
+				self.assertIn(code_a, opt_ids)
+				self.assertIn(code_o, opt_ids)
+				for e in opts_bod["employees"]:
+					self.assertTrue(e["is_anonymized"])
+					self.assertTrue(str(e["employee_id"]).startswith("CSKH-"))
+					self.assertTrue(str(e["label"]).startswith("Nhân sự CSKH-"))
+
+				dump_bod = _json.dumps([eq_bod, opts_bod], ensure_ascii=False, default=str)
+				for secret_tok in (
+					"staff.a@crm.vn",
+					"staff.other@crm.vn",
+					"mgr.north@crm.vn",
+					"mgr.other@crm.vn",
+					"Nguyễn Văn A",
+					"Trần Thị Khác",
+					"Quản Lý Nhóm Bắc",
+					"Quản Lý Nhóm Khác",
+					"Nguyễn Văn Bắc",
+					"0914999001",
+				):
+					self.assertNotIn(secret_tok, dump_bod, f"{mode_label}: leaked {secret_tok!r}")
+				# Data payloads (excluding caller's own `actor_scope.user`) must contain ZERO `@`
+				data_only_dump = _json.dumps(
+					{
+						"rows": eq_bod["rows"],
+						"teams": opts_bod["teams"],
+						"employees": opts_bod["employees"],
+						"campaigns": opts_bod["campaigns"],
+						"lead_sources": opts_bod["lead_sources"],
+					},
+					ensure_ascii=False,
+					default=str,
+				)
+				self.assertNotIn("@", data_only_dump, f"{mode_label}: leaked email in P3 data payload")
+
+				# 3. `get_metric_drilldown` & detailed CSV `request_export` strictly blocked (403 ForbiddenScope)
+				for pii_arg in (None, 0, 1):
+					with self.assertRaises(ForbiddenScope):
+						api_mod.get_metric_drilldown(
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							scope_type="company",
+							include_pii=pii_arg,
+						)
+					with self.assertRaises(ForbiddenScope):
+						api_mod.request_export(
+							report_type="metric_drilldown",
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							include_pii=pii_arg,
+						)
+
+			# 4. Aggregate `employee_quality` CSV export works for BOD with anonymized staff rows & rejects raw email scope_id
+			with self.assertRaises(InvalidRequest):
+				p3_reporting.request_export(
+					report_type="employee_quality",
+					period_type="monthly",
+					period_key="2026-10",
+					scope_type="employee",
+					scope_id="staff.a@crm.vn",
+				)
+			exp_req = p3_reporting.request_export(
+				report_type="employee_quality",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="company",
+			)
+			self._as_user("Administrator")
+			exec_res = p3_export.execute_export_job_now(exp_req["export_id"])
+			self.assertTrue(exec_res["ok"], exec_res)
+			self.assertEqual(exec_res["status"], "completed")
+
+			self._as_user("bod@crm.vn")
+			self.assertTrue(
+				p3_permissions.is_export_file_downloadable(exp_req["export_id"], user="bod@crm.vn")
+			)
+			st_ok = reporting_alias.get_export_status(export_id=exp_req["export_id"])
+			self.assertEqual(st_ok["status"], "completed")
+			frappe.local.response = frappe._dict()
+			dl_res = reporting_alias.download_export(export_id=exp_req["export_id"])
+			self.assertTrue(dl_res["ok"])
+			csv_text = frappe.local.response["filecontent"].decode("utf-8")
+			csv_rows = list(_csv.reader(_io.StringIO(csv_text)))
+			self.assertEqual(csv_rows[0][:2], ["employee_id", "employee_name"])
+			self.assertEqual({r[0] for r in csv_rows[1:]}, {code_a, code_o})
+			for secret_tok in ("staff.a@crm.vn", "staff.other@crm.vn", "Nguyễn Văn A", "Trần Thị Khác", "@"):
+				self.assertNotIn(secret_tok, csv_text)
+			return exp_req["export_id"]
+
+		# Mode 1: P3 DEFAULT (no `frappe.conf` overrides; `CSKH Policy` default enabled=1)
+		with mock.patch.object(frappe, "set_user", side_effect=self._as_user):
+			frappe.conf = frappe._dict()
+			valid_postpatch_jid = _assert_p3_active_contract("default")
+
+			# Pre-patch export re-download & worker execution guard checks!
+			self._as_user("Administrator")
+			rev_queued = p3_export.execute_export_job_now(legacy_queued_dd.name)
+			self.assertFalse(rev_queued["ok"])
+			self.assertEqual(rev_queued["status"], "revoked")
+
+			self._as_user("bod@crm.vn")
+			for legacy_jid in (legacy_dd_job.name, legacy_eq_job.name):
+				self.assertFalse(p3_permissions.is_export_file_downloadable(legacy_jid, user="bod@crm.vn"))
+				self.assertFalse(
+					p3_permissions.export_job_has_permission(legacy_jid, "read", user="bod@crm.vn")
+				)
+				for api_mod in (p3_reporting, reporting_alias):
+					with self.assertRaises(ForbiddenScope):
+						api_mod.get_export_status(export_id=legacy_jid)
+					with self.assertRaises(ForbiddenScope):
+						api_mod.download_export(export_id=legacy_jid)
+				self.assertEqual(self.h.get_value("CSKH Export Job", legacy_jid, "status"), "revoked")
+
+			# Operational roles retain full scoped P3 reporting + drilldown + export!
+			self._as_user("admin@crm.vn")
+			eq_adm = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+			self.assertTrue(eq_adm["allow_pii"])
+			self.assertTrue(eq_adm["actor_scope"]["drilldown_allowed"])
+			self.assertEqual(
+				{r["employee_id"] for r in eq_adm["rows"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+			)
+			dd_adm = p3_reporting.get_metric_drilldown(
+				metric_code="CONTACT_ATTEMPT_COUNT",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="company",
+			)
+			self.assertTrue(dd_adm["ok"])
+			self.assertEqual(dd_adm["pagination"]["total"], 2)
+
+			self._as_user("mgr.north@crm.vn")
+			eq_mgr = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+			self.assertTrue(eq_mgr["allow_pii"])
+			mgr_emp_ids = {r["employee_id"] for r in eq_mgr["rows"]}
+			self.assertIn("staff.a@crm.vn", mgr_emp_ids)
+			self.assertNotIn("staff.other@crm.vn", mgr_emp_ids)
+			self.assertNotIn("mgr.other@crm.vn", mgr_emp_ids)
+			dd_mgr = p3_reporting.get_metric_drilldown(
+				metric_code="CONTACT_ATTEMPT_COUNT",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="team",
+				scope_id="NODE-MGR-N",
+			)
+			self.assertTrue(dd_mgr["ok"])
+			self.assertEqual(dd_mgr["pagination"]["total"], 1)
+			with self.assertRaises(ForbiddenScope):
+				p3_reporting.get_metric_drilldown(
+					metric_code="CONTACT_ATTEMPT_COUNT",
+					period_type="monthly",
+					period_key="2026-10",
+					scope_type="team",
+					scope_id="NODE-MGR-O",
+				)
+
+			self._as_user("staff.a@crm.vn")
+			eq_stf = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+			self.assertEqual({r["employee_id"] for r in eq_stf["rows"]}, {"staff.a@crm.vn"})
+			dd_stf = p3_reporting.get_metric_drilldown(
+				metric_code="CONTACT_ATTEMPT_COUNT",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="employee",
+				scope_id="staff.a@crm.vn",
+			)
+			self.assertTrue(dd_stf["ok"])
+			self.assertEqual(dd_stf["pagination"]["total"], 1)
+			with self.assertRaises(ForbiddenScope):
+				p3_reporting.get_employee_quality(
+					period_type="monthly", period_key="2026-10", employee="staff.other@crm.vn"
+				)
+
+			# Mode 2: P3 EXPLICITLY ENABLED via `frappe.conf`
+			frappe.conf = frappe._dict(
+				cskh_p3_enabled=True,
+				cskh_p3_reporting_enabled=True,
+				cskh_p3_export_enabled=True,
+				cskh_p3_sla_enabled=True,
+			)
+			_assert_p3_active_contract("enabled")
+
+			# Mode 3: P3 DISABLED via `frappe.conf` (and via DB `CSKH Policy.p3_reporting_enabled=0`),
+			# verified under BOTH direct Python AND simulated HTTP `frappe.local.request`!
+			prev_local_flags = getattr(frappe.local, "flags", None)
+			prev_local_req = getattr(frappe.local, "request", None)
+			frappe.local.flags = frappe._dict(in_test=True)
+			frappe.conf = frappe._dict(cskh_p3_enabled=False, cskh_p3_reporting_enabled=False)
+			try:
+				self._as_user("bod@crm.vn")
+				# RBAC denial on drilldown & detailed CSV MUST STILL return `403 ForbiddenScope` even when P3 is disabled!
+				for api_mod in (p3_reporting, reporting_alias):
+					with self.assertRaises(ForbiddenScope):
+						api_mod.get_metric_drilldown(
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							include_pii=0,
+						)
+					with self.assertRaises(ForbiddenScope):
+						api_mod.request_export(
+							report_type="metric_drilldown",
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							include_pii=0,
+						)
+
+				# Aggregate read endpoints return `disabled_by_policy` in direct Python & raise `P3DisabledError` (503) over HTTP
+				frappe.local.request = None
+				eq_dis = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertFalse(eq_dis["reporting_enabled"])
+				self.assertEqual(eq_dis["status"], "disabled_by_policy")
+				opts_dis = reporting_alias.get_filter_options(period_type="monthly", period_key="2026-10")
+				self.assertFalse(opts_dis["reporting_enabled"])
+				self.assertEqual(opts_dis["status"], "disabled_by_policy")
+
+				frappe.local.request = frappe._dict(method="POST")
+				with self.assertRaises(P3DisabledError) as dis_http_ctx:
+					p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertEqual(dis_http_ctx.exception.http_status, 503)
+				with self.assertRaises(P3DisabledError):
+					reporting_alias.get_filter_options(period_type="monthly", period_key="2026-10")
+				with self.assertRaises(P3DisabledError):
+					p3_reporting.request_export(
+						report_type="executive_overview", period_type="monthly", period_key="2026-10"
+					)
+				with self.assertRaises(P3DisabledError):
+					p3_reporting.download_export(export_id=valid_postpatch_jid)
+				self.assertFalse(
+					p3_permissions.is_export_file_downloadable(valid_postpatch_jid, user="bod@crm.vn")
+				)
+
+				# Also verify DB `CSKH Policy.p3_reporting_enabled = 0` without `frappe.conf` overrides
+				frappe.conf = frappe._dict()
+				self.h.conn.execute("UPDATE `tabCSKH Policy` SET `p3_reporting_enabled` = 0")
+				frappe.local.request = None
+				eq_pol_dis = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertFalse(eq_pol_dis["reporting_enabled"])
+				self.assertEqual(eq_pol_dis["status"], "disabled_by_policy")
+				with self.assertRaises(ForbiddenScope):
+					p3_reporting.get_metric_drilldown(
+						metric_code="CONTACT_ATTEMPT_COUNT",
+						period_type="monthly",
+						period_key="2026-10",
+						include_pii=0,
+					)
+			finally:
+				self.h.conn.execute("UPDATE `tabCSKH Policy` SET `p3_reporting_enabled` = 1")
+				frappe.local.request = prev_local_req
+				frappe.local.flags = prev_local_flags
+				frappe.conf = frappe._dict()
 
 
 def test_phone_cell_parser_unit_cases() -> None:

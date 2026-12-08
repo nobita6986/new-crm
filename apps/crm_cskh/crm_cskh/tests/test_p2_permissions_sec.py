@@ -155,16 +155,28 @@ class TestP2PermissionsAndGenericApiGuards(P2TestCase):
 			lambda: workflow_api.list_attempts(work_item=wi_a),
 			lambda: workflow_api.list_followups(),
 			lambda: workflow_api.list_corrections(),
+			lambda: workflow_api.reconcile(),
 		):
 			with self.assertRaises(Forbidden):
 				blocked_fn()
 		with self.assertRaises(frappe.PermissionError):
 			frappe.get_list("CSKH Contact Attempt", pluck="name")
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH Work Item", pluck="name")
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH Assignment History", pluck="name")
 
-		# 5. `CRM Admin` reads both teams and settings
+		# S3: Leader & Staff are also denied `workflow.reconcile`; only CRM Admin / System allowed
+		for non_admin_u in (self.leader_a, self.staff_a):
+			frappe.set_user(non_admin_u)
+			with self.assertRaises(Forbidden):
+				workflow_api.reconcile()
+
+		# 5. `CRM Admin` reads both teams, settings & reconcile
 		frappe.set_user(self.admin_user)
 		adm_q = workflow_api.list_work_items(campaign=self.camp_a)
 		self.assertEqual(adm_q["total"], 1)
+		self.assertTrue(workflow_api.reconcile()["ok"])
 		self.assertGreaterEqual(settings_api.list_outcomes()["total"], 12)
 		frappe.set_user("Administrator")
 

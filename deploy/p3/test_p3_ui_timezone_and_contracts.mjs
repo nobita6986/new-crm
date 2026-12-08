@@ -546,6 +546,152 @@ if (!process.env.CSKH_P3_SUBPROCESS_TZ_CHECK) {
 	assert.ok(Math.abs(normSum - 86.47) <= 0.02, `Expected normalized sum ~86.47, got ${normSum}`)
 }
 
+// 7. P3 BOD anonymization, aggregate CSV export, and restricted detail/CSV gating
+{
+	const bodSb = loadP3Sandbox({
+		site: 'Asia/Ho_Chi_Minh',
+		user: '',
+		effective: 'Asia/Ho_Chi_Minh',
+		server_now_iso: '2026-12-08T10:00:00+07:00',
+	})
+	const { cskhP3Api: bodApi, cskhP3Widgets: bodW } = bodSb
+
+	assert.equal(bodApi.isBodAnonymizedMode(), true)
+	assert.equal(bodApi.canViewDrilldown(), false)
+	assert.equal(bodApi.canExportReportType('quality_overview'), true)
+	assert.equal(bodApi.canExportReportType('team_quality'), true)
+	assert.equal(bodApi.canExportReportType('employee_quality'), true)
+	assert.equal(bodApi.canExportReportType('campaign_quality'), true)
+	assert.equal(bodApi.canExportReportType('sla_operations'), false)
+	assert.equal(bodApi.canExportReportType('metric_drilldown'), false)
+	assert.equal(bodApi.canExportReportType('personal_scorecard'), false)
+
+	// Employee filter sanitization: BOD accepts CSKH-XXXXXXXX only, rejects raw email
+	assert.equal(bodApi.sanitizeEmployeeFilter('cskh-1a2b3c4d'), 'CSKH-1A2B3C4D')
+	assert.equal(bodApi.sanitizeEmployeeFilter('staff.a@crm.vn'), '')
+
+	// Metric card hides Drill down button for BOD even if metric.drillable = true & onDrilldown passed
+	const drillMetric = bodApi.normalizeMetric(
+		'FIRST_ATTEMPT_SLA_RATE',
+		{ value: 85, numerator: 17, denominator: 20, status: 'fresh', drilldown_supported: true },
+		{ scope: 'bod', pii_allowed: false }
+	)
+	const bodCard = bodW.renderMetricCard(drillMetric, {
+		meta: { scope: 'bod', pii_allowed: false },
+		onDrilldown: () => {
+			throw new Error('BOD must never drill down')
+		},
+	})
+	const findAllNodes = (node, pred, out = []) => {
+		if (!node || typeof node !== 'object') return out
+		if (pred(node)) out.push(node)
+		for (const ch of node.children || []) findAllNodes(ch, pred, out)
+		return out
+	}
+	assert.equal(
+		findAllNodes(bodCard, (n) => n.attributes && n.attributes['data-drilldown-metric']).length,
+		0
+	)
+
+	// getSlaOperations for BOD calls ONLY get_executive_overview (0 drilldown / 0 sla.list_obligations)
+	bodSb.fetchCalls.length = 0
+	const bodSla = await bodApi.getSlaOperations({
+		period_type: 'monthly',
+		anchor: '2026-12',
+		obligation_type: 'FIRST_ATTEMPT',
+		sla_status: 'breached_open',
+	})
+	assert.equal(bodSla.detail_restricted, true)
+	assert.equal(bodSla.rows.length, 0)
+	assert.equal(bodSb.fetchCalls.length, 1)
+	assert.ok(String(bodSb.fetchCalls[0].url).includes('get_executive_overview'))
+	assert.ok(!String(bodSb.fetchCalls[0].url).includes('get_metric_drilldown'))
+	assert.ok(!String(bodSb.fetchCalls[0].url).includes('list_obligations'))
+
+	// drilldownMetric & detail export fail closed client-side with ZERO HTTP calls (0 background 403s)
+	bodSb.fetchCalls.length = 0
+	await assert.rejects(
+		() => bodApi.drilldownMetric({ metric_key: 'FIRST_ATTEMPT_SLA_RATE' }),
+		(err) => err && err.code === 'FORBIDDEN_SCOPE'
+	)
+	await assert.rejects(
+		() => bodApi.createExport({ report_key: 'sla_operations', purpose: 'audit' }),
+		(err) => err && err.code === 'FORBIDDEN_SCOPE'
+	)
+	assert.equal(bodSb.fetchCalls.length, 0)
+
+	// Aggregate employee_quality CSV export works for BOD with CSKH-XXXXXXXX scope & include_pii=0
+	bodSb.fetch = async (url, init) => {
+		bodSb.fetchCalls.push({ url, init })
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				message: {
+					ok: true,
+					export_id: 'EXP-BOD-001',
+					status: 'completed',
+					row_count: 1,
+					download_endpoint: '/api/method/crm_cskh.api.p3_reporting.download_export?export_id=EXP-BOD-001',
+				},
+			}),
+		}
+	}
+	const expJob = await bodApi.createExport({
+		report_key: 'employee_quality',
+		export_format: 'csv',
+		purpose: 'BOD aggregate review',
+		filters: { period_type: 'monthly', anchor: '2026-12', employee: 'cskh-1a2b3c4d' },
+	})
+	assert.equal(expJob.export_id, 'EXP-BOD-001')
+	assert.equal(bodSb.fetchCalls.length, 1)
+	const reqBody = JSON.parse(bodSb.fetchCalls[0].init.body)
+	assert.equal(reqBody.report_type, 'employee_quality')
+	assert.equal(reqBody.scope_type, 'employee')
+	assert.equal(reqBody.scope_id, 'CSKH-1A2B3C4D')
+	assert.equal(reqBody.employee, 'CSKH-1A2B3C4D')
+	assert.equal(reqBody.include_pii, 0)
+
+	// Sales Manager retains full team-scoped drilldown & detail CSV export
+	const mgrSb = loadP3Sandbox({
+		site: 'Asia/Ho_Chi_Minh',
+		user: '',
+		effective: 'Asia/Ho_Chi_Minh',
+		server_now_iso: '2026-12-08T10:00:00+07:00',
+	})
+	mgrSb.window.cskhUser = 'leader.nam@crm.vn'
+	mgrSb.window.cskhCapabilities = {
+		admin: false,
+		bod: false,
+		leader: true,
+		staff: false,
+		leader_root_team: 'NODE-NORTH',
+		pii: true,
+		p3_enabled: true,
+		qa_enabled: false,
+		can_recompute_kpi: false,
+		can_waive_sla: false,
+		can_export_report: true,
+	}
+	assert.equal(mgrSb.cskhP3Api.isBodAnonymizedMode(), false)
+	assert.equal(mgrSb.cskhP3Api.canViewDrilldown(), true)
+	assert.equal(mgrSb.cskhP3Api.canExportReportType('sla_operations'), true)
+	assert.equal(mgrSb.cskhP3Api.sanitizeEmployeeFilter('staff.a@crm.vn'), 'staff.a@crm.vn')
+	assert.equal(mgrSb.cskhP3Api.sanitizeEmployeeFilter('CSKH-1A2B3C4D'), '')
+	const mgrCard = mgrSb.cskhP3Widgets.renderMetricCard(
+		mgrSb.cskhP3Api.normalizeMetric(
+			'FIRST_ATTEMPT_SLA_RATE',
+			{ value: 85, numerator: 17, denominator: 20, status: 'fresh', drilldown_supported: true },
+			{ scope: 'team_leader', pii_allowed: true }
+		),
+		{ meta: { scope: 'team_leader', pii_allowed: true }, onDrilldown: () => {} }
+	)
+	assert.equal(
+		findAllNodes(mgrCard, (n) => n.attributes && n.attributes['data-drilldown-metric']).length,
+		1
+	)
+}
+
 if (!process.env.CSKH_P3_SUBPROCESS_TZ_CHECK) {
 	console.log('P3 UI timezone, N/A, provisional ranking & safe-DOM suite: ALL CHECKS PASSED.')
 }

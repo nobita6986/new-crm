@@ -257,11 +257,13 @@ class TestP3ReportingAndSecurity(P3TestCase):
 		overview = p3_reporting.get_executive_overview(period_type="monthly", period_key=month_key)
 		teams = p3_reporting.get_team_comparison(period_type="monthly", period_key=month_key)
 		emps = p3_reporting.get_employee_quality(period_type="monthly", period_key=month_key)
+		opts = p3_reporting.get_filter_options(period_type="monthly", period_key=month_key)
 		camps = p3_reporting.get_campaign_quality(period_type="monthly", period_key=month_key)
 		run_status = p3_reporting.get_run_status(run_id=overview["freshness"]["run_id"])
 
 		self.assertTrue(overview["ok"])
 		self.assertFalse(overview["actor_scope"]["pii_allowed"])
+		self.assertFalse(overview["actor_scope"]["drilldown_allowed"])
 		self.assertEqual(overview["scope"]["scope_id"], COMPANY_SCOPE_ID)
 		self.assertGreaterEqual(overview["metrics"]["CONTACT_ATTEMPT_COUNT"]["value"], 3)
 		self.assertEqual(overview["metrics"]["QA_PASS_RATE"]["status"], "disabled")
@@ -272,47 +274,133 @@ class TestP3ReportingAndSecurity(P3TestCase):
 		self.assertEqual(overview["attempt_breakdown"]["self_reported"], 2)
 		self.assertGreaterEqual(len(teams["rows"]), 2)
 		self.assertGreaterEqual(len(emps["rows"]), 2)
+		self.assertFalse(emps["allow_pii"])
+		self.assertTrue(emps["pii_redacted"])
+		for row in emps["rows"]:
+			self.assertTrue(row["is_anonymized"])
+			self.assertTrue(str(row["employee_id"]).startswith("CSKH-"))
+			self.assertTrue(str(row["employee_name"]).startswith("Nhân sự CSKH-"))
+			self.assertNotIn("@", str(row["employee_id"]))
+			self.assertNotIn("@", str(row["employee_name"]))
+		for opt_e in opts["employees"]:
+			self.assertTrue(opt_e["is_anonymized"])
+			self.assertTrue(str(opt_e["employee_id"]).startswith("CSKH-"))
+			self.assertTrue(str(opt_e["label"]).startswith("Nhân sự CSKH-"))
 		self.assertGreaterEqual(len(camps["rows"]), 2)
 		self.assertTrue(run_status["ok"])
 
-		# Anonymized drill-down (`include_pii=0` / omitted) returns rows with `0` customer PII
-		anon_drill = p3_reporting.get_metric_drilldown(
-			metric_code="CONTACT_ATTEMPT_COUNT",
+		combined_json = json.dumps([overview, teams, emps, opts, camps], ensure_ascii=False)
+		for secret in (
+			lead_a,
+			lead_c,
+			phone_a,
+			phone_c,
+			self.staff_a,
+			self.staff_c,
+			"Khách P2 Giả Lập",
+			"gói dịch vụ VIP",
+		):
+			self.assertNotIn(secret, combined_json)
+
+		# S4: BOD is completely blocked on `get_metric_drilldown` (regardless of `include_pii`) and detailed CSV export
+		# across BOTH primary (`p3_reporting.*`) AND alias (`reporting.*`)!
+		with self.assertRaises(ForbiddenScope):
+			p3_reporting.get_my_scorecard(period_type="monthly", period_key=month_key)
+		for api_mod in (p3_reporting, reporting_alias):
+			for pii_arg in (None, 0, 1):
+				with self.assertRaises(ForbiddenScope):
+					api_mod.get_metric_drilldown(
+						metric_code="CONTACT_ATTEMPT_COUNT",
+						period_type="monthly",
+						period_key=month_key,
+						scope_type="company",
+						include_pii=pii_arg,
+					)
+			for pii_arg in (None, 0, 1):
+				with self.assertRaises(ForbiddenScope):
+					api_mod.request_export(
+						report_type="metric_drilldown",
+						metric_code="CONTACT_ATTEMPT_COUNT",
+						period_type="monthly",
+						period_key=month_key,
+						include_pii=pii_arg,
+					)
+
+		# S4: Aggregate `employee_quality` CSV export remains allowed for BOD and outputs clean anonymized rows
+		emp_exp = p3_reporting.request_export(
+			report_type="employee_quality",
 			period_type="monthly",
 			period_key=month_key,
 			scope_type="company",
-			page_size=100,
 		)
-		self.assertGreaterEqual(anon_drill["pagination"]["total"], 3)
-		for row in anon_drill["rows"]:
-			self.assertEqual(row["lead"], "REDACTED")
-			self.assertIsNone(row["customer_name"])
-			self.assertIsNone(row["phone"])
-			self.assertIsNone(row["note_excerpt"])
-			self.assertTrue(row["pii_redacted"])
+		frappe.set_user("Administrator")
+		p3_export.execute_export_job_now(emp_exp["export_id"])
+		frappe.set_user(self.bod_user)
+		self.assertTrue(is_export_file_downloadable(emp_exp["export_id"], user=self.bod_user))
+		frappe.local.response = frappe._dict()
+		dl_ok = p3_reporting.download_export(export_id=emp_exp["export_id"])
+		self.assertTrue(dl_ok["ok"])
+		csv_text = frappe.local.response["filecontent"].decode("utf-8")
+		self.assertIn("CSKH-", csv_text)
+		self.assertNotIn(self.staff_a, csv_text)
+		self.assertNotIn(self.staff_c, csv_text)
 
-		combined_json = json.dumps([overview, teams, emps, camps, anon_drill], ensure_ascii=False)
-		for secret in (lead_a, lead_c, phone_a, phone_c, "Khách P2 Giả Lập", "gói dịch vụ VIP"):
-			self.assertNotIn(secret, combined_json)
+		# S4: Pre-patch BOD `metric_drilldown` & pre-patch un-anonymized `employee_quality` export jobs MUST be blocked on re-download!
+		frappe.set_user("Administrator")
+		from crm_cskh.p3_models import authorized_export_write
 
-		# Explicit PII request or personal scorecard -> `403 ForbiddenScope` (`S09`, `S10`)
-		with self.assertRaises(ForbiddenScope):
-			p3_reporting.get_my_scorecard(period_type="monthly", period_key=month_key)
-		with self.assertRaises(ForbiddenScope):
-			p3_reporting.get_metric_drilldown(
-				metric_code="CONTACT_ATTEMPT_COUNT",
-				period_type="monthly",
-				period_key=month_key,
-				include_pii=1,
-			)
-		with self.assertRaises(ForbiddenScope):
-			p3_reporting.request_export(
-				report_type="metric_drilldown",
-				metric_code="CONTACT_ATTEMPT_COUNT",
-				period_type="monthly",
-				period_key=month_key,
-				include_pii=1,
-			)
+		with authorized_export_write():
+			legacy_dd_job = frappe.get_doc(
+				{
+					"doctype": "CSKH Export Job",
+					"report_type": "metric_drilldown",
+					"period_type": "monthly",
+					"period_key": month_key,
+					"from_date": f"{month_key}-01",
+					"to_date": f"{month_key}-28",
+					"scope_type": "company",
+					"scope_id": COMPANY_SCOPE_ID,
+					"metric_code": "CONTACT_ATTEMPT_COUNT",
+					"export_format": "csv",
+					"includes_pii": 0,
+					"requested_by": self.bod_user,
+					"status": "completed",
+					"row_count": 1,
+					"requested_at": now_datetime(),
+					"completed_at": now_datetime(),
+					"expires_at": add_to_date(now_datetime(), seconds=3600),
+					"filter_payload_json": json.dumps({"report_type": "metric_drilldown"}),
+				}
+			).insert(ignore_permissions=True)
+			legacy_eq_job = frappe.get_doc(
+				{
+					"doctype": "CSKH Export Job",
+					"report_type": "employee_quality",
+					"period_type": "monthly",
+					"period_key": month_key,
+					"from_date": f"{month_key}-01",
+					"to_date": f"{month_key}-28",
+					"scope_type": "company",
+					"scope_id": COMPANY_SCOPE_ID,
+					"export_format": "csv",
+					"includes_pii": 0,
+					"requested_by": self.bod_user,
+					"status": "completed",
+					"row_count": 1,
+					"requested_at": now_datetime(),
+					"completed_at": now_datetime(),
+					"expires_at": add_to_date(now_datetime(), seconds=3600),
+					"filter_payload_json": json.dumps({"report_type": "employee_quality"}),
+				}
+			).insert(ignore_permissions=True)
+		frappe.set_user(self.bod_user)
+		for legacy_jid in (legacy_dd_job.name, legacy_eq_job.name):
+			self.assertFalse(is_export_file_downloadable(legacy_jid, user=self.bod_user))
+			with self.assertRaises(ForbiddenScope):
+				p3_reporting.get_export_status(export_id=legacy_jid)
+			with self.assertRaises(ForbiddenScope):
+				reporting_alias.download_export(export_id=legacy_jid)
+			self.assertEqual(frappe.db.get_value("CSKH Export Job", legacy_jid, "status"), "revoked")
 
 		# Generic ORM / Desk list access to `CSKH SLA Obligation` & `CSKH QA Review` denied (`S09`)
 		with self.assertRaises(frappe.PermissionError):

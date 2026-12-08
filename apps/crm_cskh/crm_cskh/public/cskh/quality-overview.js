@@ -49,11 +49,21 @@
 	function renderSummarySection(data) {
 		cskh.clear(mainHost)
 
-		w.renderThreePillars(mainHost, data.metrics, {
-			onDrilldown: function (metric) {
-				w.openDrilldownModal(metric, filterBar.getState())
-			},
-		})
+		const canDrill = api.canViewDrilldown(data.meta)
+		const isAnonMode = api.isBodAnonymizedMode(data.meta)
+
+		w.renderThreePillars(
+			mainHost,
+			data.metrics,
+			canDrill
+				? {
+						meta: data.meta,
+						onDrilldown: function (metric) {
+							w.openDrilldownModal(metric, filterBar.getState())
+						},
+					}
+				: { meta: data.meta }
+		)
 
 		const cols = el('div', { class: 'cskh-two-col' })
 
@@ -137,15 +147,19 @@
 							{},
 							data.teams_summary.map(function (row) {
 								const rawTeam = row.team || row.team_id || ''
+								const resolvedTeam =
+									row.team_label ||
+									row.team_name ||
+									api.resolveTeamLabel(rawTeam) ||
+									rawTeam ||
+									''
 								const teamName =
 									rawTeam === 'historical_attribution_unknown' ||
 									rawTeam === '__unattributed_historical_team__'
 										? t('Historical attribution unknown')
-										: row.team_label ||
-											row.team_name ||
-											api.resolveTeamLabel(rawTeam) ||
-											rawTeam ||
-											'—'
+										: (isAnonMode
+												? api.sanitizeSafeLabel(resolvedTeam, true)
+												: resolvedTeam) || '—'
 								return el('tr', { 'data-team': rawTeam }, [
 									el('td', { text: teamName }),
 									el('td', { class: 'num', text: w.formatInlineRateCell(row.assigned_intervals, 'count') }),

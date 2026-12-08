@@ -1733,3 +1733,7 @@ Time,Thời gian
 Anonymous staff code,Mã nhân sự ẩn danh
 Breakdown by anonymous staff code,Phân bổ theo mã nhân sự ẩn danh
 Displays anonymous staff codes (0 PII) consistent with Overview; original names and emails are hidden.,Hiển thị mã nhân sự ẩn danh (0 PII) nhất quán với Trang Tổng Quan; không hiển thị họ tên hay email gốc.
+"BOD aggregate-only mode: per-record SLA obligation details, metric drill-down, and detail CSV export are restricted by authorization policy. Use aggregate reports to view metrics and download aggregate CSV.","Chế độ tổng hợp dành cho Ban Giám đốc: chi tiết nghĩa vụ SLA từng hồ sơ, xem chi tiết chỉ số và tải CSV chi tiết bị giới hạn theo phân quyền. Vui lòng xem số liệu tổng hợp và tải CSV tổng hợp tại các báo cáo tổng hợp."
+"Aggregate CSV export (0 PII, anonymous staff codes where applicable). Detail CSV export is restricted for BOD.","Xuất CSV tổng hợp (0 PII, dùng mã nhân sự ẩn danh khi hiển thị theo nhân viên). Thao tác tải CSV chi tiết bị giới hạn quyền đối với Ban Giám đốc."
+Detail drill-down is restricted by your role authorization policy.,Thao tác xem chi tiết từng hồ sơ bị giới hạn theo phân quyền vai trò của bạn.
+Detail CSV export is restricted by your role authorization policy.,Thao tác tải CSV chi tiết bị giới hạn theo phân quyền vai trò của bạn.

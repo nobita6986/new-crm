@@ -258,12 +258,9 @@ class TestUiP1Endpoints(P1TestCase):
 			ownership_ui.assignees()
 
 		frappe.set_user(self.bod_user)
-		bod_res = ownership_ui.assigned_list(page=1, page_size=100)
-		self.assertFalse(bod_res["can_manage"])
-		self.assertGreaterEqual(len(bod_res["items"]), 1)
-		for row in bod_res["items"]:
-			self.assertIsNone(row["phone"])
-			self.assertEqual(row["display_name"], "")
+		# S1: BOD Viewer is blocked at server on ownership_ui.assigned_list & assignees
+		with self.assertRaises(Forbidden):
+			ownership_ui.assigned_list(page=1, page_size=100)
 		with self.assertRaises(Forbidden):
 			ownership_ui.assignees()
 
@@ -1025,11 +1022,9 @@ class TestUiP1Endpoints(P1TestCase):
 			campaigns_api.rules(campaign=self.campaign_a)
 
 		frappe.set_user(self.bod_user)
-		bod_rules_shared = campaigns_api.rules(campaign=campaign_shared)
-		self.assertEqual(
-			{r["user"] for r in bod_rules_shared["eligible"]},
-			{self.staff_a, self.staff_c},
-		)
+		# M4-03-RESIDUAL-B4: BOD Viewer is blocked on campaigns.rules at server
+		with self.assertRaises(Forbidden):
+			campaigns_api.rules(campaign=campaign_shared)
 		bod_runs = run_history.runs(campaign=campaign_shared)
 		self.assertTrue(bod_runs["can_lookup"])
 		self.assertFalse(bod_runs["can_distribute"])
@@ -1044,14 +1039,11 @@ class TestUiP1Endpoints(P1TestCase):
 		self.assertNotIn(self.staff_a, json.dumps(bod_lookup, default=str))
 		self.assertNotIn(self.staff_c, json.dumps(bod_lookup, default=str))
 
-		bod_assigned = ownership_ui.assigned_list()
-		self.assertEqual(bod_assigned["scope"], "all")
-		self.assertFalse(bod_assigned["can_manage"])
-		for row in bod_assigned["items"]:
-			self.assertEqual(row["display_name"], "")
-			self.assertIsNone(row["phone"])
-		bod_hist = ownership_api.history(work_item=wi_shared_a)
-		self.assertGreaterEqual(bod_hist["total"], 2)
+		# S1-S2: BOD Viewer is blocked at server on ownership_ui.assigned_list & ownership.history
+		with self.assertRaises(Forbidden):
+			ownership_ui.assigned_list()
+		with self.assertRaises(Forbidden):
+			ownership_api.history(work_item=wi_shared_a)
 
 		# 3. Backend pool endpoints (`customers.customer_pool`, `customers.pool_list`) match `pool_ui.list`
 		#    on L-23 cross-team authorization and L-26 400 INVALID_REQUEST validation (L-27):

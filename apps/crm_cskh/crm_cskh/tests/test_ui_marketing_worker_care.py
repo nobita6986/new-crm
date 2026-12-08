@@ -5389,6 +5389,525 @@ async function runScenario(mode) {
 		self.assertIn("staff.b@crm.vn NODE-NORTH 4 5 1 1 21 14 2 0", mgr["rowsText"][1])
 		self.assertNotIn("CSKH-", mgr["tableText"])
 
+	def test_p3_bod_anonymized_aggregate_and_detail_gating_runtime(self):
+		"""Verify P3 UI across all 5 management screens for BOD (0-PII, anonymous filter, aggregate CSV, 0 403s) vs Sales Manager."""
+		import json
+		import shutil
+		import subprocess
+
+		root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+		public_dir = os.path.join(root, "public", "cskh")
+		www_dir = os.path.join(root, "www", "cskh")
+
+		with open(os.path.join(www_dir, "sla-operations.html"), encoding="utf-8") as fh:
+			sla_html = fh.read()
+		self.assertIn(
+			'cskh_capabilities.get("can_export_report") and cskh_capabilities.get("pii")',
+			sla_html,
+		)
+
+		node_bin = shutil.which("node")
+		if not node_bin:
+			self.skipTest("node runtime unavailable")
+
+		vm_script = r"""
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const pubDir = process.argv[1];
+const readJs = (name) => fs.readFileSync(path.join(pubDir, name), 'utf8');
+
+function makeEl(tag, attrs, children) {
+  const node = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    attributes: {},
+    style: {},
+    children: [],
+    childNodes: [],
+    listeners: {},
+    hidden: false,
+    disabled: false,
+    checked: false,
+    value: '',
+    textContent: '',
+    parentNode: null,
+    get firstChild() { return this.childNodes[0] || null; },
+    setAttribute(k, v) { this.attributes[k] = String(v); if (k === 'id') this.id = String(v); if (k === 'value') this.value = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+    appendChild(ch) {
+      if (ch == null) return ch;
+      if (typeof ch === 'string') {
+        const tn = { nodeType: 3, textContent: ch, allText: () => ch };
+        this.children.push(tn);
+        this.childNodes.push(tn);
+        return tn;
+      }
+      ch.parentNode = this;
+      this.children.push(ch);
+      this.childNodes.push(ch);
+      return ch;
+    },
+    removeChild(ch) {
+      const idx = this.childNodes.indexOf(ch);
+      if (idx >= 0) { this.childNodes.splice(idx, 1); this.children.splice(idx, 1); }
+    },
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    trigger(ev, payload) {
+      if (typeof this['on' + ev] === 'function') this['on' + ev](payload || { target: this });
+      for (const fn of this.listeners[ev] || []) fn(payload || { target: this });
+    },
+    allText() {
+      const parts = [];
+      if (this.textContent) parts.push(this.textContent);
+      for (const ch of this.children) {
+        if (ch && typeof ch.allText === 'function') parts.push(ch.allText());
+        else if (ch && ch.textContent) parts.push(ch.textContent);
+      }
+      return parts.join(' ').replace(/\s+/g, ' ').trim();
+    },
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const ch of this.children) {
+        if (ch && typeof ch.findAll === 'function') ch.findAll(pred, out);
+      }
+      return out;
+    },
+  };
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'text') node.textContent = String(v ?? '');
+    else if (k === 'value') node.value = String(v ?? '');
+    else if (k === 'hidden') node.hidden = !!v;
+    else if (k === 'checked') node.checked = !!v;
+    else if (k === 'disabled') node.disabled = !!v;
+    else if (k.startsWith('on') && typeof v === 'function') node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  for (const ch of children || []) {
+    if (ch !== null && ch !== undefined) node.appendChild(ch);
+  }
+  return node;
+}
+
+const VI = {
+  'Anonymous staff code': 'Mã nhân sự ẩn danh',
+  'Employee': 'Nhân viên marketing',
+  'Drill down': 'Truy vết',
+  'Actions': 'Thao tác',
+  'Export report': 'Xuất báo cáo',
+  'Team at event': 'Đội nhóm tại thời điểm sự kiện',
+  'BOD aggregate-only mode: per-record SLA obligation details, metric drill-down, and detail CSV export are restricted by authorization policy. Use aggregate reports to view metrics and download aggregate CSV.':
+    'Chế độ tổng hợp dành cho Ban Giám đốc: chi tiết nghĩa vụ SLA từng hồ sơ, xem chi tiết chỉ số và tải CSV chi tiết bị giới hạn theo phân quyền.',
+  'Displays anonymous staff codes (0 PII) consistent with Overview; original names and emails are hidden.':
+    'Hiển thị mã nhân sự ẩn danh (0 PII) nhất quán với Trang Tổng Quan; không hiển thị họ tên hay email gốc.',
+};
+
+async function runPage(pageJs, role, urlSearch) {
+  const isBod = role === 'bod';
+  const calls = [];
+  const byId = {};
+  for (const id of [
+    'p3-banners', 'p3-filter-host', 'p3-watermark-host', 'p3-state-alert',
+    'p3-main-content', 'p3-modal-host', 'p3-btn-export', 'p3-btn-revisions',
+  ]) {
+    byId[id] = makeEl(id.startsWith('p3-btn-') ? 'button' : 'div', { id });
+  }
+  if (isBod && pageJs === 'sla-operations.js') {
+    delete byId['p3-btn-export'];
+  }
+
+  const metricSample = {
+    FIRST_ATTEMPT_SLA_RATE: {
+      metric_code: 'FIRST_ATTEMPT_SLA_RATE',
+      label_vi: 'Tỷ lệ liên hệ đầu tiên đúng hạn',
+      value: isBod ? 88.0 : 90.0,
+      numerator: isBod ? 44 : 18,
+      denominator: isBod ? 50 : 20,
+      unit: 'percent',
+      status: 'fresh',
+      drilldown_supported: true,
+    },
+    CONNECTED_RATE: {
+      metric_code: 'CONNECTED_RATE',
+      label_vi: 'Tỷ lệ kết nối',
+      value: 75.0,
+      numerator: 15,
+      denominator: 20,
+      unit: 'percent',
+      status: 'fresh',
+      drilldown_supported: true,
+    },
+    PROCESS_SCORE: {
+      metric_code: 'PROCESS_SCORE',
+      label_vi: 'Điểm tuân thủ quy trình',
+      value: 86.5,
+      numerator: 73.5,
+      denominator: 85,
+      unit: 'score_100',
+      status: 'provisional',
+      valid_weight: 85,
+      drilldown_supported: false,
+    },
+  };
+
+  const bodEmployees = [
+    {
+      employee_id: 'CSKH-1A2B3C4D',
+      employee_name: 'Nhân sự CSKH-1A2B3C4D',
+      is_anonymized: true,
+      team_id: null,
+      team_name: null,
+      intervals_count: 20,
+      work_items_touched: 18,
+      attempt_breakdown: { attempted: 32, connected: 22, verified: 0 },
+      metrics: {
+        PROCESS_SCORE: { value: 91.0, status: 'provisional', valid_weight: 85 },
+        FIRST_ATTEMPT_SLA_RATE: { value: 90.0, numerator: 18, denominator: 20, unit: 'percent', status: 'fresh' },
+        CONNECTED_RATE: { value: 75.0, numerator: 15, denominator: 20, unit: 'percent', status: 'fresh' },
+      },
+    },
+    {
+      employee_id: 'CSKH-5E6F7A8B',
+      employee_name: 'Nhân sự CSKH-5E6F7A8B',
+      is_anonymized: true,
+      team_id: null,
+      team_name: null,
+      intervals_count: 14,
+      work_items_touched: 12,
+      attempt_breakdown: { attempted: 21, connected: 14, verified: 0 },
+      metrics: {
+        PROCESS_SCORE: { value: 84.0, status: 'provisional', valid_weight: 85 },
+        FIRST_ATTEMPT_SLA_RATE: { value: 85.0, numerator: 17, denominator: 20, unit: 'percent', status: 'fresh' },
+        CONNECTED_RATE: { value: 70.0, numerator: 14, denominator: 20, unit: 'percent', status: 'fresh' },
+      },
+    },
+  ];
+  const mgrEmployees = [
+    {
+      employee_id: 'staff.a@crm.vn',
+      employee_name: 'Nguyễn Thị Lan',
+      is_anonymized: false,
+      team_id: 'NODE-NORTH',
+      team_name: 'Khu vực Miền Bắc',
+      intervals_count: 20,
+      work_items_touched: 18,
+      attempt_breakdown: { attempted: 32, connected: 22, verified: 0 },
+      metrics: {
+        PROCESS_SCORE: { value: 91.0, status: 'provisional', valid_weight: 85 },
+        FIRST_ATTEMPT_SLA_RATE: { value: 90.0, numerator: 18, denominator: 20, unit: 'percent', status: 'fresh' },
+        CONNECTED_RATE: { value: 75.0, numerator: 15, denominator: 20, unit: 'percent', status: 'fresh' },
+      },
+    },
+  ];
+
+  const sandbox = {
+    console, Intl, Date, Math, Number, String, Boolean, Array, Object, RegExp, JSON, Error, Promise,
+    URLSearchParams, encodeURIComponent, setTimeout, clearTimeout,
+    performance: { now: () => 1000 },
+    crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
+    navigator: {},
+    location: { search: urlSearch || '' },
+    document: {
+      querySelector: () => null,
+      getElementById: (id) => {
+        if (byId[id]) return byId[id];
+        for (const root of Object.values(byId)) {
+          const found = root.findAll((n) => n.id === id || n.getAttribute('id') === id);
+          if (found.length) return found[0];
+        }
+        return null;
+      },
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text ?? ''), allText: () => String(text ?? '') }),
+    },
+    fetch: async (url, init) => {
+      const u = new URL(String(url), 'http://127.0.0.1');
+      const ep = u.pathname.replace(/^\/api\/method\//, '');
+      const params = Object.fromEntries(u.searchParams.entries());
+      let body = null;
+      if (init && init.body) {
+        try { body = JSON.parse(init.body); } catch (_e) { body = init.body; }
+      }
+      calls.push({ method: (init && init.method) || 'GET', ep, params, body });
+      const actorScope = {
+        user: isBod ? 'bod.viewer@crm.vn' : 'leader.nam@crm.vn',
+        role_profile: isBod ? 'bod' : 'team_leader',
+        pii_allowed: !isBod,
+        drilldown_allowed: !isBod,
+        detail_export_allowed: !isBod,
+        qa_enabled: false,
+      };
+      const envelope = {
+        ok: true,
+        allow_pii: !isBod,
+        pii_redacted: isBod,
+        actor_scope: actorScope,
+        period: { period_type: 'monthly', period_key: '2026-12', from_date: '2026-12-01', to_date: '2026-12-31', timezone: 'Asia/Ho_Chi_Minh' },
+        freshness: { run_id: 'RUN-001', snapshot_status: 'fresh', as_of: '2026-12-08T13:00:00+07:00', source_watermark: '2026-12-08T12:55:00+07:00', metric_version: 'cskh-metrics-v2' },
+        policy_notice: { config_stage: 'DEV_CONFIGURABLE', production_approved: false },
+      };
+
+      if (isBod && (ep === 'crm_cskh.api.p3_reporting.get_metric_drilldown' || ep === 'crm_cskh.api.sla.list_obligations')) {
+        return { ok: false, status: 403, json: async () => ({ code: 'FORBIDDEN_SCOPE', message: 'Forbidden for BOD' }) };
+      }
+      if (ep === 'crm_cskh.api.p3_reporting.get_filter_options') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: Object.assign({}, envelope, {
+              campaigns: [{ value: 'CAMP-01', label: 'Chiến dịch KCN Bắc' }],
+              teams: isBod
+                ? [{ value: 'NODE-NORTH', label: 'Khu vực Miền Bắc' }, { value: 'NODE-SOUTH', label: 'Khu vực Miền Nam' }]
+                : [{ value: 'NODE-NORTH', label: 'Khu vực Miền Bắc' }],
+              employees: isBod
+                ? [
+                    { value: 'CSKH-1A2B3C4D', label: 'Nhân sự CSKH-1A2B3C4D', is_anonymized: true },
+                    { value: 'CSKH-5E6F7A8B', label: 'Nhân sự CSKH-5E6F7A8B', is_anonymized: true },
+                  ]
+                : [{ value: 'staff.a@crm.vn', label: 'Nguyễn Thị Lan', is_anonymized: false }],
+              lead_sources: [{ value: 'Facebook Ads', label: 'Facebook Ads' }],
+              revisions: [],
+            }),
+          }),
+        };
+      }
+      if (ep === 'crm_cskh.api.p3_reporting.get_executive_overview') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: Object.assign({}, envelope, {
+              metrics: metricSample,
+              teams_summary: [
+                { team_id: 'NODE-NORTH', team_name: 'Khu vực Miền Bắc', ownership_intervals_count: 20, metrics: metricSample },
+              ],
+              alerts: [],
+              trend_series: [{ period_label: '2026-12-08', first_touch_on_time_rate: 88.0 }],
+            }),
+          }),
+        };
+      }
+      if (ep === 'crm_cskh.api.p3_reporting.get_team_comparison') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: Object.assign({}, envelope, {
+              metrics: metricSample,
+              rows: [
+                { team_id: 'NODE-NORTH', team_name: 'Khu vực Miền Bắc', active_staff_count: 2, ownership_intervals_count: 20, metrics: metricSample },
+              ],
+              pagination: { page: 1, page_size: 20, total: 1 },
+            }),
+          }),
+        };
+      }
+      if (ep === 'crm_cskh.api.p3_reporting.get_employee_quality') {
+        const src = isBod ? bodEmployees : mgrEmployees;
+        const rows = params.employee ? src.filter((r) => r.employee_id === params.employee) : src;
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: Object.assign({}, envelope, { rows, pagination: { page: 1, page_size: 20, total: rows.length } }),
+          }),
+        };
+      }
+      if (ep === 'crm_cskh.api.p3_reporting.get_campaign_quality') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: Object.assign({}, envelope, {
+              rows: [
+                {
+                  campaign_id: 'CAMP-01', campaign_name: 'Chiến dịch KCN Bắc', lead_source: 'Facebook Ads',
+                  distinct_work_items: 12, ownership_intervals_count: 15, metrics: metricSample,
+                },
+              ],
+              pagination: { page: 1, page_size: 20, total: 1 },
+            }),
+          }),
+        };
+      }
+      if (ep === 'crm_cskh.api.sla.list_obligations') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: Object.assign({}, envelope, {
+              rows: [
+                {
+                  obligation_id: 'OB-001', work_item: 'WI-001', obligation_type: 'FIRST_ATTEMPT',
+                  owner_user: 'staff.a@crm.vn', team_id: 'NODE-NORTH', team_name: 'Khu vực Miền Bắc',
+                  customer_name: 'Trần Văn Công', phone: '0901234567', status: 'breached_open',
+                  effective_due_at: '2026-12-08T10:00:00+07:00',
+                },
+              ],
+              pagination: { page: 1, page_size: 20, total: 1 },
+            }),
+          }),
+        };
+      }
+      if (ep === 'crm_cskh.api.p3_reporting.request_export') {
+        if (isBod && body && (body.report_type === 'metric_drilldown' || Number(body.include_pii) === 1)) {
+          return { ok: false, status: 403, json: async () => ({ code: 'FORBIDDEN_SCOPE', message: 'Forbidden' }) };
+        }
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            message: {
+              ok: true, export_id: 'EXP-001', report_type: body.report_type, status: 'completed',
+              row_count: 1, download_endpoint: '/api/method/crm_cskh.api.p3_reporting.download_export?export_id=EXP-001',
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ message: Object.assign({}, envelope, { rows: [], pagination: { total: 0 } }) }) };
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.cskhTimezone = { site: 'Asia/Ho_Chi_Minh', user: '', effective: 'Asia/Ho_Chi_Minh', server_now_iso: '2026-12-08T13:00:00+07:00' };
+  sandbox.window.cskhUser = isBod ? 'bod.viewer@crm.vn' : 'leader.nam@crm.vn';
+  sandbox.window.cskhCapabilities = {
+    admin: false,
+    bod: isBod,
+    leader: !isBod,
+    staff: false,
+    leader_root_team: isBod ? '' : 'NODE-NORTH',
+    pii: !isBod,
+    p3_enabled: true,
+    qa_enabled: false,
+    can_recompute_kpi: false,
+    can_waive_sla: false,
+    can_export_report: true,
+  };
+  sandbox.window.cskhI18n = VI;
+  sandbox.window.cskhErrorTexts = {};
+  sandbox.window.frappe = { csrf_token: 'csrf-p3-test' };
+
+  vm.createContext(sandbox);
+  vm.runInContext(readJs('cskh.js'), sandbox, { filename: 'cskh.js' });
+  vm.runInContext(readJs('p3-api.js'), sandbox, { filename: 'p3-api.js' });
+  vm.runInContext(readJs('p3-widgets.js'), sandbox, { filename: 'p3-widgets.js' });
+  vm.runInContext(readJs(pageJs), sandbox, { filename: pageJs });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const mainText = byId['p3-main-content'].allText();
+  const filterText = byId['p3-filter-host'].allText();
+  const drillBtns = byId['p3-main-content'].findAll(
+    (n) => n.tagName === 'BUTTON' && (n.getAttribute('data-drilldown-metric') || n.getAttribute('data-drilldown-employee') || n.getAttribute('data-drilldown-campaign') || n.allText() === 'Truy vết')
+  );
+  const ths = byId['p3-main-content'].findAll((n) => n.tagName === 'TH').map((n) => n.allText());
+  const trs = byId['p3-main-content'].findAll((n) => n.tagName === 'TR' && n.parentNode && n.parentNode.tagName === 'TBODY');
+  const exportBtn = byId['p3-btn-export'] || null;
+  const empSelect = sandbox.document.getElementById('p3-filter-employee');
+
+  let filteredRowCount = null;
+  let exportReqBody = null;
+  if (pageJs === 'employee-quality.js' && empSelect) {
+    const pickVal = isBod ? 'CSKH-1A2B3C4D' : 'staff.a@crm.vn';
+    empSelect.value = pickVal;
+    empSelect.trigger('change', { target: empSelect });
+    await new Promise((r) => setTimeout(r, 40));
+    const afterTrs = byId['p3-main-content'].findAll((n) => n.tagName === 'TR' && n.parentNode && n.parentNode.tagName === 'TBODY');
+    filteredRowCount = afterTrs.length;
+  }
+  if (exportBtn && !exportBtn.hidden && pageJs === 'employee-quality.js') {
+    exportBtn.trigger('click');
+    const purposeInput = sandbox.document.getElementById('p3-export-purpose');
+    const submitBtn = sandbox.document.getElementById('p3-export-submit');
+    if (purposeInput && submitBtn) {
+      purposeInput.value = 'Kiểm tra xuất CSV P3';
+      submitBtn.trigger('click');
+      await new Promise((r) => setTimeout(r, 40));
+      const postCall = calls.find((c) => c.ep === 'crm_cskh.api.p3_reporting.request_export');
+      exportReqBody = postCall ? postCall.body : null;
+    }
+  }
+
+  return {
+    endpoints: calls.map((c) => c.ep),
+    drilldownBtnCount: drillBtns.length,
+    exportBtnVisible: Boolean(exportBtn && !exportBtn.hidden),
+    headers: ths,
+    rowCount: trs.length,
+    filteredRowCount,
+    dataEmployees: trs.map((tr) => tr.getAttribute('data-employee')).filter(Boolean),
+    empOptions: empSelect ? empSelect.children.map((o) => ({ value: o.value, text: o.allText() })) : null,
+    hasSlaTable: Boolean(sandbox.document.getElementById('p3-sla-table')),
+    hasBodRestrictedBanner: byId['p3-main-content'].findAll((n) => n.getAttribute('data-banner') === 'bod-sla-detail-restricted').length > 0,
+    mainText,
+    filterText,
+    exportReqBody,
+  };
+}
+
+(async () => {
+  const result = {
+    bod_overview: await runPage('quality-overview.js', 'bod'),
+    bod_team: await runPage('team-quality.js', 'bod'),
+    bod_employee: await runPage('employee-quality.js', 'bod', '?employee=staff.a@crm.vn'),
+    bod_campaign: await runPage('campaign-quality.js', 'bod'),
+    bod_sla: await runPage('sla-operations.js', 'bod'),
+    mgr_overview: await runPage('quality-overview.js', 'leader'),
+    mgr_employee: await runPage('employee-quality.js', 'leader'),
+    mgr_campaign: await runPage('campaign-quality.js', 'leader'),
+    mgr_sla: await runPage('sla-operations.js', 'leader'),
+  };
+  console.log(JSON.stringify(result));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", vm_script, public_dir],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+		# 1. BOD across all 5 management screens: 0 drilldown buttons, 0 forbidden API calls, 0 raw emails
+		for key in ("bod_overview", "bod_team", "bod_employee", "bod_campaign", "bod_sla"):
+			res = out[key]
+			self.assertEqual(res["drilldownBtnCount"], 0, f"{key} leaked drilldown buttons")
+			self.assertNotIn("crm_cskh.api.p3_reporting.get_metric_drilldown", res["endpoints"])
+			self.assertNotIn("crm_cskh.api.sla.list_obligations", res["endpoints"])
+			self.assertNotIn("@", res["mainText"], f"{key} leaked @ in main DOM")
+			self.assertNotIn("@", res["filterText"], f"{key} leaked @ in filter DOM")
+			self.assertNotIn("Nguyễn Thị Lan", res["mainText"])
+
+		# 2. BOD aggregate CSV export enabled on 4 aggregate screens, hidden on sla-operations (detail CSV)
+		for key in ("bod_overview", "bod_team", "bod_employee", "bod_campaign"):
+			self.assertTrue(out[key]["exportBtnVisible"], f"{key} must allow aggregate CSV export for BOD")
+		self.assertFalse(out["bod_sla"]["exportBtnVisible"])
+		self.assertFalse(out["bod_sla"]["hasSlaTable"])
+		self.assertTrue(out["bod_sla"]["hasBodRestrictedBanner"])
+
+		# 3. BOD /cskh/employee-quality: anonymous code dropdown, sanitized URL param, anonymous filter + CSV export
+		bod_emp = out["bod_employee"]
+		self.assertIn("Mã nhân sự ẩn danh", bod_emp["headers"])
+		self.assertNotIn("Thao tác", bod_emp["headers"])
+		self.assertEqual(bod_emp["rowCount"], 2)
+		self.assertEqual(bod_emp["filteredRowCount"], 1)
+		self.assertEqual(bod_emp["dataEmployees"], ["CSKH-1A2B3C4D", "CSKH-5E6F7A8B"])
+		self.assertEqual(
+			[o["value"] for o in bod_emp["empOptions"]],
+			["", "CSKH-1A2B3C4D", "CSKH-5E6F7A8B"],
+		)
+		self.assertEqual(bod_emp["exportReqBody"]["report_type"], "employee_quality")
+		self.assertEqual(bod_emp["exportReqBody"]["scope_type"], "employee")
+		self.assertEqual(bod_emp["exportReqBody"]["scope_id"], "CSKH-1A2B3C4D")
+		self.assertEqual(bod_emp["exportReqBody"]["include_pii"], 0)
+
+		# 4. Sales Manager keeps full team-scoped drilldowns, SLA table, and both aggregate & detail CSV export
+		self.assertGreater(out["mgr_overview"]["drilldownBtnCount"], 0)
+		self.assertGreater(out["mgr_employee"]["drilldownBtnCount"], 0)
+		self.assertIn("Nhân viên marketing", out["mgr_employee"]["headers"])
+		self.assertIn("Thao tác", out["mgr_employee"]["headers"])
+		self.assertEqual(out["mgr_employee"]["dataEmployees"], ["staff.a@crm.vn"])
+		self.assertIn("Nguyễn Thị Lan", out["mgr_employee"]["mainText"])
+		self.assertGreater(out["mgr_campaign"]["drilldownBtnCount"], 0)
+		self.assertTrue(out["mgr_sla"]["exportBtnVisible"])
+		self.assertTrue(out["mgr_sla"]["hasSlaTable"])
+		self.assertIn("crm_cskh.api.sla.list_obligations", out["mgr_sla"]["endpoints"])
+
 
 if __name__ == "__main__":
 	unittest.main()

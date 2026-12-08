@@ -415,6 +415,9 @@ window.cskhP3Widgets = (function () {
 			},
 			opts.initialState || {}
 		)
+		if (window.cskhP3Api && typeof window.cskhP3Api.sanitizeEmployeeFilter === 'function') {
+			state.employee = window.cskhP3Api.sanitizeEmployeeFilter(state.employee)
+		}
 
 		let filterLists = {
 			campaigns: [],
@@ -663,8 +666,25 @@ window.cskhP3Widgets = (function () {
 			}
 
 			if (opts.showTeam) {
+				const p3Api = window.cskhP3Api
+				const anonMode = Boolean(
+					p3Api && typeof p3Api.isBodAnonymizedMode === 'function' && p3Api.isBodAnonymizedMode()
+				)
+				const teamItems = (filterLists.teams || [])
+					.map(function (tm) {
+						if (!anonMode) return tm
+						const val = typeof tm === 'object' ? tm.value || tm.team_id || tm.name || '' : String(tm)
+						const rawLbl =
+							typeof tm === 'object' ? tm.label || tm.team_name || tm.full_name || val : String(tm)
+						const safeLbl =
+							p3Api && typeof p3Api.sanitizeSafeLabel === 'function'
+								? p3Api.sanitizeSafeLabel(rawLbl, true)
+								: rawLbl
+						return val && safeLbl ? { value: val, label: safeLbl } : null
+					})
+					.filter(Boolean)
 				controls.push(
-					buildSelect('p3-filter-team', t('Team'), state.team, filterLists.teams, t('All'), function (
+					buildSelect('p3-filter-team', t('Team'), state.team, teamItems, t('All'), function (
 						val
 					) {
 						state.team = val
@@ -674,15 +694,36 @@ window.cskhP3Widgets = (function () {
 			}
 
 			if (opts.showEmployee) {
+				const p3Api = window.cskhP3Api
+				const anonMode = Boolean(
+					p3Api && typeof p3Api.isBodAnonymizedMode === 'function' && p3Api.isBodAnonymizedMode()
+				)
+				const empItems = (filterLists.employees || [])
+					.map(function (em) {
+						if (p3Api && typeof p3Api.sanitizeEmployeeOption === 'function') {
+							return p3Api.sanitizeEmployeeOption(em, anonMode)
+						}
+						return em
+					})
+					.filter(Boolean)
+				const empFieldLabel = anonMode ? t('Anonymous staff code') : t('Employee')
+				const currentEmp =
+					p3Api && typeof p3Api.sanitizeEmployeeFilter === 'function'
+						? p3Api.sanitizeEmployeeFilter(state.employee)
+						: state.employee
+				state.employee = currentEmp
 				controls.push(
 					buildSelect(
 						'p3-filter-employee',
-						t('Employee'),
-						state.employee,
-						filterLists.employees,
+						empFieldLabel,
+						currentEmp,
+						empItems,
 						t('All'),
 						function (val) {
-							state.employee = val
+							state.employee =
+								p3Api && typeof p3Api.sanitizeEmployeeFilter === 'function'
+									? p3Api.sanitizeEmployeeFilter(val)
+									: val
 							emitChange()
 						}
 					)
@@ -841,6 +882,9 @@ window.cskhP3Widgets = (function () {
 			},
 			setState: function (patch) {
 				Object.assign(state, patch || {})
+				if (window.cskhP3Api && typeof window.cskhP3Api.sanitizeEmployeeFilter === 'function') {
+					state.employee = window.cskhP3Api.sanitizeEmployeeFilter(state.employee)
+				}
 				renderControls()
 			},
 		}
@@ -902,7 +946,12 @@ window.cskhP3Widgets = (function () {
 		})
 
 		const footButtons = [toggleBtn]
-		if (m.drillable && handlers && typeof handlers.onDrilldown === 'function') {
+		const p3Api = window.cskhP3Api
+		const canDrill =
+			!p3Api ||
+			typeof p3Api.canViewDrilldown !== 'function' ||
+			p3Api.canViewDrilldown((handlers && handlers.meta) || null)
+		if (m.drillable && canDrill && handlers && typeof handlers.onDrilldown === 'function') {
 			footButtons.push(
 				el('button', {
 					type: 'button',
@@ -1188,6 +1237,11 @@ window.cskhP3Widgets = (function () {
 	 * Reconciles e.g. `80 / 100` first-touch into `all (100)`, `met (80)`, `unmet (20)`, `excluded`.
 	 */
 	function openDrilldownModal(metric, baseFilters) {
+		const p3Api = window.cskhP3Api
+		if (p3Api && typeof p3Api.canViewDrilldown === 'function' && !p3Api.canViewDrilldown()) {
+			cskh.toast('warning', t('Detail drill-down is restricted by your role authorization policy.'))
+			return
+		}
 		const state = Object.assign({}, baseFilters || {}, {
 			metric_key: metric.key,
 			segment: 'all',
@@ -1477,6 +1531,18 @@ window.cskhP3Widgets = (function () {
 	 * Never synthesizes CSV/XLSX in browser; tracks server job, expiry & download URL.
 	 */
 	function openExportModal(reportKey, currentFilters) {
+		const p3Api = window.cskhP3Api
+		if (
+			p3Api &&
+			typeof p3Api.canExportReportType === 'function' &&
+			!p3Api.canExportReportType(reportKey)
+		) {
+			cskh.toast('warning', t('Detail CSV export is restricted by your role authorization policy.'))
+			return
+		}
+		const isBodAnon = Boolean(
+			p3Api && typeof p3Api.isBodAnonymizedMode === 'function' && p3Api.isBodAnonymizedMode()
+		)
 		const alertBox = el('div', {})
 		const jobsHost = el('div', { style: 'margin-top: 14px;' })
 		const formatSelect = el(
@@ -1623,7 +1689,11 @@ window.cskhP3Widgets = (function () {
 
 		mountModalShell(
 			t('Request authorized export'),
-			t('Export is generated and authorized on the server; client-side bulk export is disabled.'),
+			isBodAnon
+				? t(
+						'Aggregate CSV export (0 PII, anonymous staff codes where applicable). Detail CSV export is restricted for BOD.'
+					)
+				: t('Export is generated and authorized on the server; client-side bulk export is disabled.'),
 			[
 				alertBox,
 				el('div', { class: 'cskh-form-grid' }, [
@@ -1739,7 +1809,20 @@ window.cskhP3Widgets = (function () {
 										]),
 										el('td', { text: r.as_of ? cskh.formatDate(r.as_of) : '—' }),
 										el('td', { text: r.finished_at ? cskh.formatDate(r.finished_at) : '—' }),
-										el('td', { text: r.triggered_by || r.owner || '—' }),
+										el('td', {
+											text: (function () {
+												const p3Api = window.cskhP3Api
+												const rawBy = r.triggered_by || r.owner || ''
+												if (
+													p3Api &&
+													typeof p3Api.isBodAnonymizedMode === 'function' &&
+													p3Api.isBodAnonymizedMode()
+												) {
+													return p3Api.sanitizeSafeLabel(rawBy, true) || t('System / Automated')
+												}
+												return rawBy || '—'
+											})(),
+										}),
 										el('td', { text: r.delta_note || r.reason || '—' }),
 									])
 								})
@@ -1811,11 +1894,22 @@ window.cskhP3Widgets = (function () {
 	}
 
 	function bindHeaderActions(reportKey, getFiltersFn, onRefreshFn) {
+		const p3Api = window.cskhP3Api
 		const btnExport = document.getElementById('p3-btn-export')
 		if (btnExport) {
-			btnExport.addEventListener('click', function () {
-				openExportModal(reportKey, getFiltersFn())
-			})
+			const canExport =
+				!p3Api ||
+				typeof p3Api.canExportReportType !== 'function' ||
+				p3Api.canExportReportType(reportKey)
+			if (!canExport) {
+				btnExport.hidden = true
+				btnExport.setAttribute('aria-hidden', 'true')
+				btnExport.style.display = 'none'
+			} else {
+				btnExport.addEventListener('click', function () {
+					openExportModal(reportKey, getFiltersFn())
+				})
+			}
 		}
 		const btnRecompute = document.getElementById('p3-btn-recompute')
 		if (btnRecompute) {

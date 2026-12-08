@@ -324,6 +324,15 @@ class TestSecurityNegatives(P1TestCase):
 			limit=1,
 		)
 		self.assertTrue(event)
+		# S1-S2 Desk/REST alignment: BOD cannot read CSKH Assignment History or CSKH Work Item directly
+		self.assertFalse(
+			frappe.has_permission("CSKH Assignment History", "read", doc=event[0].name, user=self.bod_user)
+		)
+		self.assertFalse(frappe.has_permission("CSKH Work Item", "read", doc=self.item_a, user=self.bod_user))
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH Assignment History", filters={"work_item": self.item_a})
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH Work Item", filters={"name": self.item_a})
 		history_doc = frappe.get_doc("CSKH Assignment History", event[0].name)
 		history_doc.reason = "tampered"
 		with self.assertRaises(frappe.PermissionError):
