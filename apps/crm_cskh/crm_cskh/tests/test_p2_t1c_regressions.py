@@ -290,11 +290,12 @@ class TestP2T1cRegressions(P2TestCase):
 				guarded_reporting.reportview_get_list()
 
 		# Plane 5: Desk `getdoc`
-		frappe.response.pop("docs", None)
+		frappe.response["docs"] = []
 		with self.assertRaises(frappe.PermissionError):
 			getdoc("CSKH Assignment History", hist_close_name)
 		with self.assertRaises(frappe.PermissionError):
 			getdoc("CSKH Work Item", wi_cr)
+		self.assertEqual(frappe.response.get("docs"), [])
 		self.assertFalse(
 			frappe.has_permission("CSKH Assignment History", "read", doc=hist_close_name, user=self.bod_user)
 		)
@@ -572,6 +573,7 @@ class TestP2T1cRegressions(P2TestCase):
 		frappe.set_user(self.staff_a)
 		desk_tampered = frappe.get_doc("CRM Lead", lead_a).as_dict()
 		desk_tampered["cskh_do_not_contact"] = 1
+		frappe.response["docs"] = []
 		with self.assertRaises(frappe.PermissionError):
 			savedocs(json.dumps(desk_tampered, default=str), "Save")
 
@@ -632,6 +634,7 @@ class TestP2T1cRegressions(P2TestCase):
 		roundtrip_doc["first_name"] = "Khách Hợp Lệ Qua Desk"
 		with _simulated_json_request("PUT", f"/api/resource/CRM Lead/{lead_a}", roundtrip_doc):
 			enforce_lead_dnc_request_guard()
+		frappe.response["docs"] = []
 		savedocs(json.dumps(roundtrip_doc, default=str), "Save")
 		self.assertEqual(frappe.db.get_value("CRM Lead", lead_a, "first_name"), "Khách Hợp Lệ Qua Desk")
 
