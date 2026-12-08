@@ -350,6 +350,7 @@ TRANSLATIONS = {
 	"Skipped": "Bỏ qua",
 	"Requested by": "Người thực hiện",
 	"Time": "Thời gian",
+	"Anonymous staff code": "Mã nhân sự ẩn danh",
 }
 
 STRINGS = tuple(TRANSLATIONS)

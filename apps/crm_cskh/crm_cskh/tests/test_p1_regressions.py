@@ -980,10 +980,23 @@ class TestL10Capacity(P1TestCase):
 		self.make_rule(self.campaign, self.staff_a, weight=50, capacity=0)
 		lead = self.make_canonical_lead()
 		self.make_work_item(self.campaign, lead, status="assigned", assigned_to=self.staff_a)
-		payload = reporting.distribution_dashboard(self.bod_user)
-		row = next(item for item in payload["per_user"] if item["user"] == self.staff_a)
-		self.assertIsNone(row["capacity"])
-		self.assertIsNone(row["remaining_capacity"])
+
+		admin_payload = reporting.distribution_dashboard(self.admin_user)
+		admin_row = next(item for item in admin_payload["per_user"] if item["user"] == self.staff_a)
+		self.assertIsNone(admin_row["capacity"])
+		self.assertIsNone(admin_row["remaining_capacity"])
+
+		bod_payload = reporting.distribution_dashboard(self.bod_user)
+		self.assertFalse(bod_payload["allow_pii"])
+		self.assertTrue(bod_payload["pii_redacted"])
+		self.assertTrue(bod_payload["per_user"])
+		self.assertTrue(
+			all(item["user"] != self.staff_a and "@" not in item["user"] for item in bod_payload["per_user"])
+		)
+		bod_row = next(item for item in bod_payload["per_user"] if item["weight"] == 50)
+		self.assertTrue(bod_row["is_anonymized"])
+		self.assertIsNone(bod_row["capacity"])
+		self.assertIsNone(bod_row["remaining_capacity"])
 
 
 class TestL13Sanitization(P1TestCase):

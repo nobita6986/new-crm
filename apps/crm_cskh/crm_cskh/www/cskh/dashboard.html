@@ -21,7 +21,7 @@
 			</select>
 		</label>
 		<label class="cskh-field">
-			{{ _("Assignee") }}
+			{% if cskh_capabilities and not cskh_capabilities.pii %}{{ _("Anonymous staff code") }}{% else %}{{ _("Assignee") }}{% endif %}
 			<select id="dash-user" class="cskh-select">
 				<option value="">{{ _("All") }}</option>
 			</select>
@@ -35,7 +35,7 @@
 		<button id="dash-refresh" class="cskh-btn is-primary" type="button">
 			{{ _("Refresh") }}
 		</button>
-		<button id="dash-export-csv" class="cskh-btn is-success" type="button">
+		<button id="dash-export-csv" class="cskh-btn is-success" type="button"{% if cskh_capabilities and not cskh_capabilities.pii %} hidden{% endif %}>
 			{{ _("Export 7-workday CSV") }}
 		</button>
 		<button id="dash-clear-dates" class="cskh-btn" type="button">
@@ -48,7 +48,7 @@
 
 <div id="dash-alert" aria-live="polite"></div>
 
-<div class="cskh-card" id="dash-acceptance-card">
+<div class="cskh-card" id="dash-acceptance-card"{% if cskh_capabilities and not cskh_capabilities.pii %} hidden{% endif %}>
 	<div class="cskh-actions" style="justify-content: space-between; align-items: center; margin-bottom: 10px;">
 		<div>
 			<h2 style="margin-bottom: 4px;">{{ _("7-workday funnel & Marketing staff acceptance") }}</h2>

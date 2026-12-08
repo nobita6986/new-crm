@@ -815,6 +815,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				1 if (dt, field) == ("FCRM Settings", "enable_sales_hierarchy") else None
 			),
 			get_all=self.h.get_all,
+			count=lambda dt, filters=None: len(self.h.get_all(dt, filters=filters))
+			if self.h.table_exists(dt)
+			else 0,
 			set_value=self.h.set_value,
 			delete=self.h.delete,
 			sql=self.h.sql,
@@ -7006,6 +7009,316 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 							"None",
 						):
 							self.assertNotIn(bad_tok, bod_dd_text)
+
+	def test_defect_m4_03_residual_bod_anonymous_staff_api_excel_filter_and_distribution_parity(
+		self,
+	) -> None:
+		"""DEFECT-M4-03-RESIDUAL: Backend BOD anonymization across Overview, Cohort, Drilldown, dashboard.distribution & XLSX (`Tong_Quan_CSKH`, `Cohort_Giu_Chan_7Ngay`) with consistent filterable codes."""
+		import io
+		import re
+
+		import openpyxl
+
+		from crm_cskh.api import dashboard as dashboard_api
+		from crm_cskh.api import marketing_crm as mkt_rpc
+		from crm_cskh.services import bod_anonymizer, worker_intake
+
+		# Ensure distinct real full names for staff and mark `NODE-MGR-N` as a team group node
+		self.h.set_value("User", "staff.a@crm.vn", "full_name", "Nguyễn Thị Ánh CSKH")
+		self.h.set_value("User", "staff.b@crm.vn", "full_name", "Trần Văn Bình CSKH")
+		self.h.set_value("User", "staff.other@crm.vn", "full_name", "Lê Văn Cường Nam")
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `is_group` = 1, `full_name` = 'Đội Miền Bắc' WHERE `name` = 'NODE-MGR-N'"
+		)
+
+		self.h.now = datetime(2026, 12, 10, 9, 0, 0)
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage KCN BOD", source_group="facebook_ads")
+
+		# Create a legacy campaign rule for `staff.a@crm.vn` (to verify weight/capacity preservation in `dashboard.distribution`)
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Campaign",
+				"name": "CAMP-BOD-ANON",
+				"code": "CAMP-BOD-ANON",
+				"title": "Chiến dịch Kiểm định BOD",
+				"status": "Active",
+				"target_workdays": 8,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Assignment Rule",
+				"name": "RULE-BOD-A",
+				"campaign": "CAMP-BOD-ANON",
+				"user": "staff.a@crm.vn",
+				"weight": 60,
+				"capacity_limit": 20,
+				"enabled": 1,
+				"version": 1,
+			}
+		).insert()
+
+		# Seed 3 workers across 2 teams: 2 for `staff.a@crm.vn` (1 campaign-bound + 1 campaign-free) and 1 for `staff.other@crm.vn`
+		seeded_meta = [
+			("staff.a@crm.vn", "0919800001", "NLĐ Ánh Một", "CTV-ANON-A", "CAMP-BOD-ANON", 8),
+			("staff.a@crm.vn", "0919800002", "NLĐ Ánh Hai", "CTV-ANON-A2", None, 4),
+			("staff.other@crm.vn", "0919800003", "NLĐ Cường Một", "CTV-ANON-C", None, 8),
+		]
+		for owner_u, phone, wname, ref_code, camp_id, days in seeded_meta:
+			self._as_user(owner_u)
+			add_r = worker_intake.add_self_sourced_worker(
+				phone=phone,
+				full_name=wname,
+				source_group="facebook_ads",
+				source_detail="Fanpage KCN BOD",
+				campaign=camp_id,
+				target_factory="Canon Quế Võ",
+				target_industrial_zone="KCN Quế Võ",
+				actor=owner_u,
+			)
+			wi_id = add_r["work_item"]
+			self.h.set_value("CSKH Work Item", wi_id, "referrer", ref_code)
+			plc_r = mkt_rpc.confirm_actual_placement(
+				work_item=wi_id,
+				actual_start_date="2026-12-01",
+				receiving_company="Canon Quế Võ",
+				industrial_zone="KCN Quế Võ",
+				idempotency_key=f"bod-anon-plc-{phone}",
+			)
+			mkt_rpc.record_workday_confirmation(
+				placement=plc_r["placement_id"],
+				check_date="2026-12-09",
+				confirmed_days=days,
+				employment_status="working",
+				source_type="attendance_sheet",
+				basis_note="Đối soát bảng công kiểm định BOD",
+				idempotency_key=f"bod-anon-wd-{phone}",
+			)
+
+		common_dates = {
+			"date_from": "2026-12-01",
+			"date_to": "2026-12-31",
+			"as_of": "2026-12-10 12:00:00",
+		}
+		anon_a = bod_anonymizer.anonymize_staff_user("staff.a@crm.vn")
+		anon_other = bod_anonymizer.anonymize_staff_user("staff.other@crm.vn")
+		self.assertRegex(anon_a, r"^CSKH-[0-9A-F]{8}$")
+		self.assertRegex(anon_other, r"^CSKH-[0-9A-F]{8}$")
+		self.assertNotEqual(anon_a, anon_other)
+
+		forbidden_pii_tokens = (
+			"staff.a@crm.vn",
+			"staff.b@crm.vn",
+			"staff.other@crm.vn",
+			"mgr.north@crm.vn",
+			"admin@crm.vn",
+			"Nguyễn Thị Ánh CSKH",
+			"Trần Văn Bình CSKH",
+			"Lê Văn Cường Nam",
+			"CTV-ANON-A",
+			"CTV-ANON-A2",
+			"CTV-ANON-C",
+			"NLĐ Ánh Một",
+			"NLĐ Ánh Hai",
+			"NLĐ Cường Một",
+			"0919800001",
+			"0919800002",
+			"0919800003",
+			"@",
+		)
+
+		# 1. BOD calls `get_cskh_overview`, `get_placement_cohort_report`, and `dashboard.distribution`
+		self._as_user("bod@crm.vn")
+		ov_bod = mkt_rpc.get_cskh_overview(**common_dates)
+		coh_bod = mkt_rpc.get_placement_cohort_report(**common_dates)
+		dist_bod = dashboard_api.distribution()
+
+		self.assertFalse(ov_bod["allow_pii"])
+		self.assertTrue(ov_bod["pii_redacted"])
+		self.assertFalse(coh_bod["allow_pii"])
+		self.assertTrue(coh_bod["pii_redacted"])
+		self.assertFalse(dist_bod["allow_pii"])
+		self.assertTrue(dist_bod["pii_redacted"])
+		self.assertEqual(ov_bod["filter_options"]["referrers"], [])
+
+		# Zero raw emails / real names / CTVs / worker PII anywhere in API JSON responses
+		for label, payload in (
+			("get_cskh_overview", ov_bod),
+			("get_placement_cohort_report", coh_bod),
+			("dashboard.distribution", dist_bod),
+		):
+			dumped = json.dumps(payload, ensure_ascii=False, default=str)
+			for tok in forbidden_pii_tokens:
+				self.assertNotIn(tok, dumped, f"BOD {label} leaked forbidden token '{tok}'")
+
+		# Consistent anonymous codes across `per_cskh_rows`, `filter_options.staff`, `per_cskh_cohort_rows`, `dashboard.distribution.per_user`
+		ov_staff_map = {r["staff"]: r for r in ov_bod["per_cskh_rows"]}
+		opt_staff_map = {s["user"]: s for s in ov_bod["filter_options"]["staff"]}
+		coh_staff_map = {r["owner_at_placement"]: r for r in coh_bod["per_cskh_cohort_rows"]}
+		dist_staff_map = {r["user"]: r for r in dist_bod["per_user"]}
+
+		self.assertEqual(set(ov_staff_map.keys()), {anon_a, anon_other})
+		self.assertTrue({anon_a, anon_other}.issubset(set(opt_staff_map.keys())))
+		self.assertEqual(set(coh_staff_map.keys()), {anon_a, anon_other})
+		self.assertEqual(set(dist_staff_map.keys()), {anon_a, anon_other})
+
+		# Verify numeric metrics, labels & capacity preserved accurately under anonymous codes
+		self.assertEqual(ov_staff_map[anon_a]["staff_user"], anon_a)
+		self.assertEqual(ov_staff_map[anon_a]["staff_name"], f"Nhân sự {anon_a}")
+		self.assertTrue(ov_staff_map[anon_a]["is_anonymized"])
+		self.assertEqual(ov_staff_map[anon_a]["cycles_opened_in_period"], 2)
+		self.assertEqual(ov_staff_map[anon_a]["new_placements_in_period"], 2)
+		self.assertEqual(ov_staff_map[anon_a]["milestones_confirmed_in_period"], 1)
+		self.assertEqual(ov_staff_map[anon_other]["cycles_opened_in_period"], 1)
+		self.assertEqual(ov_staff_map[anon_other]["milestones_confirmed_in_period"], 1)
+
+		self.assertEqual(opt_staff_map[anon_a]["full_name"], f"Nhân sự {anon_a}")
+		self.assertTrue(opt_staff_map[anon_a]["is_anonymized"])
+
+		self.assertEqual(coh_staff_map[anon_a]["staff_name"], f"Nhân sự {anon_a}")
+		self.assertEqual((coh_staff_map[anon_a]["N"], coh_staff_map[anon_a]["A"]), (2, 1))
+		self.assertEqual((coh_staff_map[anon_other]["N"], coh_staff_map[anon_other]["A"]), (1, 1))
+
+		self.assertEqual(dist_staff_map[anon_a]["display_name"], f"Nhân sự {anon_a}")
+		self.assertTrue(dist_staff_map[anon_a]["is_anonymized"])
+		self.assertEqual(dist_staff_map[anon_a]["current_total"], 2)
+		self.assertEqual(dist_staff_map[anon_a]["weight"], 60)
+		self.assertEqual(dist_staff_map[anon_other]["current_total"], 1)
+		self.assertEqual(dist_bod["cards"]["assigned_work_items"], 3)
+
+		# 2. BOD exports `overview_per_cskh` (`Tong_Quan_CSKH`) & `placement_cohort` (`Cohort_Giu_Chan_7Ngay`) -> exact API == XLSX parity & 0 leaks
+		exp_ov_bod = mkt_rpc.export_marketing_excel(export_target="overview_per_cskh", **common_dates)
+		dl_ov_bod = mkt_rpc.download_marketing_export(job_id=exp_ov_bod["job_id"])
+		wb_ov_bod = openpyxl.load_workbook(io.BytesIO(dl_ov_bod["content"]))
+		tq_rows = list(wb_ov_bod["Tong_Quan_CSKH"].iter_rows(min_row=2, values_only=True))
+		self.assertEqual(len(tq_rows), 2)
+		tq_by_code = {str(r[0]): r for r in tq_rows}
+		self.assertEqual(set(tq_by_code.keys()), {anon_a, anon_other})
+		self.assertEqual(str(tq_by_code[anon_a][1]), f"Nhân sự {anon_a}")
+		self.assertEqual(int(tq_by_code[anon_a][5]), 2)  # cycles_opened_in_period
+		self.assertEqual(int(tq_by_code[anon_a][11]), 2)  # new_placements_in_period
+		self.assertEqual(int(tq_by_code[anon_a][14]), 1)  # milestones_confirmed_in_period
+
+		exp_coh_bod = mkt_rpc.export_marketing_excel(export_target="placement_cohort", **common_dates)
+		dl_coh_bod = mkt_rpc.download_marketing_export(job_id=exp_coh_bod["job_id"])
+		wb_coh_bod = openpyxl.load_workbook(io.BytesIO(dl_coh_bod["content"]))
+		cg_rows = list(wb_coh_bod["Cohort_Giu_Chan_7Ngay"].iter_rows(min_row=2, values_only=True))
+		self.assertEqual(len(cg_rows), 2)
+		cg_by_code = {str(r[0]): r for r in cg_rows}
+		self.assertEqual(set(cg_by_code.keys()), {anon_a, anon_other})
+		self.assertEqual(str(cg_by_code[anon_a][1]), f"Nhân sự {anon_a}")
+		self.assertEqual((int(cg_by_code[anon_a][2]), int(cg_by_code[anon_a][3])), (2, 1))
+		self.assertEqual((int(cg_by_code[anon_other][2]), int(cg_by_code[anon_other][3])), (1, 1))
+
+		for wb_label, wb_obj in (("Tong_Quan_CSKH", wb_ov_bod), ("Cohort_Giu_Chan_7Ngay", wb_coh_bod)):
+			all_cells_text = " ".join(
+				str(c or "")
+				for sheet in wb_obj.worksheets
+				for row in sheet.iter_rows(values_only=True)
+				for c in row
+			)
+			for tok in forbidden_pii_tokens:
+				self.assertNotIn(tok, all_cells_text, f"BOD XLSX {wb_label} leaked '{tok}'")
+			for r_code in (anon_a, anon_other):
+				self.assertIn(r_code, all_cells_text)
+
+		# 3. BOD filters by anonymous staff code (`staff=anon_a` / `staff_row=anon_a`) across Overview, Cohort, Drilldown & XLSX!
+		ov_filt = mkt_rpc.get_cskh_overview(staff=anon_a, **common_dates)
+		self.assertEqual(ov_filt["filter_echo"]["staff"], anon_a)
+		self.assertEqual(ov_filt["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual([r["staff"] for r in ov_filt["per_cskh_rows"]], [anon_a])
+		# Dropdown still exposes both anonymous staff codes so BOD can switch filters directly
+		self.assertTrue(
+			{anon_a, anon_other}.issubset({s["user"] for s in ov_filt["filter_options"]["staff"]})
+		)
+
+		coh_filt = mkt_rpc.get_placement_cohort_report(staff=anon_a, **common_dates)
+		self.assertEqual(coh_filt["filter_echo"]["staff"], anon_a)
+		self.assertEqual(coh_filt["cohort_totals"]["N"], 2)
+		self.assertEqual([r["owner_at_placement"] for r in coh_filt["per_cskh_cohort_rows"]], [anon_a])
+
+		dd_filt = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period", staff_row=anon_a, **common_dates
+		)
+		self.assertEqual(dd_filt["staff_row"], anon_a)
+		self.assertEqual(dd_filt["total"], 2)
+		self.assertNotIn("@", json.dumps(dd_filt, ensure_ascii=False, default=str))
+
+		# Team + staff intersection works cleanly for BOD (`NODE-MGR-N` contains `staff.a`, NOT `staff.other`)
+		ov_team_hit = mkt_rpc.get_cskh_overview(team="NODE-MGR-N", staff=anon_a, **common_dates)
+		self.assertEqual(ov_team_hit["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		ov_team_miss = mkt_rpc.get_cskh_overview(team="NODE-MGR-N", staff=anon_other, **common_dates)
+		self.assertEqual(ov_team_miss["summary_cards"]["cycles_opened_in_period"]["value"], 0)
+		self.assertEqual(ov_team_miss["per_cskh_rows"], [])
+
+		# Unknown valid-format anonymous code returns clean empty result (no error)
+		ov_unknown = mkt_rpc.get_cskh_overview(staff="CSKH-00000000", **common_dates)
+		self.assertEqual(ov_unknown["summary_cards"]["cycles_opened_in_period"]["value"], 0)
+		self.assertEqual(ov_unknown["filter_echo"]["staff"], "CSKH-00000000")
+
+		# Filtered BOD XLSX exports & `CSKH Export Job` metadata contain ZERO raw emails
+		exp_ov_filt = mkt_rpc.export_marketing_excel(
+			export_target="overview_per_cskh", staff=anon_a, **common_dates
+		)
+		exp_coh_filt = mkt_rpc.export_marketing_excel(
+			export_target="placement_cohort", staff=anon_a, **common_dates
+		)
+		exp_dd_filt = mkt_rpc.export_marketing_excel(
+			export_target="drilldown",
+			metric_key="cycles_opened_in_period",
+			staff_row=anon_a,
+			**common_dates,
+		)
+		self.assertEqual(exp_ov_filt["row_count"], 1)
+		self.assertEqual(exp_coh_filt["row_count"], 1)
+		self.assertEqual(exp_dd_filt["row_count"], 2)
+		for job_res in (exp_ov_filt, exp_coh_filt, exp_dd_filt):
+			j_scope = str(self.h.get_value("CSKH Export Job", job_res["job_id"], "scope_id") or "")
+			j_payload = str(
+				self.h.get_value("CSKH Export Job", job_res["job_id"], "filter_payload_json") or ""
+			)
+			self.assertNotIn("staff.a@crm.vn", j_scope + j_payload)
+			self.assertNotIn("@", j_scope + j_payload)
+
+		# 4. BOD probing raw staff email is rejected fail-closed (`InvalidRequest`) across all endpoints (zero oracle)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.get_cskh_overview(staff="staff.a@crm.vn", **common_dates)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.get_placement_cohort_report(staff="staff.a@crm.vn", **common_dates)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.get_marketing_drilldown(
+				metric_key="cycles_opened_in_period", staff_row="staff.a@crm.vn", **common_dates
+			)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.export_marketing_excel(
+				export_target="overview_per_cskh", staff="staff.a@crm.vn", **common_dates
+			)
+
+		# 5. Non-BOD roles (`Admin`, `Sales Manager`, `Sales User`) preserve real staff identities & exact RBAC scopes
+		self._as_user("admin@crm.vn")
+		ov_adm = mkt_rpc.get_cskh_overview(**common_dates)
+		dist_adm = dashboard_api.distribution()
+		self.assertTrue(ov_adm["allow_pii"])
+		self.assertFalse(ov_adm["pii_redacted"])
+		self.assertEqual(
+			{r["staff"] for r in ov_adm["per_cskh_rows"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+		)
+		self.assertEqual({r["user"] for r in dist_adm["per_user"]}, {"staff.a@crm.vn", "staff.other@crm.vn"})
+		self.assertTrue(all(not r["is_anonymized"] for r in ov_adm["per_cskh_rows"]))
+
+		self._as_user("mgr.north@crm.vn")
+		ov_mgr = mkt_rpc.get_cskh_overview(**common_dates)
+		dist_mgr = dashboard_api.distribution()
+		self.assertEqual({r["staff"] for r in ov_mgr["per_cskh_rows"]}, {"staff.a@crm.vn"})
+		self.assertEqual({r["user"] for r in dist_mgr["per_user"]}, {"staff.a@crm.vn"})
+		self.assertTrue(re.match(r".+@.+", ov_mgr["per_cskh_rows"][0]["staff"]))
+
+		self._as_user("staff.a@crm.vn")
+		ov_staff = mkt_rpc.get_cskh_overview(**common_dates)
+		self.assertEqual({r["staff"] for r in ov_staff["per_cskh_rows"]}, {"staff.a@crm.vn"})
+		with self.assertRaises(Forbidden):
+			mkt_rpc.get_cskh_overview(staff="staff.other@crm.vn", **common_dates)
 
 
 def test_phone_cell_parser_unit_cases() -> None:

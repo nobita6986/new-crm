@@ -51,7 +51,7 @@ from crm_cskh.p1_permissions import (
 )
 from crm_cskh.p2_permissions import ROLE_BOD
 from crm_cskh.p3_models import authorized_export_write
-from crm_cskh.services import lead_sources
+from crm_cskh.services import bod_anonymizer, lead_sources
 from crm_cskh.services.errors import Conflict, Forbidden, InvalidRequest, NotFound
 from crm_cskh.services.marketing_import import (
 	VALID_SOURCE_GROUPS,
@@ -161,6 +161,7 @@ class MarketingFilterSpec:
 	role_profile: str  # system | team | self | bod
 	allow_pii: bool
 	allowed_users: set[str] | None  # None means company-wide (`system` or `bod`)
+	staff_display: str | None = None  # Anonymized code (`CSKH-XXXXXXXX`) for BOD, real user for PII roles
 
 
 def _resolve_reporting_actor(actor: str | None = None) -> tuple[str, str, bool, set[str] | None]:
@@ -298,11 +299,21 @@ def build_filter_spec(
 			team_member_set = set()
 		eff_allowed = team_member_set if eff_allowed is None else (eff_allowed & team_member_set)
 
+	staff_display_val: str | None = staff_val
 	if role_profile == "self":
 		if staff_val and staff_val != user:
 			raise Forbidden("Nhân viên CSKH chỉ được xem số liệu của chính mình.")
 		staff_val = user
+		staff_display_val = user
 		eff_allowed = {user}
+	elif not allow_pii or role_profile == "bod":
+		if staff_val:
+			staff_display_val = bod_anonymizer.normalize_anonymous_staff_code(staff_val)
+			matched_bod_users = bod_anonymizer.resolve_bod_staff_users(staff_display_val)
+			eff_allowed = matched_bod_users if eff_allowed is None else (eff_allowed & matched_bod_users)
+			staff_val = next(iter(sorted(eff_allowed))) if len(eff_allowed) == 1 else None
+		else:
+			staff_display_val = None
 	elif staff_val:
 		if eff_allowed is not None and staff_val not in eff_allowed:
 			if role_profile == "team" and not team_val:
@@ -335,17 +346,39 @@ def build_filter_spec(
 		role_profile=role_profile,
 		allow_pii=allow_pii,
 		allowed_users=eff_allowed,
+		staff_display=staff_display_val,
 	)
 
 
-def _with_staff_override(spec: MarketingFilterSpec, staff_override: str | None) -> MarketingFilterSpec:
-	if not staff_override:
+def _resolve_staff_row_filter(
+	spec: MarketingFilterSpec, staff_row_val: str | None
+) -> tuple[set[str] | None, str | None]:
+	"""Resolve `staff_row` into `(internal_user_set, public_echo_value)` with BOD anonymization."""
+	if not staff_row_val:
+		return None, None
+	if not spec.allow_pii or spec.role_profile == "bod":
+		norm_code = bod_anonymizer.normalize_anonymous_staff_code(staff_row_val)
+		return bod_anonymizer.resolve_bod_staff_users(norm_code), norm_code
+	return {staff_row_val}, staff_row_val
+
+
+def _with_staff_override(
+	spec: MarketingFilterSpec, staff_override: str | set[str] | None
+) -> MarketingFilterSpec:
+	if staff_override is None:
 		return spec
-	if spec.allowed_users is not None and staff_override not in spec.allowed_users:
-		return MarketingFilterSpec(**{**spec.__dict__, "staff": staff_override, "allowed_users": set()})
-	return MarketingFilterSpec(
-		**{**spec.__dict__, "staff": staff_override, "allowed_users": {staff_override}}
-	)
+	if isinstance(staff_override, str):
+		if not staff_override:
+			return spec
+		req_users = {staff_override}
+	else:
+		req_users = set(staff_override)
+	if spec.allowed_users is not None:
+		next_allowed = spec.allowed_users & req_users
+	else:
+		next_allowed = req_users
+	single_u = next(iter(sorted(next_allowed))) if len(next_allowed) == 1 else None
+	return MarketingFilterSpec(**{**spec.__dict__, "staff": single_u, "allowed_users": next_allowed})
 
 
 def _filter_echo(spec: MarketingFilterSpec) -> dict[str, object]:
@@ -354,13 +387,13 @@ def _filter_echo(spec: MarketingFilterSpec) -> dict[str, object]:
 		"date_to": spec.date_to.isoformat(),
 		"as_of": spec.as_of_dt.isoformat(sep=" "),
 		"team": spec.team,
-		"staff": spec.staff,
+		"staff": spec.staff_display if (not spec.allow_pii or spec.role_profile == "bod") else spec.staff,
 		"cycle_source_group": spec.cycle_source_group,
 		"cycle_source_detail": spec.cycle_source_detail,
 		"initial_source_group": spec.initial_source_group,
 		"initial_source_detail": spec.initial_source_detail,
 		"campaign": spec.campaign,
-		"referrer": spec.referrer,
+		"referrer": spec.referrer if spec.allow_pii else None,
 		"receiving_unit": spec.receiving_unit,
 		"receiving_company": spec.receiving_company,
 		"industrial_zone": spec.industrial_zone,
@@ -746,7 +779,7 @@ def _build_metric_sql_plan(
 	resolved_key: str,
 	spec: MarketingFilterSpec,
 	*,
-	staff_override: str | None = None,
+	staff_override: str | set[str] | None = None,
 	search: str | None = None,
 ) -> _MetricSqlPlan:
 	"""Construct the single authoritative parameterized SQL plan for `resolved_key` (`F-MKT-05`, `F-MKT-06`)."""
@@ -1747,13 +1780,17 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 			)
 			or []
 		):
-			opt_teams.append({"team": str(hr["name"]), "label": str(hr.get("full_name") or hr["name"])})
+			raw_team_lbl = str(hr.get("full_name") or hr["name"])
+			if (not spec.allow_pii or spec.role_profile == "bod") and "@" in raw_team_lbl:
+				raw_team_lbl = str(hr["name"])
+			opt_teams.append({"team": str(hr["name"]), "label": raw_team_lbl})
 
 	opt_staff_set: set[str] = set(extra_staff)
 	opt_sources: set[str] = set()
 	opt_referrers: set[str] = set()
 	opt_companies: set[str] = set()
 	opt_camps_map: dict[str, str] = {}
+	bod_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
 
 	if frappe.db.table_exists("CSKH Campaign"):
 		for cp in (
@@ -1769,8 +1806,8 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 		has_csg = frappe.db.has_column("CSKH Work Item", "cycle_source_group")
 		has_ref = frappe.db.has_column("CSKH Work Item", "referrer")
 		has_tf = frappe.db.has_column("CSKH Work Item", "target_factory")
-		if spec.allowed_users is None:
-			# Global Admin/BOD dropdowns: single-column index scans in minimal round-trips
+		if spec.allowed_users is None or (spec.role_profile in ("system", "bod") and not spec.team):
+			# Global Admin/BOD dropdowns: keep all staff options available even when filtering a single staff
 			if has_oac:
 				staff_union_sql = (
 					"select `u` from ("
@@ -1787,7 +1824,7 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 					"where `assigned_to` is not null and `assigned_to` != '' limit 200"
 				)
 			for ur in frappe.db.sql(staff_union_sql, as_dict=True) or []:
-				if ur.get("u") and _user_in_scope(str(ur["u"]), spec):
+				if ur.get("u"):
 					opt_staff_set.add(str(ur["u"]))
 
 			if has_csg:
@@ -1824,7 +1861,7 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 					if sr.get("sg"):
 						opt_sources.add(str(sr["sg"]))
 
-			if has_ref:
+			if has_ref and not bod_anon:
 				for rr in (
 					frappe.db.sql(
 						"select distinct `referrer` as `ref` from `tabCSKH Work Item` "
@@ -1901,11 +1938,11 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 				)
 				or []
 			):
-				if r.get("u") and _user_in_scope(str(r["u"]), spec):
+				if r.get("u") and _user_in_scope(str(r["u"]), base_scope):
 					opt_staff_set.add(str(r["u"]))
 				if r.get("sg"):
 					opt_sources.add(str(r["sg"]))
-				if r.get("ref"):
+				if r.get("ref") and not bod_anon:
 					opt_referrers.add(str(r["ref"]))
 				if r.get("fac"):
 					opt_companies.add(str(r["fac"]))
@@ -1927,18 +1964,35 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 			if pr.get("receiving_company"):
 				opt_companies.add(str(pr["receiving_company"]))
 
-	names_map = _load_user_full_names(opt_staff_set)
+	if bod_anon:
+		anon_staff_map: dict[str, dict[str, object]] = {}
+		for u in opt_staff_set:
+			code, lbl = bod_anonymizer.anonymize_staff_identity(u)
+			if code and code not in anon_staff_map:
+				anon_staff_map[code] = {
+					"user": code,
+					"full_name": lbl,
+					"is_anonymized": True,
+				}
+		staff_options: list[dict[str, object]] = [anon_staff_map[c] for c in sorted(anon_staff_map)]
+	else:
+		names_map = _load_user_full_names(opt_staff_set)
+		staff_options = [
+			{"user": u, "full_name": names_map.get(u, u), "is_anonymized": False}
+			for u in sorted(opt_staff_set)
+		]
+
 	# `spec.actor` is already RBAC-verified by `_resolve_reporting_actor`; load 0-PII catalog rows in 1 query.
 	lead_source_opts = lead_sources._load_all_lead_source_rows()
 	return {
 		"teams": opt_teams,
-		"staff": [{"user": u, "full_name": names_map.get(u, u)} for u in sorted(opt_staff_set)],
+		"staff": staff_options,
 		"sources": sorted(opt_sources),
 		"lead_sources": lead_source_opts,
 		"campaigns": [
 			{"campaign": k, "title": v} for k, v in sorted(opt_camps_map.items(), key=lambda pair: pair[1])
 		],
-		"referrers": sorted(opt_referrers),
+		"referrers": [] if bod_anon else sorted(opt_referrers),
 		"receiving_companies": sorted(opt_companies),
 	}
 
@@ -3224,7 +3278,8 @@ def get_cskh_overview(
 	if spec.staff and _user_in_scope(spec.staff, spec):
 		staff_candidates.add(spec.staff)
 
-	user_names = _load_user_full_names(staff_candidates)
+	bod_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
+	user_names = {} if bod_anon else _load_user_full_names(staff_candidates)
 	per_cskh_rows: list[dict[str, object]] = []
 	for u in sorted(staff_candidates):
 		u_opened = grouped_by_staff["cycles_opened_in_period"].get(u, 0)
@@ -3234,11 +3289,16 @@ def get_cskh_overview(
 		u_coh_b = grouped_by_staff["cohort:B"].get(u, 0)
 		u_coh_c = grouped_by_staff["cohort:C"].get(u, 0)
 		u_coh_d = grouped_by_staff["cohort:D"].get(u, 0)
+		if bod_anon:
+			pub_staff, pub_name = bod_anonymizer.anonymize_staff_identity(u)
+		else:
+			pub_staff, pub_name = u, user_names.get(u, u)
 		per_cskh_rows.append(
 			{
-				"staff": u,
-				"staff_user": u,
-				"staff_name": user_names.get(u, u),
+				"staff": pub_staff,
+				"staff_user": pub_staff,
+				"staff_name": pub_name,
+				"is_anonymized": bod_anon,
 				"active_cycles_now": grouped_by_staff["active_cycles_now"].get(u, 0),
 				"uncontacted_active_cycles_now": grouped_by_staff["uncontacted_active_cycles_now"].get(u, 0),
 				"distinct_workers_contacted_in_period": grouped_by_staff[
@@ -3281,6 +3341,8 @@ def get_cskh_overview(
 				),
 			}
 		)
+	if bod_anon:
+		per_cskh_rows.sort(key=lambda row: str(row.get("staff") or ""))
 
 	by_source_rows = [
 		{
@@ -3366,6 +3428,7 @@ def get_cskh_overview(
 		"filter_options": filter_options,
 		"actor_scope": spec.role_profile,
 		"allow_pii": spec.allow_pii,
+		"pii_redacted": not spec.allow_pii,
 		"as_of": spec.as_of_dt.isoformat(sep=" "),
 		"summary_cards": summary_cards,
 		"cycle_conversion": cycle_conversion,
@@ -3491,18 +3554,24 @@ def get_placement_cohort_report(
 		},
 	}
 
-	user_names = _load_user_full_names(by_owner.keys())
+	bod_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
+	user_names = {} if bod_anon else _load_user_full_names(by_owner.keys())
 	per_cskh_cohort_rows: list[dict[str, object]] = []
 	for u in sorted(by_owner):
 		vals = by_owner[u]
 		un, ua, ub, uc, ud = vals["N"], vals["A"], vals["B"], vals["C"], vals["D"]
 		u_conc = ua + ub
 		u_fin = bool(un > 0 and uc == 0 and ud == 0)
+		if bod_anon:
+			pub_staff, pub_name = bod_anonymizer.anonymize_staff_identity(u)
+		else:
+			pub_staff, pub_name = u, user_names.get(u, u)
 		per_cskh_cohort_rows.append(
 			{
-				"owner_at_placement": u,
-				"staff_user": u,
-				"staff_name": user_names.get(u, u),
+				"owner_at_placement": pub_staff,
+				"staff_user": pub_staff,
+				"staff_name": pub_name,
+				"is_anonymized": bod_anon,
 				"N": un,
 				"A": ua,
 				"B": ub,
@@ -3517,11 +3586,14 @@ def get_placement_cohort_report(
 				),
 			}
 		)
+	if bod_anon:
+		per_cskh_cohort_rows.sort(key=lambda row: str(row.get("owner_at_placement") or ""))
 
 	return {
 		"filter_echo": _filter_echo(spec),
 		"actor_scope": spec.role_profile,
 		"allow_pii": spec.allow_pii,
+		"pii_redacted": not spec.allow_pii,
 		"as_of": spec.as_of_dt.isoformat(sep=" "),
 		"attribution_rule": "owner_at_placement",
 		"cohort_totals": {
@@ -3595,17 +3667,19 @@ def get_marketing_drilldown(
 		actor=actor,
 	)
 
-	plan = _build_metric_sql_plan(resolved_key, spec, staff_override=staff_row_val, search=search)
+	staff_row_users, staff_row_display = _resolve_staff_row_filter(spec, staff_row_val)
+	plan = _build_metric_sql_plan(resolved_key, spec, staff_override=staff_row_users, search=search)
 	total = _count_plan(plan)
 	paged_items = _query_plan_page(plan, spec, limit=limit, offset=offset) if total > 0 else []
 
 	return {
 		"metric_key": mkey,
 		"resolved_metric_key": resolved_key,
-		"staff_row": staff_row_val,
+		"staff_row": staff_row_display,
 		"filter_echo": _filter_echo(spec),
 		"actor_scope": spec.role_profile,
 		"allow_pii": spec.allow_pii,
+		"pii_redacted": not spec.allow_pii,
 		"total": total,
 		"page": page_num,
 		"page_size": limit,
@@ -3743,6 +3817,10 @@ def export_marketing_excel(
 	sheet_specs: list[tuple[str, list[str], Iterable[list[list[object]]]]] = []
 	includes_pii = 0
 	report_type_val = "marketing_cskh_overview"
+	staff_filter_arg = (
+		spec.staff_display if (not spec.allow_pii or spec.role_profile == "bod") else spec.staff
+	)
+	staff_row_display: str | None = None
 
 	if target == "overview_per_cskh":
 		ov = get_cskh_overview(
@@ -3750,7 +3828,7 @@ def export_marketing_excel(
 			date_to=spec.date_to.isoformat(),
 			as_of=spec.as_of_dt.isoformat(sep=" "),
 			team=spec.team,
-			staff=spec.staff,
+			staff=staff_filter_arg,
 			cycle_source_group=spec.cycle_source_group,
 			cycle_source_detail=spec.cycle_source_detail,
 			initial_source_group=spec.initial_source_group,
@@ -3868,7 +3946,7 @@ def export_marketing_excel(
 			date_to=spec.date_to.isoformat(),
 			as_of=spec.as_of_dt.isoformat(sep=" "),
 			team=spec.team,
-			staff=spec.staff,
+			staff=staff_filter_arg,
 			cycle_source_group=spec.cycle_source_group,
 			cycle_source_detail=spec.cycle_source_detail,
 			initial_source_group=spec.initial_source_group,
@@ -3924,7 +4002,8 @@ def export_marketing_excel(
 			raise InvalidRequest("Xuất chi tiết (drilldown) bắt buộc truyền tham số metric_key.")
 		resolved_key = _resolve_metric_key(mkey)
 		staff_row_val = parse_optional_str(staff_row, "Tham số staff_row không hợp lệ.")
-		plan = _build_metric_sql_plan(resolved_key, spec, staff_override=staff_row_val, search=search)
+		staff_row_users, staff_row_display = _resolve_staff_row_filter(spec, staff_row_val)
+		plan = _build_metric_sql_plan(resolved_key, spec, staff_override=staff_row_users, search=search)
 		includes_pii = 1 if spec.allow_pii else 0
 		headers = [
 			"Mã hồ sơ cố định",
@@ -3985,13 +4064,15 @@ def export_marketing_excel(
 	file_doc_id, file_url = _save_private_export_xlsx(fname, xlsx_bytes)
 
 	scope_type = (
-		"employee" if spec.staff else ("team" if spec.team or spec.role_profile == "team" else "company")
+		"employee"
+		if (spec.staff_display or spec.staff)
+		else ("team" if spec.team or spec.role_profile == "team" else "company")
 	)
 	filter_payload = {
 		**_filter_echo(spec),
 		"export_target": target,
 		"metric_key": metric_key,
-		"staff_row": staff_row,
+		"staff_row": staff_row_display,
 		"search": search,
 		"batch_size": eff_batch_sz,
 		"batches_processed": batches_processed,
@@ -4010,7 +4091,7 @@ def export_marketing_excel(
 				"from_date": spec.date_from,
 				"to_date": spec.date_to,
 				"scope_type": scope_type,
-				"scope_id": spec.staff or spec.team or "",
+				"scope_id": staff_filter_arg or spec.team or "",
 				"campaign_filter": spec.campaign or "",
 				"metric_code": metric_key or target,
 				"export_format": "xlsx",

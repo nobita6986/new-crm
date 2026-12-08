@@ -280,3 +280,36 @@ Bộ tham số lọc dùng chung (`CommonFilterParams` — đẩy toàn bộ l�
 4. `POST crm_cskh.api.marketing_crm.export_marketing_excel` & `GET crm_cskh.api.marketing_crm.download_marketing_export` (`M4-02`, `M4-03`)
    - **Input (`export_marketing_excel`)**: `CommonFilterParams` + `export_target` (`overview_per_cskh | placement_cohort | drilldown`) + `metric_key` + `staff_row` + `search` + `batch_size` (tùy chọn, mặc định đọc theo lô `EXPORT_DB_BATCH_SIZE = 500` dòng mỗi truy vấn SQL và ghi tuần tự bằng `openpyxl(..., write_only=True)` để giới hạn bộ nhớ).
    - **Hành vi**: Khớp `1:1` với Overview, Cohort và Drilldown từ cùng quy tắc SQL; sheet `Theo_Nguon` (trong `overview_per_cskh`) xuất đủ cả dòng tổng hợp **Nhóm nguồn** (`by_source_rows`) lẫn dòng **Nguồn chi tiết** (`by_source_detail_rows`: `Cấp tổng hợp`, `Nhóm nguồn đợt`, `Tên nguồn hiển thị`, `Tên nguồn chi tiết`, `Đợt mở trong kỳ`, `Hẹn phỏng vấn`, `Nhận việc thực tế`, `Đạt >=8 ngày`, `Tỷ lệ nhận việc/đợt`); trung hòa toàn bộ chuỗi có nguy cơ công thức Excel; với `BOD` ẩn toàn bộ PII và trường định danh/email cá nhân trên từng dòng chi tiết (`worker_code`, `lead`, `work_item`, `attempt_id`, `task_id`, `campaign`, `referrer`, `current_owner`, `assigned_to`, `owner_at_placement`, `attributed_user`, `worker_name`, `primary_phone`, `attempt_note`) và che PII với hồ sơ đã bàn giao ngoài phạm vi; ghi `CSKH Export Job` (kèm `batches_processed`) và trả `job_id` + `download_url` kiểm quyền 3 bước.
+
+### 3.6. Hợp đồng Ẩn danh Nhân sự cho `CSKH BOD Viewer` (`DEFECT-M4-03-RESIDUAL`)
+
+Áp dụng đồng nhất ở máy chủ (`crm_cskh.services.bod_anonymizer`) cho mọi phản hồi API và tệp Excel xuất cho vai trò `CSKH BOD Viewer` (`allow_pii = false`, `pii_redacted = true`):
+
+1. **Định dạng mã & nhãn ẩn danh nhất quán (1:1 giữa API và Excel):**
+   - **Mã hiển thị / giá trị lọc:** `CSKH-XXXXXXXX` (biểu thức chính quy `^CSKH-[0-9A-F]{8}$`, tính xác định bằng `HMAC-SHA256` khóa theo `encryption_key`/`secret_key` và tên site của Frappe — không thể đảo ngược ngoại tuyến từ danh sách email, không phụ thuộc số dòng hay thứ tự tập kết quả).
+   - **Nhãn hiển thị tiếng Việt:** `Nhân sự CSKH-XXXXXXXX`.
+   - Cùng một nhân sự luôn mang **cùng một mã `CSKH-XXXXXXXX`** trên toàn bộ:
+     - `GET crm_cskh.api.marketing_crm.get_cskh_overview`:
+       - `per_cskh_rows[i]`: `staff = "CSKH-XXXXXXXX"`, `staff_user = "CSKH-XXXXXXXX"`, `staff_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true` (sắp xếp theo mã ẩn danh, không theo email thật).
+       - `filter_options.staff[i]`: `user = "CSKH-XXXXXXXX"`, `full_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true` (giữ đủ danh sách nhân sự trong phạm vi kể cả khi đang lọc 1 nhân sự để UI chuyển lọc trực tiếp).
+       - `filter_options.referrers`: `[]` (không trả tên/SĐT CTV cho BOD).
+       - `filter_echo.staff`: `"CSKH-XXXXXXXX"` (hoặc `null` nếu không lọc).
+     - `GET crm_cskh.api.marketing_crm.get_placement_cohort_report`:
+       - `per_cskh_cohort_rows[i]`: `owner_at_placement = "CSKH-XXXXXXXX"`, `staff_user = "CSKH-XXXXXXXX"`, `staff_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true` (khớp 1:1 với `get_cskh_overview.per_cskh_rows` để UI ghép bảng và biểu đồ Cohort).
+     - `GET crm_cskh.api.dashboard.distribution`:
+       - Cấp gốc trả kèm `allow_pii = false`, `pii_redacted = true`.
+       - `per_user[i]`: `user = "CSKH-XXXXXXXX"`, `display_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true`, giữ nguyên toàn bộ số liệu `weight`, `current_total`, `capacity`, `remaining_capacity`, `campaigns` (hỗ trợ cả hồ sơ không chiến dịch `campaign IS NULL`).
+     - `GET crm_cskh.api.worker_marketing_ui.marketing_overview` (alias cũ): áp dụng cùng quy tắc ẩn danh `per_staff`, `filter_options.staff`, `filter_options.referrers = []`.
+     - Excel `.xlsx` (`POST crm_cskh.api.marketing_crm.export_marketing_excel`):
+       - Sheet `Tong_Quan_CSKH`: cột `Mã nhân viên` = `"CSKH-XXXXXXXX"`, cột `Họ tên CSKH` = `"Nhân sự CSKH-XXXXXXXX"`.
+       - Sheet `Cohort_Giu_Chan_7Ngay`: cột `CSKH lúc nhận việc (owner_at_placement)` = `"CSKH-XXXXXXXX"`, cột `Họ tên CSKH` = `"Nhân sự CSKH-XXXXXXXX"`.
+       - `CSKH Export Job` (`scope_id`, `filter_payload_json`): chỉ lưu mã ẩn danh, không lưu email thật.
+2. **Giá trị lọc `staff` / `staff_row` cho BOD & Chống dò email:**
+   - Khi BOD truyền `staff = "CSKH-XXXXXXXX"` (hoặc `staff_row = "CSKH-XXXXXXXX"`) vào `get_cskh_overview`, `get_placement_cohort_report`, `get_marketing_drilldown`, hoặc `export_marketing_excel`: backend tự ánh xạ ngược về nhân sự thật trong truy vấn SQL, giữ nguyên toàn bộ số liệu, giao nhau với bộ lọc `team`, và trả lại đúng mã ẩn danh trong `filter_echo.staff` / `staff_row`.
+   - Mã đúng định dạng `CSKH-XXXXXXXX` nhưng không khớp nhân sự nào trả về kết quả rỗng sạch (`0` dòng).
+   - Mọi giá trị `staff` / `staff_row` không đúng định dạng ẩn danh (ví dụ cố truyền email thật `staff.a@crm.vn`) bị từ chối ngay bằng `InvalidRequest` (`400`) trước khi truy vấn DB để chặn oracle dò danh tính.
+3. **Hướng dẫn UI cho T1A:**
+   - Không nối tiền tố `'@'` trước `staff_user` / `user` khi `allow_pii === false` hoặc `is_anonymized === true` (hiển thị trực tiếp `staff_name` / `display_name` và mã `CSKH-XXXXXXXX`).
+   - Dropdown lọc nhân viên trên `/cskh` dùng `value = st.user` (`CSKH-XXXXXXXX`), nhãn gọn `st.full_name` (`Nhân sự CSKH-XXXXXXXX`, tránh lặp `Nhân sự CSKH-XXXXXXXX (CSKH-XXXXXXXX)`).
+   - Bảng phân bổ `/cskh/dashboard` hiển thị `row.display_name || row.user` cho cột người phụ trách và dropdown lọc khi `allow_pii === false` / `row.is_anonymized === true`.
+   - Vai trò có quyền PII (`CSKH CRM Admin`, `Sales Manager`, `Sales User`) giữ nguyên hành vi cũ (`is_anonymized = false`, hiển thị đầy đủ email và họ tên trong đúng phạm vi quyền).

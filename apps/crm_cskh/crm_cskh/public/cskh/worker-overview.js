@@ -79,6 +79,52 @@
 		cycle_closed: 'Đã đóng đợt',
 	}
 
+	const ANON_STAFF_CODE_RE = /^CSKH-[0-9A-F]{8}$/i
+
+	function isAnonymousStaffCode(value) {
+		return ANON_STAFF_CODE_RE.test(String(value || '').trim())
+	}
+
+	function isBodAnonymizedMode(serverAllowPii) {
+		return !caps.pii || serverAllowPii === false
+	}
+
+	function sanitizeStaffFilterValue(rawVal, anonMode) {
+		const clean = String(rawVal || '').trim()
+		if (!clean) return ''
+		if (anonMode) {
+			return isAnonymousStaffCode(clean) ? clean.toUpperCase() : ''
+		}
+		return clean
+	}
+
+	function formatStaffDisplayInfo(rawCode, rawName, isAnonRow, anonMode, fallbackIdx) {
+		const code = String(rawCode || '').trim()
+		const name = String(rawName || '').trim()
+		const isAnon = Boolean(anonMode || isAnonRow || isAnonymousStaffCode(code))
+		if (isAnon) {
+			const normCode = isAnonymousStaffCode(code) ? code.toUpperCase() : ''
+			const safeLabel =
+				name && name.indexOf('@') < 0
+					? name
+					: normCode
+						? 'Nhân sự ' + normCode
+						: 'Nhân sự #' + String((fallbackIdx || 0) + 1)
+			return {
+				isAnon: true,
+				filterValue: normCode,
+				label: safeLabel,
+				subCode: normCode || 'Mã ẩn danh',
+			}
+		}
+		return {
+			isAnon: false,
+			filterValue: code,
+			label: name || code,
+			subCode: code ? '@' + code.split('@')[0] : '',
+		}
+	}
+
 	function safeServerNow() {
 		return typeof cskh.serverNow === 'function' ? cskh.serverNow() : new Date()
 	}
@@ -127,6 +173,7 @@
 
 	function readOverviewFilters() {
 		const defRange = computePresetDateRange(activePeriodPreset || '30d')
+		const anonMode = isBodAnonymizedMode()
 		const srcVal =
 			(sourceInput && sourceInput.value.trim()) ||
 			(quickSourceSelect && quickSourceSelect.value) ||
@@ -136,10 +183,13 @@
 			date_from: (dateFromInput && dateFromInput.value) || defRange.date_from,
 			date_to: (dateToInput && dateToInput.value) || defRange.date_to,
 			team: (teamSelect && teamSelect.value) || pendingRestoredTeam || '',
-			staff: (staffSelect && staffSelect.value) || pendingRestoredStaff || '',
+			staff: sanitizeStaffFilterValue(
+				(staffSelect && staffSelect.value) || pendingRestoredStaff || '',
+				anonMode
+			),
 			source_mode: (sourceModeSelect && sourceModeSelect.value) || 'cycle',
 			source: srcVal,
-			referrer: (referrerInput && referrerInput.value.trim()) || '',
+			referrer: anonMode ? '' : (referrerInput && referrerInput.value.trim()) || '',
 			receiving_company: (companyInput && companyInput.value.trim()) || '',
 		}
 	}
@@ -328,12 +378,20 @@
 			const clSaved = classifyOverviewSource(saved.source || '')
 			quickSourceSelect.value = clSaved.source || ''
 		}
-		if (referrerInput && saved.referrer) referrerInput.value = saved.referrer
+		const anonMode = isBodAnonymizedMode()
+		if (referrerInput) {
+			if (anonMode) {
+				referrerInput.value = ''
+				if (referrerInput.parentNode) referrerInput.parentNode.hidden = true
+			} else if (saved.referrer) {
+				referrerInput.value = saved.referrer
+			}
+		}
 		if (companyInput && saved.receiving_company) companyInput.value = saved.receiving_company
 		pendingRestoredTeam = saved.team || ''
-		pendingRestoredStaff = saved.staff || ''
+		pendingRestoredStaff = sanitizeStaffFilterValue(saved.staff || '', anonMode)
 		activeDrillMetric = saved.drill_metric || ''
-		activeDrillStaff = saved.drill_staff || ''
+		activeDrillStaff = sanitizeStaffFilterValue(saved.drill_staff || '', anonMode)
 		activeDrillLabel = saved.drill_label || ''
 		return saved
 	}
@@ -344,13 +402,17 @@
 		if (btnEl) btnEl.disabled = true
 		try {
 			const canonical = buildCanonicalFilterParams(readOverviewFilters())
+			const extra = Object.assign({}, extraParams || {})
+			if (extra.staff_row) {
+				extra.staff_row = sanitizeStaffFilterValue(extra.staff_row, isBodAnonymizedMode())
+			}
 			const payload = Object.assign(
 				{},
 				canonical,
 				{
 					export_target: exportTarget || 'overview_per_cskh',
 				},
-				extraParams || {}
+				extra
 			)
 			const res = await cskh.post('crm_cskh.api.marketing_crm.export_marketing_excel', payload)
 			if (res && res.download_url) {
@@ -425,7 +487,7 @@
 		}
 		return {
 			numerator: num,
-			denominator: hasDen ? den : 0,
+			denominator: hasDen ? den : null,
 			value: val,
 			pct: pct,
 			is_finalized: isFinalized,
@@ -475,13 +537,18 @@
 		const cycConv = ovRes.cycle_conversion || {}
 
 		// Index placement cohort rows by placement-time owner (`owner_at_placement`)
+		const anonPayload = Boolean(
+			ovRes.allow_pii === false || ovRes.pii_redacted === true || !caps.pii
+		)
 		const cohortByPlacementOwner = {}
 		const normalizedCohortRows = ((cohortRes && cohortRes.per_cskh_cohort_rows) || []).map(function (cr) {
 			const ownerAtPlc = cr.owner_at_placement || cr.staff_user || ''
+			const rowAnon = Boolean(cr.is_anonymized || anonPayload || isAnonymousStaffCode(ownerAtPlc))
 			const normRow = Object.assign({}, cr, {
 				owner_at_placement: ownerAtPlc,
 				staff_user: ownerAtPlc,
-				staff_name: cr.staff_name || ownerAtPlc,
+				staff_name: cr.staff_name || (rowAnon && ownerAtPlc ? 'Nhân sự ' + ownerAtPlc : ownerAtPlc),
+				is_anonymized: rowAnon,
 				N: Number(cr.N || 0),
 				A: Number(cr.A || 0),
 				B: Number(cr.B || 0),
@@ -515,6 +582,7 @@
 					staff: ou,
 					staff_user: ou,
 					staff_name: cr.staff_name || ou,
+					is_anonymized: Boolean(cr.is_anonymized || anonPayload),
 					new_placements_in_period: cr.N,
 					cohort_n: cr.N,
 					cohort_a: cr.A,
@@ -530,6 +598,9 @@
 		const perStaff = rawStaffRows.map(function (r) {
 			const u = r.staff_user || r.staff || r.user || ''
 			const cr = cohortByPlacementOwner[u] || null
+			const rowAnon = Boolean(
+				r.is_anonymized || (cr && cr.is_anonymized) || anonPayload || isAnonymousStaffCode(u)
+			)
 			const passedIv = Number(r.interviews_attended_passed_in_period || 0)
 			const failedIv = Number(r.interviews_attended_failed_in_period || 0)
 			const cohPassRate = cr
@@ -549,7 +620,12 @@
 			return {
 				user: u,
 				owner_at_placement: (cr && cr.owner_at_placement) || u,
-				full_name: r.staff_name || r.full_name || (cr && cr.staff_name) || u,
+				full_name:
+					r.staff_name ||
+					r.full_name ||
+					(cr && cr.staff_name) ||
+					(rowAnon && u ? 'Nhân sự ' + u : u),
+				is_anonymized: rowAnon,
 				team: r.team || '',
 				active_cycles: Number(r.active_cycles_now || 0),
 				cycles_opened: Number(r.cycles_opened_in_period || 0),
@@ -601,7 +677,8 @@
 			filters: filters || {},
 			filter_echo: ovRes.filter_echo || {},
 			filter_options: ovRes.filter_options || null,
-			allow_pii: Boolean(ovRes.allow_pii),
+			allow_pii: ovRes.allow_pii !== undefined ? Boolean(ovRes.allow_pii) : Boolean(caps.pii),
+			pii_redacted: Boolean(ovRes.pii_redacted || anonPayload),
 			current_stock: {
 				active_cycles: cardVal('active_cycles_now'),
 				uncontacted_cycles: cardVal('uncontacted_active_cycles_now'),
@@ -675,36 +752,66 @@
 		}
 	}
 
-	function populateFilterOptions(filterOptions, currentFilters) {
+	function populateFilterOptions(filterOptions, currentFilters, allowPiiFlag) {
 		if (!filterOptions) return
+		const anonMode = isBodAnonymizedMode(allowPiiFlag)
 		if (teamSelect) {
 			const prevTeam = currentFilters.team || pendingRestoredTeam || teamSelect.value
 			cskh.clear(teamSelect)
 			teamSelect.appendChild(el('option', { value: '', text: t('All') }))
 			;(filterOptions.teams || []).forEach(function (tm) {
-				teamSelect.appendChild(el('option', { value: tm.team, text: tm.label || tm.team }))
+				const rawTeamLbl = String((tm && (tm.label || tm.team)) || '')
+				const safeTeamLbl =
+					anonMode && rawTeamLbl.indexOf('@') >= 0 ? String((tm && tm.team) || '') : rawTeamLbl
+				teamSelect.appendChild(el('option', { value: tm.team, text: safeTeamLbl }))
 			})
 			if (prevTeam) teamSelect.value = prevTeam
 			pendingRestoredTeam = ''
 		}
 		if (staffSelect) {
-			const prevStaff = currentFilters.staff || pendingRestoredStaff || staffSelect.value
+			const prevStaff = sanitizeStaffFilterValue(
+				currentFilters.staff || pendingRestoredStaff || staffSelect.value,
+				anonMode
+			)
 			const staffList = filterOptions.staff || []
 			cskh.clear(staffSelect)
 			staffSelect.appendChild(
 				el('option', {
 					value: '',
-					text: 'Tất cả nhân viên CSKH (' + staffList.length + ')',
+					text: anonMode
+						? 'Tất cả mã nhân sự (' + staffList.length + ')'
+						: 'Tất cả nhân viên CSKH (' + staffList.length + ')',
 				})
 			)
-			staffList.forEach(function (st) {
-				const label =
-					'CSKH: ' +
-					(st.full_name && st.full_name !== st.user ? st.full_name + ' (' + st.user + ')' : st.user)
-				staffSelect.appendChild(el('option', { value: st.user, text: label }))
+			const validValues = {}
+			staffList.forEach(function (st, idx) {
+				const info = formatStaffDisplayInfo(
+					st && (st.user || st.staff_user || st.staff),
+					st && (st.full_name || st.staff_name || st.display_name),
+					st && st.is_anonymized,
+					anonMode,
+					idx
+				)
+				if (!info.filterValue) return
+				validValues[info.filterValue] = true
+				const optLabel = info.isAnon
+					? info.label
+					: 'CSKH: ' +
+						(info.label && info.label !== info.filterValue
+							? info.label + ' (' + info.filterValue + ')'
+							: info.filterValue)
+				staffSelect.appendChild(el('option', { value: info.filterValue, text: optLabel }))
 			})
-			if (prevStaff) staffSelect.value = prevStaff
+			if (prevStaff && validValues[prevStaff]) {
+				staffSelect.value = prevStaff
+			} else if (!prevStaff) {
+				staffSelect.value = ''
+			}
 			pendingRestoredStaff = ''
+		}
+		if (referrerInput && referrerInput.parentNode) {
+			referrerInput.parentNode.hidden = anonMode
+			if (anonMode) referrerInput.value = ''
 		}
 		function hydrateQuickSourceAndDatalist(catalogRows) {
 			const mergedCatalog = []
@@ -1164,8 +1271,10 @@
 		const card = document.getElementById('mkt-drilldown-card')
 		const alertBox = document.getElementById('care-accept-alert')
 		if (!card) return
+		const anonMode = isBodAnonymizedMode()
+		const safeStaff = sanitizeStaffFilterValue(staffUser, anonMode)
 		activeDrillMetric = metricKey
-		activeDrillStaff = staffUser || ''
+		activeDrillStaff = safeStaff
 		activeDrillLabel = labelText || metricKey
 		persistOverviewFilters()
 
@@ -1181,8 +1290,8 @@
 			const canonical = buildCanonicalFilterParams(filters)
 			const query = Object.assign({}, canonical, {
 				metric_key: metricKey,
-				staff_row: staffUser || '',
-				search: activeDrillSearch || '',
+				staff_row: safeStaff,
+				search: anonMode ? '' : activeDrillSearch || '',
 				page: 1,
 				page_size: 50,
 			})
@@ -1197,10 +1306,11 @@
 					page: 1,
 					page_size: 50,
 				})
-				if (staffUser) fallbackQuery.staff = staffUser
+				if (safeStaff) fallbackQuery.staff = safeStaff
 				res = await cskh.get('crm_cskh.api.worker_marketing_ui.constituent_records', fallbackQuery)
 			}
 			cskh.clear(card)
+			const resAnon = Boolean(anonMode || (res && res.allow_pii === false))
 
 			// Quick status/metric filter pills inside drill-down (matches localhost:3005 Quản lý SĐT & Tiến trình pills)
 			const pillSpecs = [
@@ -1242,7 +1352,7 @@
 				id: 'mkt-drilldown-search',
 				class: 'cskh-input',
 				type: 'text',
-				value: activeDrillSearch || '',
+				value: resAnon ? '' : activeDrillSearch || '',
 				placeholder: 'Tìm nhanh theo Tên NLĐ, SĐT, KCN/Nhà máy, CTV...',
 				style: 'max-width: 280px;',
 			})
@@ -1252,7 +1362,7 @@
 				text: t('Search'),
 				onclick: function () {
 					activeDrillSearch = (searchInput && searchInput.value.trim()) || ''
-					openConstituentDrilldown(metricKey, staffUser, labelText, { scroll: false })
+					openConstituentDrilldown(metricKey, safeStaff, labelText, { scroll: false })
 				},
 			})
 			const exportDrillBtn = el('button', {
@@ -1265,13 +1375,39 @@
 						'drilldown',
 						{
 							metric_key: metricKey,
-							staff_row: staffUser || '',
-							search: activeDrillSearch || '',
+							staff_row: safeStaff,
+							search: resAnon ? '' : activeDrillSearch || '',
 						},
 						exportDrillBtn
 					)
 				},
 			})
+			const staffSuffix = safeStaff
+				? resAnon
+					? ' (Nhân sự ' + safeStaff + ')'
+					: ' (' + safeStaff + ')'
+				: ''
+			const headerControls = []
+			if (!resAnon) {
+				headerControls.push(searchInput, searchBtn)
+			}
+			headerControls.push(
+				exportDrillBtn,
+				el('button', {
+					type: 'button',
+					class: 'cskh-btn is-small',
+					text: t('Close constituent list'),
+					onclick: function () {
+						activeDrillMetric = ''
+						activeDrillStaff = ''
+						activeDrillLabel = ''
+						activeDrillSearch = ''
+						persistOverviewFilters()
+						card.hidden = true
+						cskh.clear(card)
+					},
+				})
+			)
 
 			const headerRow = el(
 				'div',
@@ -1284,33 +1420,17 @@
 						el('h3', {
 							style: 'margin: 0; font-size: 16px;',
 							text:
-								'Danh sách SĐT & Tiến trình cấu thành: ' +
+								(resAnon
+									? 'Danh sách hồ sơ ẩn danh cấu thành: '
+									: 'Danh sách SĐT & Tiến trình cấu thành: ') +
 								(labelText || metricKey) +
-								(staffUser ? ' (' + staffUser + ')' : '') +
+								staffSuffix +
 								' — ' +
 								number(res.total || 0) +
 								' hồ sơ',
 						}),
 					]),
-					el('div', { class: 'cskh-actions' }, [
-						searchInput,
-						searchBtn,
-						exportDrillBtn,
-						el('button', {
-							type: 'button',
-							class: 'cskh-btn is-small',
-							text: t('Close constituent list'),
-							onclick: function () {
-								activeDrillMetric = ''
-								activeDrillStaff = ''
-								activeDrillLabel = ''
-								activeDrillSearch = ''
-								persistOverviewFilters()
-								card.hidden = true
-								cskh.clear(card)
-							},
-						}),
-					]),
+					el('div', { class: 'cskh-actions' }, headerControls),
 				]
 			)
 			card.appendChild(headerRow)
@@ -1695,10 +1815,11 @@
 		summaryBox.appendChild(grid)
 	}
 
-	function renderPerStaffTable(staffBox, staffRows) {
+	function renderPerStaffTable(staffBox, staffRows, allowPiiFlag) {
 		if (!staffBox) return
 		cskh.clear(staffBox)
 		staffBox.hidden = false
+		const anonMode = isBodAnonymizedMode(allowPiiFlag)
 
 		function pillBtn(val, textStr, cls, metricKey, staffUser, labelText) {
 			return el('button', {
@@ -1713,7 +1834,7 @@
 
 		const thead = el('thead', {}, [
 			el('tr', {}, [
-				el('th', { text: 'Nhân viên CSKH' }),
+				el('th', { text: anonMode ? 'Mã nhân sự (Ẩn danh)' : 'Nhân viên CSKH' }),
 				el('th', { class: 'is-center', text: 'Tổng SĐT giao' }),
 				el('th', { class: 'is-center', text: 'Đã liên hệ' }),
 				el('th', { class: 'is-center', text: 'Chưa gọi (Tồn)' }),
@@ -1741,10 +1862,20 @@
 				])
 			)
 		} else {
-			staffRows.forEach(function (r) {
-				const u = r.user || ''
-				const ownerAtPlc = r.owner_at_placement || u
-				const displayName = r.full_name || u
+			staffRows.forEach(function (r, idx) {
+				const staffInfo = formatStaffDisplayInfo(r.user || '', r.full_name || '', r.is_anonymized, anonMode, idx)
+				const ownerInfo = formatStaffDisplayInfo(
+					r.owner_at_placement || r.user || '',
+					r.full_name || '',
+					r.is_anonymized,
+					anonMode,
+					idx
+				)
+				const u = staffInfo.filterValue
+				const ownerAtPlc = ownerInfo.filterValue
+				const displayName = staffInfo.label
+				const safeTeam = r.team && (!staffInfo.isAnon || String(r.team).indexOf('@') < 0) ? r.team : ''
+				const subLineText = [staffInfo.subCode, safeTeam].filter(Boolean).join(' • ')
 				const cyclesOpenedVal = Number(r.cycles_opened || 0)
 				const activeCyclesVal = Number(r.active_cycles || 0)
 				const uncontactedVal = Number(r.uncontacted_cycles || 0)
@@ -1774,12 +1905,13 @@
 
 				tbody.appendChild(
 					el('tr', { 'data-staff-user': u, 'data-owner-at-placement': ownerAtPlc }, [
-						// 1. Nhân viên CSKH
+						// 1. Nhân viên CSKH / Mã nhân sự ẩn danh (BOD)
 						el('td', {}, [
 							el('div', { style: 'font-weight: 600; color: #0f172a;', text: displayName }),
 							el('div', {
+								class: staffInfo.isAnon ? 'cskh-mono' : '',
 								style: 'font-size: 11.5px; color: #64748b;',
-								text: '@' + u.split('@')[0] + (r.team ? ' • ' + r.team : ''),
+								text: subLineText,
 							}),
 						]),
 						// 2. Tổng SĐT giao (Mở trong kỳ = cycles_opened_in_period; Tồn đang mở = active_cycles_now; KHÔNG dùng Math.max)
@@ -2037,12 +2169,12 @@
 									})
 								: null,
 						]),
-						// 12. Chi tiết (Xem SĐT ↗ -> dùng cùng metric_key cycles_opened_in_period với cột Tổng SĐT giao)
+						// 12. Chi tiết (Xem SĐT ↗ / Xem chi tiết ↗ -> dùng cùng metric_key cycles_opened_in_period với cột Tổng SĐT giao)
 						el('td', { class: 'is-right' }, [
 							el('button', {
 								type: 'button',
 								class: 'mkt-view-phones-btn',
-								text: 'Xem SĐT ↗',
+								text: anonMode ? 'Xem chi tiết ↗' : 'Xem SĐT ↗',
 								onclick: function () {
 									openConstituentDrilldown(
 										'cycles_opened_in_period',
@@ -2063,11 +2195,15 @@
 					el('div', {}, [
 						el('h2', {
 							class: 'mkt-staff-card-title',
-							text: '👥 Bảng Chi Tiết Hoạt Động Chăm Sóc Của Từng Nhân Viên CSKH',
+							text: anonMode
+								? '👥 Bảng Chi Tiết Hoạt Động Theo Mã Nhân Sự Ẩn Danh'
+								: '👥 Bảng Chi Tiết Hoạt Động Chăm Sóc Của Từng Nhân Viên CSKH',
 						}),
 						el('p', {
 							class: 'mkt-staff-card-sub',
-							text: 'Bấm vào bất kỳ chỉ số nào của nhân viên hoặc "Xem SĐT" để xem danh sách SĐT cấu thành tương ứng',
+							text: anonMode
+								? 'Hiển thị mã nhân sự ẩn danh (0 PII) cho Ban Giám đốc; bấm vào chỉ số hoặc "Xem chi tiết" để xem danh sách hồ sơ ẩn danh'
+								: 'Bấm vào bất kỳ chỉ số nào của nhân viên hoặc "Xem SĐT" để xem danh sách SĐT cấu thành tương ứng',
 						}),
 					]),
 					el('span', {
@@ -2082,7 +2218,8 @@
 		)
 	}
 
-	function renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort, cycConv) {
+	function renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort, cycConv, allowPiiFlag) {
+		const anonMode = isBodAnonymizedMode(allowPiiFlag)
 		if (funnelBox) {
 			cskh.clear(funnelBox)
 			const step1Total = Number(flow.cycles_opened_in_period || 0)
@@ -2262,9 +2399,21 @@
 			const fullRate = normalizeRateMetric(cohort.full_cohort_retention_rate)
 			const perOwnerRows = cohort.per_cskh_cohort_rows || []
 
-			const ownerPills = perOwnerRows.map(function (cr) {
-				const ou = cr.owner_at_placement || cr.staff_user || ''
-				const oName = cr.staff_name || ou
+			const ownerPills = perOwnerRows.map(function (cr, idx) {
+				const oInfo = formatStaffDisplayInfo(
+					cr.owner_at_placement || cr.staff_user || '',
+					cr.staff_name || '',
+					cr.is_anonymized,
+					anonMode,
+					idx
+				)
+				const ou = oInfo.filterValue
+				const oName = oInfo.label
+				const pillPrefix = oInfo.isAnon
+					? oName
+					: oName && oName !== ou
+						? oName + ' (' + ou + ')'
+						: ou
 				const oFull = normalizeRateMetric(cr.full_cohort_retention_rate)
 				const oPass = normalizeRateMetric(cr.pass_rate_among_concluded)
 				const oRate = oFull.pct !== null || !oFull.is_finalized ? oFull : oPass
@@ -2278,10 +2427,8 @@
 					'data-rate-comma': oComma,
 					style: 'border: 1px solid #cbd5e1; padding: 3px 8px; font-size: 11.5px;',
 					text:
-						oName +
-						' (' +
-						ou +
-						'): ' +
+						pillPrefix +
+						': ' +
 						number(cr.A || 0) +
 						'/' +
 						number(cr.N || 0) +
@@ -2535,6 +2682,7 @@
 	function renderBottomThreeCards(bottomGrid, mktData) {
 		if (!bottomGrid) return
 		cskh.clear(bottomGrid)
+		const anonMode = isBodAnonymizedMode(mktData && mktData.allow_pii)
 
 		const interviews = (mktData && mktData.upcoming_interviews) || []
 		const monitoring = (mktData && mktData.workday_monitoring_list) || []
@@ -2550,12 +2698,15 @@
 				})
 			)
 		} else {
-			interviews.forEach(function (iv) {
-				const wName = iv.worker_name || iv.display_name || iv.worker_code || 'NLĐ'
+			interviews.forEach(function (iv, idx) {
+				const wName = anonMode
+					? 'NLĐ #' + String(iv.row_index || idx + 1)
+					: iv.worker_name || iv.display_name || iv.worker_code || 'NLĐ'
 				const phone = iv.primary_phone || iv.national_phone || '—'
 				const owner = iv.current_owner || iv.assigned_to || iv.attributed_user || '—'
-				const unit = [iv.receiving_company, iv.industrial_zone].filter(Boolean).join(' — ') || iv.campaign || '—'
+				const unit = [iv.receiving_company, iv.industrial_zone].filter(Boolean).join(' — ') || (anonMode ? '—' : iv.campaign || '—')
 				const pvDate = iv.interview_date ? cskh.formatDateOnly(iv.interview_date) : '—'
+				const srcLbl = SOURCE_LABELS[iv.cycle_source_group] || iv.cycle_source_group || '—'
 
 				ivListEl.appendChild(
 					el(
@@ -2564,7 +2715,7 @@
 							type: 'button',
 							class: 'mkt-feed-item',
 							onclick: function () {
-								if (caps.pii && iv.work_item) {
+								if (!anonMode && caps.pii && iv.work_item) {
 									openInlineRecordDrawer(iv.work_item)
 								} else {
 									openConstituentDrilldown(
@@ -2586,7 +2737,7 @@
 							]),
 							el('div', {
 								style: 'font-size: 12px; color: #475569; margin-top: 4px;',
-								text: 'SĐT: ' + phone + ' • CSKH: ' + owner,
+								text: anonMode ? 'Nguồn: ' + srcLbl : 'SĐT: ' + phone + ' • CSKH: ' + owner,
 							}),
 							el('div', {
 								style: 'font-size: 11.5px; color: #64748b; margin-top: 2px;',
@@ -2619,8 +2770,10 @@
 				})
 			)
 		} else {
-			monitoring.forEach(function (m) {
-				const wName = m.worker_name || m.display_name || m.worker_code || 'NLĐ'
+			monitoring.forEach(function (m, idx) {
+				const wName = anonMode
+					? 'NLĐ #' + String(m.row_index || idx + 1)
+					: m.worker_name || m.display_name || m.worker_code || 'NLĐ'
 				const phone = m.primary_phone || m.national_phone || '—'
 				const startD = m.actual_start_date ? cskh.formatDateOnly(m.actual_start_date) : '—'
 				const cDays = Number(m.confirmed_workdays || 0)
@@ -2639,7 +2792,7 @@
 							type: 'button',
 							class: 'mkt-feed-item',
 							onclick: function () {
-								if (caps.pii && m.work_item) {
+								if (!anonMode && caps.pii && m.work_item) {
 									openInlineRecordDrawer(m.work_item)
 								} else {
 									openConstituentDrilldown(
@@ -2661,7 +2814,7 @@
 							]),
 							el('div', {
 								style: 'font-size: 12px; color: #475569; margin-top: 4px;',
-								text: 'SĐT: ' + phone + ' • Nhận việc: ' + startD,
+								text: anonMode ? 'Nhận việc: ' + startD : 'SĐT: ' + phone + ' • Nhận việc: ' + startD,
 							}),
 							el(
 								'div',
@@ -2698,14 +2851,23 @@
 				})
 			)
 		} else {
-			recentLogs.forEach(function (lg) {
-				const performer = lg.attributed_user || lg.current_owner || 'CSKH'
+			recentLogs.forEach(function (lg, idx) {
+				const rawPerf = lg.attributed_user || lg.current_owner || ''
+				const performer = anonMode
+					? isAnonymousStaffCode(rawPerf)
+						? 'Nhân sự ' + String(rawPerf).trim().toUpperCase()
+						: 'CSKH ẩn danh'
+					: rawPerf || 'CSKH'
 				const ts = lg.occurred_at ? cskh.formatDate(lg.occurred_at) : '—'
-				const wName = lg.worker_name || lg.display_name || lg.worker_code || 'NLĐ'
-				const phone = lg.primary_phone || lg.national_phone || ''
+				const wName = anonMode
+					? 'NLĐ #' + String(lg.row_index || idx + 1)
+					: lg.worker_name || lg.display_name || lg.worker_code || 'NLĐ'
+				const phone = anonMode ? '' : lg.primary_phone || lg.national_phone || ''
 				const stageLbl = STAGE_LABELS[lg.worker_stage] || lg.worker_stage || 'Đang chăm sóc'
 				const srcLbl = SOURCE_LABELS[lg.cycle_source_group] || lg.cycle_source_group || ''
-				const noteTxt = lg.attempt_note || lg.outcome_code || 'Đã ghi nhận kết quả liên hệ chăm sóc'
+				const noteTxt = anonMode
+					? lg.outcome_code || 'Đã ghi nhận kết quả liên hệ chăm sóc'
+					: lg.attempt_note || lg.outcome_code || 'Đã ghi nhận kết quả liên hệ chăm sóc'
 
 				logListEl.appendChild(
 					el(
@@ -2714,7 +2876,7 @@
 							type: 'button',
 							class: 'mkt-feed-item',
 							onclick: function () {
-								if (caps.pii && lg.work_item) {
+								if (!anonMode && caps.pii && lg.work_item) {
 									openInlineRecordDrawer(lg.work_item)
 								} else {
 									openConstituentDrilldown('contact_logs_in_period', '', 'Nhật ký CSKH gần nhất')
@@ -2728,7 +2890,7 @@
 							]),
 							el('div', {
 								style: 'font-size: 12.5px; font-weight: 600; color: #0f172a; margin-top: 3px;',
-								text: 'NLĐ: ' + wName + (phone ? ' (' + phone + ')' : ''),
+								text: (anonMode ? '' : 'NLĐ: ') + wName + (phone ? ' (' + phone + ')' : ''),
 							}),
 							el('div', { style: 'display: flex; align-items: center; gap: 6px; margin-top: 4px;' }, [
 								el('span', {
@@ -2789,8 +2951,9 @@
 		}
 		card.hidden = false
 
+		const ovAllowPii = mktData && mktData.allow_pii !== undefined ? Boolean(mktData.allow_pii) : Boolean(caps.pii)
 		if (mktData && mktData.filter_options) {
-			populateFilterOptions(mktData.filter_options, mktData.filters || {})
+			populateFilterOptions(mktData.filter_options, mktData.filters || {}, ovAllowPii)
 		}
 
 		const stock = (mktData && mktData.current_stock) || {}
@@ -2803,10 +2966,10 @@
 		renderTop6KpiCards(summaryBox, stock, flow, cohort, cycConv)
 
 		// 2. Detailed Per-CSKH Staff Table right below the 6 cards
-		renderPerStaffTable(staffBox, staffRows)
+		renderPerStaffTable(staffBox, staffRows, ovAllowPii)
 
 		// 3. Conversion Funnel (+ Cohort Retention) & 4-Source Comparison Chart
-		renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort, cycConv)
+		renderFunnelAndCohort(funnelBox, cohortBox, stock, flow, cohort, cycConv, ovAllowPii)
 		renderFourSourceChart(sourceChartBox, (mktData && mktData.by_source_rows) || [])
 
 		// 4. Bottom 3 Operational Cards

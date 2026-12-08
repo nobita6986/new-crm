@@ -28,7 +28,15 @@ from crm_cskh.p2_permissions import (
 	_is_system,
 	_roles,
 )
-from crm_cskh.services import contact_attempt, followup, lead_sources, ownership, reporting, runtime_cache
+from crm_cskh.services import (
+	bod_anonymizer,
+	contact_attempt,
+	followup,
+	lead_sources,
+	ownership,
+	reporting,
+	runtime_cache,
+)
 from crm_cskh.services import worker_intake as intake_svc
 from crm_cskh.services.errors import (
 	Conflict,
@@ -3130,7 +3138,13 @@ def get_marketing_overview(
 		raise InvalidRequest("Từ ngày không được lớn hơn Đến ngày.")
 
 	team_f = (parse_optional_str(team, "Nhóm không hợp lệ.") or "").strip()
-	staff_f = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f_raw = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f = staff_f_raw
+	staff_f_display = staff_f_raw
+	if is_bod_only and staff_f_raw:
+		staff_f_display = bod_anonymizer.normalize_anonymous_staff_code(staff_f_raw)
+		matched_bod_u = bod_anonymizer.resolve_bod_staff_users(staff_f_display)
+		staff_f = next(iter(sorted(matched_bod_u))) if matched_bod_u else "__bod_unmatched__"
 	source_f = (parse_optional_str(source, "Nguồn không hợp lệ.") or "").strip()
 	src_mode = (parse_optional_str(source_mode, "Chế độ lọc nguồn không hợp lệ.") or "cycle").strip().lower()
 	if src_mode not in ("cycle", "original"):
@@ -3217,7 +3231,11 @@ def get_marketing_overview(
 	for a in filtered_attempts:
 		if a.get("staff_user"):
 			staff_users.add(a["staff_user"])
-	if staff_f and (scope["scope"] in ("system", "all") or staff_f == actor or _in_team(actor, staff_f)):
+	if (
+		staff_f
+		and staff_f != "__bod_unmatched__"
+		and (scope["scope"] in ("system", "all") or staff_f == actor or _in_team(actor, staff_f))
+	):
 		staff_users.add(staff_f)
 	if not staff_users and _is_staff(actor) and not is_bod_only:
 		staff_users.add(actor)
@@ -3228,7 +3246,11 @@ def get_marketing_overview(
 			continue
 		if team_f and user_team_map.get(u, "") != team_f:
 			continue
-		full_name = frappe.db.get_value("User", u, "full_name") or u
+		if is_bod_only:
+			pub_u, pub_name = bod_anonymizer.anonymize_staff_identity(u)
+		else:
+			pub_u = u
+			pub_name = frappe.db.get_value("User", u, "full_name") or u
 		u_cycles = [c for c in filtered_cycles if c.get("effective_owner") == u]
 		u_place_cycles = [c for c in filtered_cycles if c.get("placement_owner") == u]
 		u_attempts = [a for a in filtered_attempts if a.get("staff_user") == u]
@@ -3316,8 +3338,9 @@ def get_marketing_overview(
 
 		per_staff.append(
 			{
-				"user": u,
-				"full_name": full_name,
+				"user": pub_u,
+				"full_name": pub_name,
+				"is_anonymized": is_bod_only,
 				"team": user_team_map.get(u, ""),
 				# 13 required metrics for per-CSKH-staff overview:
 				"active_cycles": active_cnt,
@@ -3448,9 +3471,27 @@ def get_marketing_overview(
 	over_7_rate_on_verified = round((cohort_a / verified_total) * 100, 1) if verified_total > 0 else None
 	over_7_rate_on_total = round((cohort_a / cohort_n) * 100, 1) if cohort_n > 0 else None
 
+	if is_bod_only:
+		anon_opt_map: dict[str, dict[str, object]] = {}
+		for u in opt_staff_set:
+			code, lbl = bod_anonymizer.anonymize_staff_identity(u)
+			if code and code not in anon_opt_map:
+				anon_opt_map[code] = {"user": code, "full_name": lbl, "is_anonymized": True}
+		staff_opt_list = [anon_opt_map[c] for c in sorted(anon_opt_map)]
+	else:
+		staff_opt_list = [
+			{
+				"user": u,
+				"full_name": frappe.db.get_value("User", u, "full_name") or u,
+				"is_anonymized": False,
+			}
+			for u in sorted(opt_staff_set)
+		]
+
 	return {
 		"scope": "all" if scope["scope"] in ("system", "all") else scope["scope"],
 		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"period": {
 			"from": d_from.isoformat(),
 			"to": d_to.isoformat(),
@@ -3459,25 +3500,22 @@ def get_marketing_overview(
 			"date_from": d_from.isoformat(),
 			"date_to": d_to.isoformat(),
 			"team": team_f,
-			"staff": staff_f,
+			"staff": staff_f_display if is_bod_only else staff_f,
 			"source": source_f,
 			"source_mode": src_mode,
 			"campaign": camp_f,
-			"referrer": ref_f,
+			"referrer": "" if is_bod_only else ref_f,
 			"receiving_company": comp_f,
 		},
 		"filter_options": {
 			"teams": teams_list,
-			"staff": [
-				{"user": u, "full_name": frappe.db.get_value("User", u, "full_name") or u}
-				for u in sorted(opt_staff_set)
-			],
+			"staff": staff_opt_list,
 			"sources": sorted(opt_sources),
 			"campaigns": [
 				{"campaign": k, "title": v}
 				for k, v in sorted(opt_campaigns.items(), key=lambda pair: pair[1])
 			],
-			"referrers": sorted(opt_referrers),
+			"referrers": [] if is_bod_only else sorted(opt_referrers),
 			"receiving_companies": sorted(opt_companies),
 		},
 		"current_stock": {
@@ -3556,7 +3594,12 @@ def list_constituent_records(
 		raise InvalidRequest("Từ ngày không được lớn hơn Đến ngày.")
 
 	team_f = (parse_optional_str(team, "Nhóm không hợp lệ.") or "").strip()
-	staff_f = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f_raw = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f = staff_f_raw
+	if is_bod_only and staff_f_raw:
+		anon_code = bod_anonymizer.normalize_anonymous_staff_code(staff_f_raw)
+		matched_bod_u = bod_anonymizer.resolve_bod_staff_users(anon_code)
+		staff_f = next(iter(sorted(matched_bod_u))) if matched_bod_u else "__bod_unmatched__"
 	source_f = (parse_optional_str(source, "Nguồn không hợp lệ.") or "").strip()
 	src_mode = (parse_optional_str(source_mode, "Chế độ lọc nguồn không hợp lệ.") or "cycle").strip().lower()
 	if src_mode not in ("cycle", "original"):

@@ -2901,6 +2901,8 @@ body:has(#cskh-root) {
 }
 
 .cskh-field[hidden],
+.cskh-btn[hidden],
+.cskh-card[hidden],
 .cskh-grid[hidden],
 .cskh-assign-metrics[hidden],
 .cskh-assign-layout[hidden],

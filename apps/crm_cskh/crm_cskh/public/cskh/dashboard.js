@@ -17,13 +17,51 @@
 	const API_RUNS = 'crm_cskh.api.run_history.runs'
 	const API_ACCEPTANCE = 'crm_cskh.api.worker_intake.acceptance_board'
 	const API_EXPORT_CSV = 'crm_cskh.api.worker_intake.export_acceptance_csv'
+	const ANON_STAFF_CODE_RE = /^CSKH-[0-9A-F]{8}$/i
 
 	let lastPerUser = []
 	let lastRuns = []
+	let lastAllowPii = Boolean(cskh.capabilities && cskh.capabilities() && cskh.capabilities().pii)
 	let assignedAllRunsByUser = {}
 	let assignedPerRun = {}
 
 	const reads = cskh.sequencer()
+
+	function isAnonymousStaffCode(value) {
+		return ANON_STAFF_CODE_RE.test(String(value || '').trim())
+	}
+
+	function isBodAnonMode(payloadAllowPii) {
+		const caps = (cskh.capabilities && cskh.capabilities()) || {}
+		return !caps.pii || payloadAllowPii === false
+	}
+
+	function formatDashOwner(row, anonMode, idx) {
+		const code = String((row && row.user) || '').trim()
+		const disp = String((row && (row.display_name || row.full_name)) || '').trim()
+		const isAnon = Boolean(anonMode || (row && row.is_anonymized) || isAnonymousStaffCode(code))
+		if (isAnon) {
+			const normCode = isAnonymousStaffCode(code) ? code.toUpperCase() : ''
+			const safeLabel =
+				disp && disp.indexOf('@') < 0
+					? disp
+					: normCode
+						? 'Nhân sự ' + normCode
+						: 'Nhân sự #' + String((idx || 0) + 1)
+			return {
+				isAnon: true,
+				key: normCode || code,
+				label: safeLabel,
+				subCode: normCode,
+			}
+		}
+		return {
+			isAnon: false,
+			key: code,
+			label: disp && disp !== code ? disp + ' (' + code + ')' : code,
+			subCode: '',
+		}
+	}
 
 	function runStatusLabel(value) {
 		const normalized = String(value || '').toLowerCase()
@@ -136,11 +174,12 @@
 		)
 	}
 
-	function refreshNarrowingOptions(perUser, runs) {
+	function refreshNarrowingOptions(perUser, runs, allowPiiFlag) {
 		const teamSelect = document.getElementById('dash-team')
 		const userSelect = document.getElementById('dash-user')
 		const runSelect = document.getElementById('dash-run')
 		if (!teamSelect || !userSelect) return
+		const anonMode = isBodAnonMode(allowPiiFlag)
 
 		const prevTeam = teamSelect.value
 		const prevUser = userSelect.value
@@ -148,10 +187,17 @@
 
 		const teams = {}
 		const users = []
-		;(perUser || []).forEach(function (row) {
-			if (row.user) users.push(row.user)
+		const seenUsers = {}
+		;(perUser || []).forEach(function (row, idx) {
+			const info = formatDashOwner(row, anonMode, idx)
+			if (info.key && !seenUsers[info.key]) {
+				seenUsers[info.key] = true
+				users.push(info)
+			}
 			const tName = row.team || ''
-			if (tName) teams[tName] = true
+			if (tName && (!anonMode || String(tName).indexOf('@') < 0)) {
+				teams[tName] = true
+			}
 		})
 
 		cskh.clear(teamSelect)
@@ -165,10 +211,10 @@
 
 		cskh.clear(userSelect)
 		userSelect.appendChild(cskh.el('option', { value: '', text: cskh.t('All') }))
-		users.forEach(function (user) {
-			userSelect.appendChild(cskh.el('option', { value: user, text: user }))
+		users.forEach(function (uInfo) {
+			userSelect.appendChild(cskh.el('option', { value: uInfo.key, text: uInfo.label }))
 		})
-		if (prevUser && users.indexOf(prevUser) >= 0) userSelect.value = prevUser
+		if (prevUser && seenUsers[prevUser]) userSelect.value = prevUser
 
 		if (runSelect) {
 			cskh.clear(runSelect)
@@ -196,14 +242,21 @@
 		const wantTeam = teamSelect ? teamSelect.value : ''
 		const wantUser = userSelect ? userSelect.value : ''
 		const wantRun = runSelect ? runSelect.value : ''
+		const anonMode = isBodAnonMode(lastAllowPii)
 
 		cskh.clear(wrap)
 		const totalWeight = (lastPerUser || []).reduce(function (sum, row) {
 			return sum + (row.weight || 0)
 		}, 0)
 
-		const filtered = (lastPerUser || []).filter(function (row) {
-			if (wantUser && row.user !== wantUser) return false
+		const filtered = (lastPerUser || []).filter(function (row, idx) {
+			const info = formatDashOwner(row, anonMode, idx)
+			if (wantUser) {
+				const matched = anonMode
+					? info.key.toUpperCase() === wantUser.toUpperCase()
+					: info.key === wantUser
+				if (!matched) return false
+			}
 			if (wantTeam && (row.team || '') !== wantTeam) return false
 			return true
 		})
@@ -223,7 +276,9 @@
 		const table = cskh.el('table', { class: 'cskh-table' }, [
 			cskh.el('thead', {}, [
 				cskh.el('tr', {}, [
-					cskh.el('th', { text: cskh.t('Assignee') }),
+					cskh.el('th', {
+						text: anonMode ? cskh.t('Anonymous staff code') : cskh.t('Assignee'),
+					}),
 					cskh.el('th', { class: 'num', text: cskh.t('Weight') }),
 					cskh.el('th', { class: 'num', text: cskh.t('Share') }),
 					cskh.el('th', { class: 'num', text: cskh.t('Currently assigned') }),
@@ -235,17 +290,32 @@
 			]),
 		])
 		const body = cskh.el('tbody')
-		filtered.forEach(function (row) {
+		filtered.forEach(function (row, idx) {
+			const info = formatDashOwner(row, anonMode, idx)
 			const share = totalWeight ? Math.round((row.weight / totalWeight) * 1000) / 10 : 0
 			const runTotal =
 				wantRun
-					? activeRunMap[row.user] || 0
-					: activeRunMap[row.user] !== undefined
-						? activeRunMap[row.user]
+					? activeRunMap[info.key] || 0
+					: activeRunMap[info.key] !== undefined
+						? activeRunMap[info.key]
 						: row.current_total
+			const ownerCell = info.isAnon
+				? cskh.el('td', {}, [
+						cskh.el('div', { style: 'font-weight: 600;', text: info.label }),
+						info.subCode
+							? cskh.el('div', {
+									class: 'cskh-muted cskh-mono',
+									style: 'font-size: 11.5px;',
+									text: info.subCode,
+								})
+							: null,
+					])
+				: cskh.el('td', { text: info.label })
+			const safeTeam =
+				row.team && (!anonMode || String(row.team).indexOf('@') < 0) ? row.team : '—'
 			body.appendChild(
-				cskh.el('tr', {}, [
-					cskh.el('td', { text: row.user }),
+				cskh.el('tr', { 'data-owner-key': info.key }, [
+					ownerCell,
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(row.weight) }),
 					cskh.el('td', { class: 'num', text: share + '%' }),
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(row.current_total) }),
@@ -258,7 +328,7 @@
 						class: 'num',
 						text: cskh.capacityLabel(row.remaining_capacity),
 					}),
-					cskh.el('td', { text: row.team || '—' }),
+					cskh.el('td', { text: safeTeam }),
 				])
 			)
 		})
@@ -373,12 +443,14 @@
 				]),
 			]),
 		])
+		const boardAnon = isBodAnonMode(board && board.allow_pii)
 		const tb = cskh.el('tbody')
-		rows.forEach(function (r) {
+		rows.forEach(function (r, idx) {
+			const info = formatDashOwner(r, boardAnon, idx)
 			tb.appendChild(
 				cskh.el('tr', {}, [
 					cskh.el('td', {
-						text: r.full_name && r.full_name !== r.user ? r.full_name + ' (' + r.user + ')' : r.user,
+						text: info.label,
 					}),
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(r.self_sourced_period) }),
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(r.active_protected) }),
@@ -411,6 +483,9 @@
 			loading.hidden = true
 			return
 		}
+		const capsAllowPii = !isBodAnonMode()
+		const exportBtn = document.getElementById('dash-export-csv')
+		if (exportBtn) exportBtn.hidden = !capsAllowPii
 		const mine = reads.next()
 		try {
 			const pair = await Promise.all([
@@ -419,14 +494,16 @@
 					date_to: dateTo,
 				}),
 				loadRunsSnapshot(),
-				cskh
-					.get(API_ACCEPTANCE, {
-						date_from: dateFrom || '',
-						date_to: dateTo || '',
-					})
-					.catch(function () {
-						return null
-					}),
+				capsAllowPii
+					? cskh
+							.get(API_ACCEPTANCE, {
+								date_from: dateFrom || '',
+								date_to: dateTo || '',
+							})
+							.catch(function () {
+								return null
+							})
+					: Promise.resolve(null),
 			])
 			if (mine !== reads.current()) return
 			const data = pair[0]
@@ -435,6 +512,8 @@
 			lastRuns = runSnap.items || []
 			assignedAllRunsByUser = runSnap.allAssigned || {}
 			assignedPerRun = runSnap.byRun || {}
+			lastAllowPii =
+				data && data.allow_pii !== undefined ? Boolean(data.allow_pii) : capsAllowPii
 
 			const cards = (data && data.cards) || {}
 			lastPerUser = (data && data.per_user) || []
@@ -443,7 +522,7 @@
 			renderCards(cards, {
 				assignment_events: data && data.assignment_events,
 			})
-			refreshNarrowingOptions(lastPerUser, lastRuns)
+			refreshNarrowingOptions(lastPerUser, lastRuns, lastAllowPii)
 			renderOwners()
 			renderRuns(lastRuns)
 

@@ -20,7 +20,7 @@ from frappe.utils import get_datetime, now_datetime
 from crm_cskh.api._params import parse_optional_str, parse_pagination
 from crm_cskh.p1_models import OWNED_ACTIVE_WORK_ITEM_STATES
 from crm_cskh.p2_models import ALL_WORK_ITEM_STATES
-from crm_cskh.services import runtime_cache
+from crm_cskh.services import bod_anonymizer, runtime_cache
 from crm_cskh.services.errors import Forbidden, InvalidRequest
 
 ALLOWED_POOL_STATES = {"eligible", "queued", "assigned", "conflict", "revoked", "closed", "invalid"}
@@ -1362,7 +1362,8 @@ def distribution_dashboard(user=None, campaign=None, date_from=None, date_to=Non
 		as_dict=True,
 	)
 
-	per_user = _per_user_breakdown(per_user_rows)
+	allow_pii = bool(scope.get("pii", True))
+	per_user = _per_user_breakdown(per_user_rows, anonymize=not allow_pii)
 
 	# The assignment events of a campaign are the events of the **work items**
 	# of that campaign, and the events of its **distribution runs**. A
@@ -1379,6 +1380,8 @@ def distribution_dashboard(user=None, campaign=None, date_from=None, date_to=Non
 
 	return {
 		"scope": scope["scope"],
+		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"cards": {
 			"unique_customers": unique_leads,
 			"eligible_unassigned": queued,
@@ -1400,7 +1403,7 @@ def distribution_dashboard(user=None, campaign=None, date_from=None, date_to=Non
 	}
 
 
-def _per_user_breakdown(rows):
+def _per_user_breakdown(rows, *, anonymize: bool = False):
 	"""Build the `per_user` breakdown of the dashboard.
 
 	The rows are the (user, campaign, current_total) groups of the assigned
@@ -1423,29 +1426,33 @@ def _per_user_breakdown(rows):
 	  are exact.
 
 	The per-campaign detail is returned in `campaigns`, so the dashboard can
-	drill down without a second request (P1 §9.5).
+	drill down without a second request (P1 §9.5). When `anonymize=True`
+	(`CSKH BOD Viewer`), `user` is replaced with the deterministic anonymous
+	staff code (`CSKH-XXXXXXXX`) shared with `get_cskh_overview` and Excel.
 	"""
 	rows = list(rows or [])
 	if not rows:
 		return []
 
 	users = sorted({row.user for row in rows if row.user})
-	campaigns = sorted({row.campaign for row in rows if row.campaign})
-	if not users or not campaigns:
+	if not users:
 		return []
+	campaigns = sorted({row.campaign for row in rows if row.campaign})
 
-	placeholders = ",".join(["%s"] * len(users))
-	campaign_placeholders = ",".join(["%s"] * len(campaigns))
-	rule_rows = frappe.db.sql(
-		f"""select campaign, `user`, weight, capacity_limit, version
-		    from `tabCSKH Assignment Rule`
-		    where enabled = 1
-		      and `user` in ({placeholders})
-		      and campaign in ({campaign_placeholders})
-		    order by version asc""",
-		tuple(users) + tuple(campaigns),
-		as_dict=True,
-	)
+	rule_rows = []
+	if campaigns and frappe.db.table_exists("CSKH Assignment Rule"):
+		placeholders = ",".join(["%s"] * len(users))
+		campaign_placeholders = ",".join(["%s"] * len(campaigns))
+		rule_rows = frappe.db.sql(
+			f"""select campaign, `user`, weight, capacity_limit, version
+			    from `tabCSKH Assignment Rule`
+			    where enabled = 1
+			      and `user` in ({placeholders})
+			      and campaign in ({campaign_placeholders})
+			    order by version asc""",
+			tuple(users) + tuple(campaigns),
+			as_dict=True,
+		)
 
 	# The **newest** rule of a (campaign, user) pair wins.
 	rules = {}
@@ -1455,7 +1462,9 @@ def _per_user_breakdown(rows):
 	# (user, campaign) -> current_total
 	usage = {}
 	for row in rows:
-		key = (row.user, row.campaign)
+		if not row.user:
+			continue
+		key = (row.user, row.campaign or None)
 		usage[key] = usage.get(key, 0) + int(row.current_total or 0)
 
 	per_user = []
@@ -1465,11 +1474,13 @@ def _per_user_breakdown(rows):
 		capacity = 0
 		unlimited = False
 		detail = []
-		for (row_user, row_campaign), count in sorted(usage.items()):
+		for (row_user, row_campaign), count in sorted(
+			usage.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")
+		):
 			if row_user != user:
 				continue
 			total += count
-			rule = rules.get((row_campaign, user))
+			rule = rules.get((row_campaign, user)) if row_campaign else None
 			limit = int(rule.capacity_limit or 0) if rule else 0
 			rule_weight = int(rule.weight or 0) if rule else 0
 			weight = max(weight, rule_weight)
@@ -1478,28 +1489,42 @@ def _per_user_breakdown(rows):
 			else:
 				# 0 = unlimited: the aggregate of the user is unbounded.
 				unlimited = True
-			detail.append(
-				{
-					"campaign": row_campaign,
-					"weight": rule_weight,
-					"current_total": count,
-					"capacity": limit or None,
-					"remaining_capacity": (limit - count) if limit else None,
-				}
-			)
-		per_user.append(
-			{
-				"user": user,
+			if row_campaign:
+				detail.append(
+					{
+						"campaign": row_campaign,
+						"weight": rule_weight,
+						"current_total": count,
+						"capacity": limit or None,
+						"remaining_capacity": (limit - count) if limit else None,
+					}
+				)
+		if anonymize:
+			pub_user, pub_label = bod_anonymizer.anonymize_staff_identity(user)
+			entry = {
+				"user": pub_user,
+				"display_name": pub_label,
+				"is_anonymized": True,
 				"weight": weight,
 				"current_total": total,
 				"capacity": None if unlimited else (capacity or None),
 				"remaining_capacity": None if unlimited else (capacity - total),
 				"campaigns": detail,
 			}
-		)
+		else:
+			entry = {
+				"user": user,
+				"is_anonymized": False,
+				"weight": weight,
+				"current_total": total,
+				"capacity": None if unlimited else (capacity or None),
+				"remaining_capacity": None if unlimited else (capacity - total),
+				"campaigns": detail,
+			}
+		per_user.append(entry)
 
-	# The breakdown is ordered by weight, then by the user, so the table of
-	# the dashboard is stable (P1 §9.5).
+	# The breakdown is ordered by weight, then by the public `user` identifier,
+	# so the table of the dashboard is stable without leaking real email order (P1 §9.5).
 	per_user.sort(key=lambda item: (-int(item["weight"] or 0), item["user"] or ""))
 	return per_user
 
