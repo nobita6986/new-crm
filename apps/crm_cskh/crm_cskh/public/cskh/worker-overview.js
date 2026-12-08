@@ -27,7 +27,8 @@
 
 	const caps = cskh.capabilities() || {}
 	const STALE_AFTER_MS = 300000
-	const OVERVIEW_FILTER_KEY = 'cskh_marketing_overview_filters_v1'
+	const OVERVIEW_FILTER_KEY =
+		'cskh_marketing_overview_filters_v1:' + (caps.pii ? 'pii' : 'bod')
 	let loadedAt = 0
 	let lastAsOfText = ''
 	let failed = false
@@ -95,7 +96,7 @@
 		if (anonMode) {
 			return isAnonymousStaffCode(clean) ? clean.toUpperCase() : ''
 		}
-		return clean
+		return isAnonymousStaffCode(clean) ? '' : clean
 	}
 
 	function formatStaffDisplayInfo(rawCode, rawName, isAnonRow, anonMode, fallbackIdx) {

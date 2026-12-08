@@ -299,6 +299,16 @@ Bộ tham số lọc dùng chung (`CommonFilterParams` — đẩy toàn bộ l�
      - `GET crm_cskh.api.dashboard.distribution`:
        - Cấp gốc trả kèm `allow_pii = false`, `pii_redacted = true`.
        - `per_user[i]`: `user = "CSKH-XXXXXXXX"`, `display_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true`, giữ nguyên toàn bộ số liệu `weight`, `current_total`, `capacity`, `remaining_capacity`, `campaigns` (hỗ trợ cả hồ sơ không chiến dịch `campaign IS NULL`).
+     - `GET crm_cskh.api.workflow.progress_summary` *(M4-03-RESIDUAL-B1 — hợp đồng trường cho T1A `/cskh/progress`)*:
+       - Cấp gốc trả kèm `allow_pii = false`, `pii_redacted = true` (các vai trò khác: `allow_pii = true`, `pii_redacted = false`).
+       - `per_user[i]` (BOD): `user = "CSKH-XXXXXXXX"` (trùng 1:1 với `get_cskh_overview.per_cskh_rows`), `display_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true`, `team = null` *(bỏ truy vấn `CRM Sales Hierarchy`, không trả node cá nhân hay tên trưởng nhóm có thể nhận diện nhân viên)*, sắp xếp theo mã ẩn danh sau khi ẩn danh; giữ nguyên toàn bộ 8 chỉ số (`assigned`, `in_progress`, `on_hold`, `closed`, `effective_attempts`, `connected_attempts`, `open_followups`, `overdue_followups`) và toàn bộ `cards` / `by_outcome_group` / `by_channel`.
+     - `GET crm_cskh.api.worker_intake.acceptance_board` & `GET crm_cskh.api.worker_intake.export_acceptance_csv` *(M4-03-RESIDUAL-B2 & B3)*:
+       - Cả hai API dùng chung dữ liệu `per_staff` đã ẩn danh từ `get_daily_acceptance_board`: cấp gốc trả `allow_pii = false`, `pii_redacted = true`, giữ nguyên `summary` tổng hợp, để rỗng `pending_interviews = []`, `pending_workdays = []`, `completed_7d_items = []`.
+       - `per_staff[i]` (BOD): `user = "CSKH-XXXXXXXX"`, `full_name = "Nhân sự CSKH-XXXXXXXX"`, `display_name = "Nhân sự CSKH-XXXXXXXX"`, `is_anonymized = true`, giữ nguyên đủ 8 chỉ số (`self_sourced_period`, `active_protected`, `connected_active`, `interview_scheduled`, `working_1_to_6`, `completed_7_days_today`, `completed_7_days_period`, `dropped_period`), tie-break theo mã ẩn danh.
+       - CSV tải về (`export_acceptance_csv`, BOD): dùng tiêu đề `Mã nhân sự (ẩn danh)`, `Nhân sự CSKH` và đúng dữ liệu `per_staff` đã ẩn danh — sạch tuyệt đối email, họ tên thật và mã gốc (`CRM-LEAD-*`, `WI-*`).
+     - `GET crm_cskh.api.campaigns.rules` *(M4-03-RESIDUAL-B4)*:
+       - Thu quyền `CSKH BOD Viewer` ngay tại máy chủ (`_require_rules_read`): trả lỗi `Forbidden` (HTTP `403`, `code = "FORBIDDEN"`) trước khi kiểm tra tồn tại chiến dịch.
+       - Ma trận quyền máy chủ: `Administrator` / `System Manager` / `CSKH CRM Admin` được đọc toàn bộ; `Sales Manager` chỉ đọc chiến dịch trong nhóm hoặc chiến dịch dùng chung (và lọc rule theo nhánh của mình); `CSKH BOD Viewer`, `Sales User`, `Guest` bị từ chối `403 Forbidden`.
      - `GET crm_cskh.api.worker_marketing_ui.marketing_overview` (alias cũ): áp dụng cùng quy tắc ẩn danh `per_staff`, `filter_options.staff`, `filter_options.referrers = []`.
      - Excel `.xlsx` (`POST crm_cskh.api.marketing_crm.export_marketing_excel`):
        - Sheet `Tong_Quan_CSKH`: cột `Mã nhân viên` = `"CSKH-XXXXXXXX"`, cột `Họ tên CSKH` = `"Nhân sự CSKH-XXXXXXXX"`.
@@ -312,4 +322,5 @@ Bộ tham số lọc dùng chung (`CommonFilterParams` — đẩy toàn bộ l�
    - Không nối tiền tố `'@'` trước `staff_user` / `user` khi `allow_pii === false` hoặc `is_anonymized === true` (hiển thị trực tiếp `staff_name` / `display_name` và mã `CSKH-XXXXXXXX`).
    - Dropdown lọc nhân viên trên `/cskh` dùng `value = st.user` (`CSKH-XXXXXXXX`), nhãn gọn `st.full_name` (`Nhân sự CSKH-XXXXXXXX`, tránh lặp `Nhân sự CSKH-XXXXXXXX (CSKH-XXXXXXXX)`).
    - Bảng phân bổ `/cskh/dashboard` hiển thị `row.display_name || row.user` cho cột người phụ trách và dropdown lọc khi `allow_pii === false` / `row.is_anonymized === true`.
+   - Trang `/cskh/progress` (`progress.js`, hợp đồng B1): khi `data.allow_pii === false` / `row.is_anonymized === true`, hiển thị `row.display_name || row.user` (không nối `@`, không để lộ chuỗi có `@`) và ẩn cột `Team` (`team = null`) hoặc hiển thị `—`.
    - Vai trò có quyền PII (`CSKH CRM Admin`, `Sales Manager`, `Sales User`) giữ nguyên hành vi cũ (`is_anonymized = false`, hiển thị đầy đủ email và họ tên trong đúng phạm vi quyền).

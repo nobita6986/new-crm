@@ -333,7 +333,7 @@
 			)
 		})
 		table.appendChild(body)
-		wrap.appendChild(table)
+		wrap.appendChild(cskh.el('div', { class: 'cskh-table-scroll' }, [table]))
 	}
 
 	function renderRuns(runs) {
@@ -395,7 +395,7 @@
 			)
 		})
 		table.appendChild(body)
-		box.appendChild(table)
+		box.appendChild(cskh.el('div', { class: 'cskh-table-scroll' }, [table]))
 	}
 
 	function renderAcceptanceSection(board) {

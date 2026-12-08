@@ -927,44 +927,123 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 			}
 		)
 
+		from crm_cskh.services import bod_anonymizer
+
+		self.env.roles_by_user["mgr.kcn@kcn.vn"] = {"Sales Manager"}
+		self.env.tables["User"]["mgr.kcn@kcn.vn"] = {
+			"name": "mgr.kcn@kcn.vn",
+			"full_name": "Quản lý KCN",
+			"enabled": 1,
+		}
+		self.env.tables["User"]["mkt.a@kcn.vn"]["full_name"] = "Nguyễn Thị Hương"
+
 		with mock.patch.object(
 			worker_lifecycle.reporting,
 			"_scope",
-			side_effect=lambda u: {"scope": "all"}
-			if u in ("admin@kcn.vn", "bod@kcn.vn")
-			else {"scope": "self"},
+			side_effect=lambda u: {"scope": "all", "pii": False}
+			if u == "bod@kcn.vn"
+			else (
+				{"scope": "system", "pii": True}
+				if u == "admin@kcn.vn"
+				else {"scope": "team" if u == "mgr.kcn@kcn.vn" else "self", "pii": True}
+			),
 		):
 			staff_board = worker_lifecycle.get_daily_acceptance_board(
 				target_date="2026-12-05",
 				actor="mkt.a@kcn.vn",
 			)
 			self.assertTrue(staff_board["allow_pii"])
+			self.assertFalse(staff_board["pii_redacted"])
 			self.assertEqual(staff_board["summary"]["completed_7_days_today"], 1)
 			self.assertEqual(len(staff_board["completed_7d_items"]), 1)
 			self.assertEqual(staff_board["completed_7d_items"][0]["national_phone"], "0977888999")
 
+			mgr_board = worker_lifecycle.get_daily_acceptance_board(
+				target_date="2026-12-05",
+				actor="mgr.kcn@kcn.vn",
+			)
+			self.assertTrue(mgr_board["allow_pii"])
+			self.assertFalse(mgr_board["pii_redacted"])
+
+			admin_board = worker_lifecycle.get_daily_acceptance_board(
+				target_date="2026-12-05",
+				actor="admin@kcn.vn",
+			)
+			self.assertTrue(admin_board["allow_pii"])
+			self.assertFalse(admin_board["pii_redacted"])
+			self.assertEqual(admin_board["per_staff"][0]["user"], "mkt.a@kcn.vn")
+			self.assertEqual(admin_board["per_staff"][0]["full_name"], "Nguyễn Thị Hương")
+			self.assertFalse(admin_board["per_staff"][0]["is_anonymized"])
+
+			# M4-03-RESIDUAL-B2: BOD acceptance_board uses anonymized CSKH-XXXXXXXX code, 0 PII/emails/names/raw IDs
+			expected_code, expected_label = bod_anonymizer.anonymize_staff_identity("mkt.a@kcn.vn")
 			bod_board = worker_lifecycle.get_daily_acceptance_board(
 				target_date="2026-12-05",
 				actor="bod@kcn.vn",
 			)
 			self.assertFalse(bod_board["allow_pii"])
+			self.assertTrue(bod_board["pii_redacted"])
 			self.assertEqual(bod_board["pending_interviews"], [])
 			self.assertEqual(bod_board["pending_workdays"], [])
 			self.assertEqual(bod_board["completed_7d_items"], [])
-			bod_json = json.dumps(bod_board, ensure_ascii=False, default=str)
-			self.assertNotIn("0977888999", bod_json)
-			self.assertNotIn("Phạm Thị Chăm Chỉ", bod_json)
+			self.assertEqual(bod_board["summary"]["completed_7_days_today"], 1)
+			self.assertEqual(bod_board["summary"]["completed_7_days_period"], 1)
+			self.assertEqual(len(bod_board["per_staff"]), 1)
+			self.assertEqual(bod_board["per_staff"][0]["user"], expected_code)
+			self.assertEqual(bod_board["per_staff"][0]["full_name"], expected_label)
+			self.assertEqual(bod_board["per_staff"][0]["display_name"], expected_label)
+			self.assertTrue(bod_board["per_staff"][0]["is_anonymized"])
 			self.assertEqual(bod_board["per_staff"][0]["completed_7_days_today"], 1)
+			bod_json = json.dumps(bod_board, ensure_ascii=False, default=str)
+			for forbidden_tok in (
+				"0977888999",
+				"Phạm Thị Chăm Chỉ",
+				"mkt.a@kcn.vn",
+				"Nguyễn Thị Hương",
+				"WI-",
+				"CRM-LEAD-",
+				"LEAD-",
+				"@",
+			):
+				self.assertNotIn(forbidden_tok, bod_json)
 
-			# Formula injection guard in CSV export
+			# M4-03-RESIDUAL-B3: BOD export_acceptance_csv shares exact anonymized board data (clean of email, real name, formula, raw IDs)
 			self.env.tables["User"]["mkt.a@kcn.vn"]["full_name"] = "=CMD|' /C calc'!A0"
 			bod_csv = worker_lifecycle.export_acceptance_csv(
 				date_from="2026-12-05",
 				date_to="2026-12-05",
 				actor="bod@kcn.vn",
 			)
-			self.assertIn("'=CMD|' /C calc'!A0", bod_csv["csv_content"])
-			self.assertNotIn("0977888999", bod_csv["csv_content"])
+			self.assertFalse(bod_csv["allow_pii"])
+			self.assertTrue(bod_csv["pii_redacted"])
+			self.assertEqual(bod_csv["row_count"], 1)
+			self.assertIn(expected_code, bod_csv["csv_content"])
+			self.assertIn(expected_label, bod_csv["csv_content"])
+			for forbidden_tok in (
+				"0977888999",
+				"Phạm Thị Chăm Chỉ",
+				"mkt.a@kcn.vn",
+				"=CMD",
+				"WI-",
+				"CRM-LEAD-",
+				"LEAD-",
+				"@",
+			):
+				self.assertNotIn(forbidden_tok, bod_csv["csv_content"])
+
+			# Formula injection guard remains active on Admin/Staff detailed CSV export
+			lead_id = intake["lead"]
+			self.env.tables["CRM Lead"][lead_id]["lead_name"] = "=CMD|' /C calc'!A0"
+			admin_csv = worker_lifecycle.export_acceptance_csv(
+				date_from="2026-12-05",
+				date_to="2026-12-05",
+				actor="admin@kcn.vn",
+			)
+			self.assertTrue(admin_csv["allow_pii"])
+			self.assertIn("'=CMD|' /C calc'!A0", admin_csv["csv_content"])
+
+			with self.assertRaises(Forbidden):
+				worker_lifecycle.get_daily_acceptance_board(target_date="2026-12-05", actor="Guest")
 
 	def test_streamlined_navigation_hides_crm_links_and_team_leader_tier(self):
 		self.assertEqual(cskh_context.NAV_BY_ROLE["Sales User"], {"my-customers", "callbacks", "progress"})

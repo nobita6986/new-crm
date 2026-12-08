@@ -351,6 +351,8 @@ TRANSLATIONS = {
 	"Requested by": "Người thực hiện",
 	"Time": "Thời gian",
 	"Anonymous staff code": "Mã nhân sự ẩn danh",
+	"Breakdown by anonymous staff code": "Phân bổ theo mã nhân sự ẩn danh",
+	"Displays anonymous staff codes (0 PII) consistent with Overview; original names and emails are hidden.": "Hiển thị mã nhân sự ẩn danh (0 PII) nhất quán với Trang Tổng Quan; không hiển thị họ tên hay email gốc.",
 }
 
 STRINGS = tuple(TRANSLATIONS)

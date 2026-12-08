@@ -4846,7 +4846,11 @@ async function runOverview(role) {
 
   const sandbox = {
     window: {
-      location: { href: isBod ? 'http://localhost/cskh?staff=stale.email@crm.vn' : 'http://localhost/cskh', pathname: '/cskh', search: isBod ? '?staff=stale.email@crm.vn' : '' },
+      location: {
+        href: isBod ? 'http://localhost/cskh?staff=stale.email@crm.vn' : 'http://localhost/cskh?staff=CSKH-1A2B3C4D',
+        pathname: '/cskh',
+        search: isBod ? '?staff=stale.email@crm.vn' : '?staff=CSKH-1A2B3C4D',
+      },
       history: { replaceState() {} },
       sessionStorage: { getItem: () => '0', setItem() {} },
       setInterval: () => 0, clearInterval: () => {}, setTimeout, clearTimeout,
@@ -5062,8 +5066,9 @@ async function runDashboard(role) {
 		self.assertNotIn("(CSKH-1A2B3C4D)", ov_bod["cohortText"])
 		self.assertNotIn("SĐT:", ov_bod["bottomText"])
 
-		# 2. Overview Sales Manager assertions (PII preserved in team scope)
+		# 2. Overview Sales Manager assertions (PII preserved in team scope; stale BOD code stripped)
 		ov_mgr = out["ovMgr"]
+		self.assertEqual(ov_mgr["initialStaffParam"], "")
 		self.assertEqual(ov_mgr["filteredStaffParam"], "staff.a@crm.vn")
 		self.assertEqual(ov_mgr["drillStaffRow"], "staff.a@crm.vn")
 		self.assertEqual(ov_mgr["excelStaffParam"], "staff.a@crm.vn")
@@ -5102,6 +5107,287 @@ async function runDashboard(role) {
 		self.assertEqual(dash_mgr["rowsAll"], 2)
 		self.assertEqual(dash_mgr["rowsFiltered"], 1)
 		self.assertIn("Nguyễn Thị Lan (staff.a@crm.vn)", dash_mgr["tableTextFiltered"])
+
+	def test_b1_progress_bod_anonymous_staff_menu_dashboard_entry_and_sales_manager_parity(self):
+		"""B1 (`/cskh/progress`): BOD shows anonymous `CSKH-XXXXXXXX` codes with 0 PII & 0 background 403s,
+		keeps menu & Dashboard BOD entry links, and preserves Sales Manager team-scoped PII and all counts."""
+		import json
+		import shutil
+		import subprocess
+
+		node_bin = shutil.which("node")
+		if not node_bin:
+			self.skipTest("node binary not available for progress.js VM verification")
+
+		base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+		p2_api_path = os.path.join(base_dir, "public", "cskh", "p2-api.js")
+		progress_js_path = os.path.join(base_dir, "public", "cskh", "progress.js")
+		progress_html_path = os.path.join(base_dir, "www", "cskh", "progress.html")
+		dashboard_html_path = os.path.join(base_dir, "www", "cskh", "dashboard.html")
+		context_py_path = os.path.join(base_dir, "www", "cskh_context.py")
+
+		with open(progress_html_path, encoding="utf-8") as fh:
+			prog_html = fh.read()
+		with open(dashboard_html_path, encoding="utf-8") as fh:
+			dash_html = fh.read()
+		with open(context_py_path, encoding="utf-8") as fh:
+			ctx_src = fh.read()
+
+		# Entry points from menu (BOD & Sales Manager) and Dashboard BOD must remain intact
+		self.assertIn('href="/cskh/progress"', dash_html)
+		self.assertIn('"route": "/cskh/progress"', ctx_src)
+		self.assertIn('"progress"', ctx_src[ctx_src.index("ROLE_BOD:") : ctx_src.index('"Sales Manager":')])
+		self.assertIn('id="prog-users-heading"', prog_html)
+		self.assertIn('id="prog-users-note"', prog_html)
+		self.assertIn('class="cskh-table-scroll"', prog_html)
+
+		vm_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const [p2ApiPath, progressJsPath] = process.argv.slice(1);
+const p2ApiSrc = fs.readFileSync(p2ApiPath, 'utf8');
+const progressSrc = fs.readFileSync(progressJsPath, 'utf8');
+
+function makeEl(tag, attrs = {}, children = []) {
+  const node = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    attrs: {},
+    children: [],
+    style: {},
+    hidden: false,
+    value: '',
+    textContent: '',
+    listeners: {},
+    classList: { add() {}, remove() {} },
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); },
+    getAttribute(k) { return this.attrs[k] !== undefined ? this.attrs[k] : null; },
+    appendChild(c) { if (c) { this.children.push(c); c.parentNode = this; } return c; },
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    allText() {
+      const parts = [];
+      if (this.textContent) parts.push(this.textContent);
+      for (const ch of this.children) {
+        if (typeof ch === 'string') parts.push(ch);
+        else if (ch && ch.allText) parts.push(ch.allText());
+      }
+      return parts.join(' ').replace(/\s+/g, ' ').trim();
+    },
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const ch of this.children) if (ch && ch.findAll) ch.findAll(pred, out);
+      return out;
+    },
+  };
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'text') node.textContent = String(v);
+    else if (k === 'class') node.className = String(v);
+    else if (k === 'hidden') node.hidden = Boolean(v);
+    else node.setAttribute(k, v);
+  }
+  for (const ch of (children || [])) {
+    if (typeof ch === 'string') node.children.push(ch);
+    else if (ch) node.appendChild(ch);
+  }
+  return node;
+}
+
+const VI = {
+  'Anonymous staff code': 'Mã nhân sự ẩn danh',
+  'Assignee': 'Người được giao',
+  'Breakdown by anonymous staff code': 'Phân bổ theo mã nhân sự ẩn danh',
+  'Breakdown by assignee in scope': 'Phân bổ theo nhân viên trong phạm vi',
+  'Displays anonymous staff codes (0 PII) consistent with Overview; original names and emails are hidden.':
+    'Hiển thị mã nhân sự ẩn danh (0 PII) nhất quán với Trang Tổng Quan; không hiển thị họ tên hay email gốc.',
+};
+
+async function runScenario(mode) {
+  const isBod = mode === 'bod' || mode === 'bod_defensive';
+  const endpoints = [];
+  const byId = {};
+  for (const id of [
+    'prog-date-from', 'prog-date-to', 'prog-refresh', 'prog-clear-dates',
+    'prog-tz-badge', 'prog-scope-badge', 'prog-alert', 'prog-loading',
+    'prog-wi-card', 'prog-wi-metrics', 'prog-wi-coverage-metrics',
+    'prog-dnc-card', 'prog-dnc-metrics', 'prog-att-card', 'prog-att-metrics',
+    'prog-channel-breakdown', 'prog-cb-card', 'prog-cb-metrics',
+    'prog-users-card', 'prog-users-heading', 'prog-users-note', 'prog-users-wrap',
+  ]) {
+    byId[id] = makeEl('div', { id });
+  }
+
+  const cskh = {
+    t: (s) => VI[s] || s,
+    el: (tag, attrs, children) => makeEl(tag, attrs, children),
+    clear: (n) => { if (n) { n.children = []; n.textContent = ''; } },
+    capabilities: () => ({ pii: !isBod, bod: isBod, leader: mode === 'leader', admin: false }),
+    currentUser: () => (isBod ? 'bod.viewer@hrpartner.vn' : 'leader.nam@hrpartner.vn'),
+    siteTimeZone: () => 'Asia/Ho_Chi_Minh',
+    effectiveTimeZone: () => 'Asia/Ho_Chi_Minh',
+    stateBadge: (s) => 'b-' + s,
+    channelLabel: (ch) => ch,
+    formatNumber: (v) => String(v || 0),
+    formatDate: (d) => d || '—',
+    scopeLabel: (s) => (s === 'all' ? 'Toàn hệ thống' : s === 'team' ? 'Phạm vi đội' : s),
+    sequencer: () => { let v = 0; return { next: () => ++v, current: () => v }; },
+    renderError: () => {},
+    get: async (ep, params) => {
+      endpoints.push({ ep, params: Object.assign({}, params || {}) });
+      if (ep === 'crm_cskh.api.workflow.progress_summary') {
+        const perUser =
+          mode === 'bod'
+            ? [
+                {
+                  user: 'CSKH-1A2B3C4D',
+                  display_name: 'Nhân sự CSKH-1A2B3C4D',
+                  is_anonymized: true,
+                  team: 'NODE-NORTH',
+                  assigned: 5, in_progress: 7, on_hold: 2, closed: 3,
+                  effective_attempts: 32, connected_attempts: 22, open_followups: 4, overdue_followups: 1,
+                },
+                {
+                  user: 'CSKH-5E6F7A8B',
+                  display_name: 'Nhân sự CSKH-5E6F7A8B',
+                  is_anonymized: true,
+                  team: 'NODE-SOUTH',
+                  assigned: 3, in_progress: 4, on_hold: 1, closed: 2,
+                  effective_attempts: 19, connected_attempts: 13, open_followups: 2, overdue_followups: 0,
+                },
+              ]
+            : mode === 'bod_defensive'
+              ? [
+                  {
+                    user: 'leaked.staff@hrpartner.vn',
+                    display_name: 'leaked.staff@hrpartner.vn',
+                    team: 'team.email@hrpartner.vn',
+                    assigned: 2, in_progress: 1, on_hold: 0, closed: 1,
+                    effective_attempts: 6, connected_attempts: 4, open_followups: 1, overdue_followups: 0,
+                  },
+                ]
+              : [
+                  {
+                    user: 'staff.a@crm.vn',
+                    display_name: 'Nguyễn Thị Lan',
+                    is_anonymized: false,
+                    team: 'NODE-NORTH',
+                    assigned: 5, in_progress: 7, on_hold: 2, closed: 3,
+                    effective_attempts: 32, connected_attempts: 22, open_followups: 4, overdue_followups: 1,
+                  },
+                  {
+                    user: 'staff.b@crm.vn',
+                    is_anonymized: false,
+                    team: 'NODE-NORTH',
+                    assigned: 4, in_progress: 5, on_hold: 1, closed: 1,
+                    effective_attempts: 21, connected_attempts: 14, open_followups: 2, overdue_followups: 0,
+                  },
+                ];
+        return {
+          scope: isBod ? 'all' : 'team',
+          allow_pii: !isBod,
+          pii_redacted: isBod,
+          as_of: '2026-12-08 13:00:00',
+          cards: {
+            total_active_owned: isBod ? 22 : 24,
+            assigned: isBod ? 8 : 9,
+            in_progress: isBod ? 11 : 12,
+            on_hold: 3,
+            closed: isBod ? 5 : 4,
+            unattempted_work_items: 4,
+            attempted_work_items: 18,
+            attempted_unconnected_work_items: 5,
+            connected_work_items: 13,
+            dnc_leads: 1,
+            effective_attempts: isBod ? 51 : 53,
+            connected_attempts: isBod ? 35 : 36,
+            unreached_attempts: isBod ? 16 : 17,
+            pending_corrections: 0,
+            open_followups: 6,
+            due_today_followups: 3,
+            overdue_followups: 1,
+          },
+          by_channel: { call: 40, zalo: 11 },
+          per_user: perUser,
+        };
+      }
+      throw new Error('Unexpected endpoint: ' + ep);
+    },
+  };
+
+  const sandbox = { window: {}, document: { getElementById: (id) => byId[id] || null }, cskh, console, setTimeout, clearTimeout };
+  sandbox.window.cskh = cskh;
+  vm.createContext(sandbox);
+  vm.runInContext(p2ApiSrc, sandbox);
+  sandbox.cskhP2Api = sandbox.window.cskhP2Api;
+  vm.runInContext(progressSrc, sandbox);
+  await new Promise(r => setTimeout(r, 30));
+
+  const ths = byId['prog-users-wrap'].findAll(n => n.tagName === 'TH').map(n => n.allText());
+  const trs = byId['prog-users-wrap'].findAll(n => n.tagName === 'TR' && n.parentNode && n.parentNode.tagName === 'TBODY');
+  return {
+    endpoints: endpoints.map(e => e.ep),
+    heading: byId['prog-users-heading'].allText(),
+    noteHidden: !!byId['prog-users-note'].hidden,
+    noteText: byId['prog-users-note'].allText(),
+    headers: ths,
+    rowCount: trs.length,
+    ownerKeys: trs.map(tr => tr.getAttribute('data-owner-key')),
+    rowsText: trs.map(tr => tr.allText()),
+    tableText: byId['prog-users-wrap'].allText(),
+    wiText: byId['prog-wi-metrics'].allText(),
+    attText: byId['prog-att-metrics'].allText(),
+    cbText: byId['prog-cb-metrics'].allText(),
+  };
+}
+
+(async () => {
+  const bod = await runScenario('bod');
+  const bodDef = await runScenario('bod_defensive');
+  const mgr = await runScenario('leader');
+  console.log(JSON.stringify({ bod, bodDef, mgr }));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", vm_script, p2_api_path, progress_js_path],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+		# 1. BOD canonical anonymous mode
+		bod = out["bod"]
+		self.assertEqual(bod["endpoints"], ["crm_cskh.api.workflow.progress_summary"])
+		self.assertEqual(bod["heading"], "Phân bổ theo mã nhân sự ẩn danh")
+		self.assertFalse(bod["noteHidden"])
+		self.assertEqual(bod["headers"][0], "Mã nhân sự ẩn danh")
+		self.assertEqual(bod["rowCount"], 2)
+		self.assertEqual(bod["ownerKeys"], ["CSKH-1A2B3C4D", "CSKH-5E6F7A8B"])
+		self.assertNotIn("@", bod["tableText"])
+		self.assertNotIn("Nguyễn Thị Lan", bod["tableText"])
+		self.assertIn("Nhân sự CSKH-1A2B3C4D CSKH-1A2B3C4D NODE-NORTH 5 7 2 3 32 22 4 1", bod["rowsText"][0])
+		self.assertIn("Nhân sự CSKH-5E6F7A8B CSKH-5E6F7A8B NODE-SOUTH 3 4 1 2 19 13 2 0", bod["rowsText"][1])
+		self.assertIn("51", bod["attText"])
+		self.assertIn("35", bod["attText"])
+
+		# 2. BOD defensive fail-closed check (never leaks @ even if stale email arrives)
+		bod_def = out["bodDef"]
+		self.assertNotIn("@", bod_def["tableText"])
+		self.assertNotIn("leaked.staff", bod_def["tableText"])
+		self.assertEqual(bod_def["ownerKeys"], [None])
+		self.assertIn("Nhân sự #1 — 2 1 0 1 6 4 1 0", bod_def["rowsText"][0])
+
+		# 3. Sales Manager team-scoped PII parity
+		mgr = out["mgr"]
+		self.assertEqual(mgr["endpoints"], ["crm_cskh.api.workflow.progress_summary"])
+		self.assertEqual(mgr["heading"], "Phân bổ theo nhân viên trong phạm vi")
+		self.assertTrue(mgr["noteHidden"])
+		self.assertEqual(mgr["headers"][0], "Người được giao")
+		self.assertEqual(mgr["rowCount"], 2)
+		self.assertEqual(mgr["ownerKeys"], ["staff.a@crm.vn", "staff.b@crm.vn"])
+		self.assertIn("Nguyễn Thị Lan (staff.a@crm.vn) NODE-NORTH 5 7 2 3 32 22 4 1", mgr["rowsText"][0])
+		self.assertIn("staff.b@crm.vn NODE-NORTH 4 5 1 1 21 14 2 0", mgr["rowsText"][1])
+		self.assertNotIn("CSKH-", mgr["tableText"])
 
 
 if __name__ == "__main__":

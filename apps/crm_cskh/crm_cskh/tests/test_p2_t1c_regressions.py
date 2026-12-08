@@ -1390,10 +1390,18 @@ class TestP2T1cRegressions(P2TestCase):
 
 		frappe.set_user(self.bod_user)
 		bod_sh = workflow_api.progress_summary(campaign=self.camp_shared)
+		self.assertFalse(bod_sh["allow_pii"])
+		self.assertTrue(bod_sh["pii_redacted"])
 		self.assertEqual(bod_sh["cards"]["cohort_work_items"], 2)
 		self.assertEqual(bod_sh["cards"]["attempted_work_items"], 2)
 		self.assertEqual(bod_sh["cards"]["connected_work_items"], 1)
+		for row in bod_sh["per_user"]:
+			self.assertTrue(row["is_anonymized"])
+			self.assertIsNone(row["team"])
 		bod_sh_json = json.dumps(bod_sh, ensure_ascii=False, default=str)
 		self.assertIsNone(PHONE_RE.search(bod_sh_json))
 		self.assertNotIn(lead_sh_a, bod_sh_json)
+		self.assertNotIn(self.staff_a, bod_sh_json)
+		self.assertNotIn(self.staff_c, bod_sh_json)
+		self.assertNotIn("@", bod_sh_json)
 		self.assertNotIn("Ghi chú riêng Team A", bod_sh_json)

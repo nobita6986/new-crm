@@ -56,8 +56,9 @@
 </div>
 
 <div class="cskh-card" id="prog-users-card" hidden>
-	<h2>{{ _("Breakdown by assignee in scope") }}</h2>
-	<div id="prog-users-wrap" style="overflow-x: auto;"></div>
+	<h2 id="prog-users-heading">{% if cskh_capabilities and not cskh_capabilities.pii %}{{ _("Breakdown by anonymous staff code") }}{% else %}{{ _("Breakdown by assignee in scope") }}{% endif %}</h2>
+	<p id="prog-users-note" class="cskh-muted" style="margin: -4px 0 12px;"{% if not (cskh_capabilities and not cskh_capabilities.pii) %} hidden{% endif %}>{% if cskh_capabilities and not cskh_capabilities.pii %}{{ _("Displays anonymous staff codes (0 PII) consistent with Overview; original names and emails are hidden.") }}{% endif %}</p>
+	<div id="prog-users-wrap" class="cskh-table-scroll"></div>
 </div>
 {% endblock %}
 

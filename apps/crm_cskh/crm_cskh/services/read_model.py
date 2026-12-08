@@ -29,7 +29,7 @@ from crm_cskh.p2_permissions import (
 	leader_authorized_work_item_sql,
 	staff_authorized_work_item_sql,
 )
-from crm_cskh.services import reporting, runtime_cache
+from crm_cskh.services import bod_anonymizer, reporting, runtime_cache
 from crm_cskh.services.errors import InvalidRequest
 from crm_cskh.services.followup import get_open_followup_task, serialize_followup_task
 from crm_cskh.services.policies import resolve_effective_policy
@@ -1884,6 +1884,7 @@ def progress_summary(
 
 	scope = reporting._scope(actor)
 	scope_label = "all" if scope["scope"] in ("system", "all") else scope["scope"]
+	allow_pii = bool(scope.get("pii", True))
 	allowed_scope_users = reporting._scope_users(scope)
 	now_dt = now_datetime()
 	today = getdate(now_dt)
@@ -2113,7 +2114,7 @@ def progress_summary(
 		if u and (allowed_scope_users is None or u in allowed_scope_users)
 	)
 	team_by_user = {}
-	if all_users:
+	if all_users and allow_pii:
 		ph = ",".join(["%s"] * len(all_users))
 		for h in frappe.db.sql(
 			f"select user, name from `tabCRM Sales Hierarchy` where user in ({ph})",
@@ -2122,29 +2123,66 @@ def progress_summary(
 		):
 			team_by_user[h.user] = h.name
 
-	per_user = []
-	for u in all_users:
-		w = wi_by_user.get(u) or frappe._dict()
-		f = fu_by_user.get(u) or {"open": 0, "overdue": 0}
-		a = user_att_stats.get(u) or {"effective_attempts": 0, "connected_attempts": 0}
-		per_user.append(
-			{
-				"user": u,
-				"team": team_by_user.get(u),
-				"assigned": int(w.get("assigned_cnt") or 0),
-				"in_progress": int(w.get("in_progress_cnt") or 0),
-				"on_hold": int(w.get("on_hold_cnt") or 0),
-				"closed": int(w.get("closed_cnt") or 0),
-				"effective_attempts": a["effective_attempts"],
-				"connected_attempts": a["connected_attempts"],
-				"open_followups": f["open"],
-				"overdue_followups": f["overdue"],
-			}
-		)
+	if not allow_pii:
+		anon_rows: dict[str, dict] = {}
+		for u in all_users:
+			w = wi_by_user.get(u) or frappe._dict()
+			f = fu_by_user.get(u) or {"open": 0, "overdue": 0}
+			a = user_att_stats.get(u) or {"effective_attempts": 0, "connected_attempts": 0}
+			pub_user, pub_label = bod_anonymizer.anonymize_staff_identity(u)
+			slot = anon_rows.get(pub_user)
+			if slot is None:
+				slot = {
+					"user": pub_user,
+					"display_name": pub_label,
+					"is_anonymized": True,
+					"team": None,
+					"assigned": 0,
+					"in_progress": 0,
+					"on_hold": 0,
+					"closed": 0,
+					"effective_attempts": 0,
+					"connected_attempts": 0,
+					"open_followups": 0,
+					"overdue_followups": 0,
+				}
+				anon_rows[pub_user] = slot
+			slot["assigned"] += int(w.get("assigned_cnt") or 0)
+			slot["in_progress"] += int(w.get("in_progress_cnt") or 0)
+			slot["on_hold"] += int(w.get("on_hold_cnt") or 0)
+			slot["closed"] += int(w.get("closed_cnt") or 0)
+			slot["effective_attempts"] += int(a["effective_attempts"])
+			slot["connected_attempts"] += int(a["connected_attempts"])
+			slot["open_followups"] += int(f["open"])
+			slot["overdue_followups"] += int(f["overdue"])
+		per_user = [anon_rows[k] for k in sorted(anon_rows)]
+	else:
+		per_user = []
+		for u in all_users:
+			w = wi_by_user.get(u) or frappe._dict()
+			f = fu_by_user.get(u) or {"open": 0, "overdue": 0}
+			a = user_att_stats.get(u) or {"effective_attempts": 0, "connected_attempts": 0}
+			per_user.append(
+				{
+					"user": u,
+					"is_anonymized": False,
+					"team": team_by_user.get(u),
+					"assigned": int(w.get("assigned_cnt") or 0),
+					"in_progress": int(w.get("in_progress_cnt") or 0),
+					"on_hold": int(w.get("on_hold_cnt") or 0),
+					"closed": int(w.get("closed_cnt") or 0),
+					"effective_attempts": a["effective_attempts"],
+					"connected_attempts": a["connected_attempts"],
+					"open_followups": f["open"],
+					"overdue_followups": f["overdue"],
+				}
+			)
 
 	total_active_owned = status_counts["assigned"] + status_counts["in_progress"] + status_counts["on_hold"]
 	return {
 		"scope": scope_label,
+		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"period": {
 			"timezone": sys_tz_name,
 			"date_from": str(start_dt) if start_dt else None,

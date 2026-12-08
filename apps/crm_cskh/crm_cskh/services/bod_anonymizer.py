@@ -7,6 +7,8 @@ and display label (`Nhân sự CSKH-XXXXXXXX`) shared 1:1 across:
   * `marketing_reporting.get_marketing_drilldown` (`staff` / `staff_row` resolution & echo)
   * `marketing_reporting.export_marketing_excel` (`Tong_Quan_CSKH`, `Cohort_Giu_Chan_7Ngay`, `Danh_Sach_Chi_Tiet`)
   * `reporting.distribution_dashboard` (`crm_cskh.api.dashboard.distribution` -> `per_user`)
+  * `read_model.progress_summary` (`crm_cskh.api.workflow.progress_summary` -> `per_user`, `team = None`)
+  * `worker_lifecycle.get_daily_acceptance_board` & `export_acceptance_csv` (`per_staff` & CSV)
 
 Security invariants:
   * Codes are derived via HMAC-SHA256 keyed by the site secret/encryption key so

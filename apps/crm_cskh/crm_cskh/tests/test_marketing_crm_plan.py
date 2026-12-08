@@ -7320,6 +7320,448 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		with self.assertRaises(Forbidden):
 			mkt_rpc.get_cskh_overview(staff="staff.other@crm.vn", **common_dates)
 
+	def test_m4_03_residual_b1_b2_b3_b4_bod_anonymization_csv_and_4role_rbac(self) -> None:
+		"""M4-03-RESIDUAL-B1..B4:
+		- B1: `workflow.progress_summary` uses `bod_anonymizer` matching Overview 1:1 & redacts `team` for BOD.
+		- B2/B3: `worker_intake.acceptance_board` & `export_acceptance_csv` share exact anonymized data for BOD.
+		- B4: `campaigns.rules` revokes BOD at server (403 Forbidden) while preserving Admin & scoped Sales Manager.
+		- Full 4-role RBAC regression (`Admin`, `BOD`, `Sales Manager`, `Sales User`) + `Guest`.
+		"""
+		import csv as _csv
+		import io as _io
+		import re
+
+		from crm_cskh.api import campaigns as campaigns_api
+		from crm_cskh.api import worker_intake as worker_intake_api
+		from crm_cskh.api import workflow as workflow_api
+		from crm_cskh.p1_permissions import campaign_has_permission
+		from crm_cskh.services import bod_anonymizer
+
+		# Ensure hierarchy names explicitly test both personal leaf node & leader node leak vectors
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `full_name` = 'Nguyễn Văn A (Staff A)' WHERE `user` = 'staff.a@crm.vn'"
+		)
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `full_name` = 'Trần Thị Khác (Staff Other)' WHERE `user` = 'staff.other@crm.vn'"
+		)
+		self.h.conn.execute(
+			"UPDATE `tabUser` SET `full_name` = 'Nguyễn Văn A' WHERE `name` = 'staff.a@crm.vn'"
+		)
+		self.h.conn.execute(
+			"UPDATE `tabUser` SET `full_name` = 'Trần Thị Khác' WHERE `name` = 'staff.other@crm.vn'"
+		)
+
+		# Pure Sales Manager (without Sales User) for strict 4-role RBAC checks
+		self.h.roles_by_user["mgr.pure@crm.vn"] = {"Sales Manager"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "mgr.pure@crm.vn", "full_name": "Quản lý Thuần", "enabled": 1}
+		).insert()
+
+		# Seed 2 campaigns (Team North + Foreign Team B + Shared) & assignment rules for B4
+		camp_north = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"name": "CAMP-B4-NORTH",
+					"code": "CAMP-B4-NORTH",
+					"title": "Đơn hàng Miền Bắc",
+					"status": "Active",
+					"team_scope": "NODE-MGR-N",
+					"rule_version": 1,
+				}
+			)
+			.insert()
+			.name
+		)
+		camp_other = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"name": "CAMP-B4-OTHER",
+					"code": "CAMP-B4-OTHER",
+					"title": "Đơn hàng Nhóm Khác",
+					"status": "Active",
+					"team_scope": "NODE-OTHER",
+					"rule_version": 1,
+				}
+			)
+			.insert()
+			.name
+		)
+		camp_shared = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"name": "CAMP-B4-SHARED",
+					"code": "CAMP-B4-SHARED",
+					"title": "Đơn hàng Dùng Chung",
+					"status": "Active",
+					"team_scope": None,
+					"rule_version": 1,
+				}
+			)
+			.insert()
+			.name
+		)
+		for c_name, u_name, t_node in (
+			(camp_north, "staff.a@crm.vn", "NODE-MGR-N"),
+			(camp_other, "staff.other@crm.vn", "NODE-OTHER"),
+			(camp_shared, "staff.a@crm.vn", "NODE-MGR-N"),
+			(camp_shared, "staff.other@crm.vn", "NODE-OTHER"),
+		):
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment Rule",
+					"campaign": c_name,
+					"user": u_name,
+					"team": t_node,
+					"weight": 50,
+					"capacity_limit": 20,
+					"enabled": 1,
+					"version": 1,
+				}
+			).insert()
+
+		# Seed workers, work items, contact attempts, follow-up task, and 7-day completion
+		self._as_user("staff.a@crm.vn")
+		w_a = worker_intake.add_self_sourced_worker(
+			phone="0914555001",
+			full_name="=SUM(1,2)",
+			source_group="facebook_ads",
+			source_detail="TikTok",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		wi_a = w_a["work_item"]
+		lead_a = w_a["lead"]
+		contact_attempt.record_attempt(
+			work_item=wi_a,
+			channel="phone_call",
+			outcome_code="working_elsewhere",
+			note="Đã trao đổi B1 với ứng viên A",
+			idempotency_key="b14-att-a",
+			actor="staff.a@crm.vn",
+		)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Gọi lại B1",
+				"status": "Todo",
+				"due_date": "2026-10-16 10:00:00",
+				"assigned_to": "staff.a@crm.vn",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_a,
+				"cskh_work_item": wi_a,
+				"cskh_is_followup": 1,
+			}
+		).insert()
+
+		# Second worker completed 7 workdays for `staff.a@crm.vn` (B2/B3)
+		w_a2 = worker_intake.add_self_sourced_worker(
+			phone="0914555002",
+			full_name="=CMD|' /C calc'!A0",
+			source_group="self_sourced",
+			source_detail="Tự khai thác",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		wi_a2 = w_a2["work_item"]
+		lead_a2 = w_a2["lead"]
+		self.h.set_value(
+			"CSKH Work Item",
+			wi_a2,
+			{
+				"status": "closed",
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"completed_7d_at": "2026-10-15 11:00:00",
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": "2026-10-15 11:00:00",
+				"assigned_to": None,
+			},
+			update_modified=False,
+		)
+
+		self._as_user("staff.other@crm.vn")
+		w_o = worker_intake.add_self_sourced_worker(
+			phone="0914555003",
+			full_name="Lê Minh Đội Khác",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+			target_factory="Samsung Bắc Ninh",
+			target_industrial_zone="KCN Yên Phong",
+			actor="staff.other@crm.vn",
+		)
+		wi_o = w_o["work_item"]
+		lead_o = w_o["lead"]
+		contact_attempt.record_attempt(
+			work_item=wi_o,
+			channel="zalo",
+			outcome_code="no_answer",
+			note="Không nghe máy đội khác",
+			idempotency_key="b14-att-o",
+			actor="staff.other@crm.vn",
+		)
+		self.h.set_value(
+			"CSKH Work Item",
+			wi_o,
+			{
+				"worker_stage": "working_care",
+				"workdays_completed": 3,
+				"onboard_date": "2026-10-13",
+			},
+			update_modified=False,
+		)
+
+		code_a, label_a = bod_anonymizer.anonymize_staff_identity("staff.a@crm.vn")
+		code_o, label_o = bod_anonymizer.anonymize_staff_identity("staff.other@crm.vn")
+
+		# ------------------------------------------------------------------
+		# B1: `workflow.progress_summary` parity with Overview & zero-leak BOD
+		# ------------------------------------------------------------------
+		self._as_user("bod@crm.vn")
+		ov_bod = mkt_rpc.get_cskh_overview(date_from="2026-10-01", date_to="2026-10-31")
+		ov_codes = {r["staff"] for r in ov_bod["per_cskh_rows"]}
+		self.assertEqual(ov_codes, {code_a, code_o})
+
+		with (
+			mock.patch("crm_cskh.services.read_model.get_system_timezone", return_value="Asia/Ho_Chi_Minh"),
+			mock.patch("frappe.utils.get_system_timezone", return_value="Asia/Ho_Chi_Minh"),
+			mock.patch("frappe.get_system_settings", return_value="Asia/Ho_Chi_Minh", create=True),
+		):
+			prog_bod = workflow_api.progress_summary()
+			self.assertEqual(prog_bod["scope"], "all")
+			self.assertFalse(prog_bod["allow_pii"])
+			self.assertTrue(prog_bod["pii_redacted"])
+			self.assertEqual(prog_bod["cards"]["effective_attempts"], 2)
+			self.assertEqual(prog_bod["cards"]["connected_attempts"], 1)
+			self.assertEqual(prog_bod["cards"]["open_followups"], 1)
+			prog_by_user = {r["user"]: r for r in prog_bod["per_user"]}
+			self.assertEqual(set(prog_by_user), ov_codes)
+			self.assertEqual([r["user"] for r in prog_bod["per_user"]], sorted([code_a, code_o]))
+			self.assertEqual(prog_by_user[code_a]["display_name"], label_a)
+			self.assertTrue(prog_by_user[code_a]["is_anonymized"])
+			self.assertIsNone(prog_by_user[code_a]["team"])
+			self.assertEqual(prog_by_user[code_a]["effective_attempts"], 1)
+			self.assertEqual(prog_by_user[code_a]["connected_attempts"], 1)
+			self.assertEqual(prog_by_user[code_a]["open_followups"], 1)
+			self.assertEqual(prog_by_user[code_a]["closed"], 1)
+			self.assertEqual(prog_by_user[code_o]["display_name"], label_o)
+			self.assertTrue(prog_by_user[code_o]["is_anonymized"])
+			self.assertIsNone(prog_by_user[code_o]["team"])
+			self.assertEqual(prog_by_user[code_o]["effective_attempts"], 1)
+			self.assertEqual(prog_by_user[code_o]["connected_attempts"], 0)
+			prog_bod_json = json.dumps(prog_bod, ensure_ascii=False, default=str)
+			for secret_tok in (
+				"staff.a@crm.vn",
+				"staff.other@crm.vn",
+				"Nguyễn Văn A",
+				"Trần Thị Khác",
+				"NODE-STAFF-A",
+				"NODE-OTHER",
+				"NODE-MGR-N",
+				"0914555001",
+				"0914555002",
+				"0914555003",
+				lead_a,
+				lead_a2,
+				lead_o,
+				wi_a,
+				wi_a2,
+				wi_o,
+				"@",
+			):
+				self.assertNotIn(secret_tok, prog_bod_json)
+
+			# 4-role RBAC regression on `workflow.progress_summary`
+			self._as_user("admin@crm.vn")
+			prog_adm = workflow_api.progress_summary()
+			self.assertEqual(prog_adm["scope"], "all")
+			self.assertTrue(prog_adm["allow_pii"])
+			self.assertFalse(prog_adm["pii_redacted"])
+			self.assertEqual(
+				{r["user"] for r in prog_adm["per_user"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+			)
+			self.assertEqual(
+				{r["user"]: r["team"] for r in prog_adm["per_user"]}["staff.a@crm.vn"], "NODE-STAFF-A"
+			)
+
+			self._as_user("mgr.north@crm.vn")
+			prog_mgr = workflow_api.progress_summary()
+			self.assertEqual(prog_mgr["scope"], "team")
+			self.assertTrue(prog_mgr["allow_pii"])
+			self.assertEqual({r["user"] for r in prog_mgr["per_user"]}, {"staff.a@crm.vn"})
+
+			self._as_user("staff.a@crm.vn")
+			prog_staff = workflow_api.progress_summary()
+			self.assertEqual(prog_staff["scope"], "self")
+			self.assertTrue(prog_staff["allow_pii"])
+			self.assertEqual({r["user"] for r in prog_staff["per_user"]}, {"staff.a@crm.vn"})
+
+			self._as_user("Guest")
+			with self.assertRaises(Forbidden):
+				workflow_api.progress_summary()
+
+			# ------------------------------------------------------------------
+			# B2 & B3: `worker_intake.acceptance_board` & `export_acceptance_csv`
+			# ------------------------------------------------------------------
+			self._as_user("bod@crm.vn")
+			board_bod = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			csv_bod = worker_intake_api.export_acceptance_csv(date_from="2026-10-01", date_to="2026-10-31")
+			self.assertFalse(board_bod["allow_pii"])
+			self.assertTrue(board_bod["pii_redacted"])
+			self.assertEqual(board_bod["pending_interviews"], [])
+			self.assertEqual(board_bod["pending_workdays"], [])
+			self.assertEqual(board_bod["completed_7d_items"], [])
+			self.assertEqual(board_bod["summary"]["completed_7_days_period"], 1)
+			self.assertEqual(board_bod["summary"]["working_1_to_6"], 1)
+			board_staff_map = {r["user"]: r for r in board_bod["per_staff"]}
+			self.assertEqual(set(board_staff_map), {code_a, code_o})
+			self.assertEqual(board_staff_map[code_a]["full_name"], label_a)
+			self.assertEqual(board_staff_map[code_a]["display_name"], label_a)
+			self.assertTrue(board_staff_map[code_a]["is_anonymized"])
+			self.assertEqual(board_staff_map[code_a]["completed_7_days_period"], 1)
+			self.assertEqual(board_staff_map[code_o]["full_name"], label_o)
+			self.assertEqual(board_staff_map[code_o]["working_1_to_6"], 1)
+
+			self.assertFalse(csv_bod["allow_pii"])
+			self.assertTrue(csv_bod["pii_redacted"])
+			self.assertEqual(csv_bod["row_count"], len(board_bod["per_staff"]))
+			csv_rows = list(_csv.reader(_io.StringIO(csv_bod["csv_content"].lstrip("\ufeff"))))
+			self.assertEqual(csv_rows[0][0], "Mã nhân sự (ẩn danh)")
+			self.assertEqual(csv_rows[0][1], "Nhân sự CSKH")
+			csv_data_rows = csv_rows[1:]
+			self.assertEqual([r[0] for r in csv_data_rows], [r["user"] for r in board_bod["per_staff"]])
+			self.assertEqual(
+				[r[1] for r in csv_data_rows], [r["display_name"] for r in board_bod["per_staff"]]
+			)
+			for r_csv, r_json in zip(csv_data_rows, board_bod["per_staff"], strict=True):
+				self.assertTrue(re.match(r"^CSKH-[0-9A-F]{8}$", r_csv[0]))
+				self.assertEqual(int(r_csv[2]), r_json["self_sourced_period"])
+				self.assertEqual(int(r_csv[3]), r_json["active_protected"])
+				self.assertEqual(int(r_csv[5]), r_json["working_1_to_6"])
+				self.assertEqual(int(r_csv[7]), r_json["completed_7_days_period"])
+
+			board_bod_json = json.dumps(board_bod, ensure_ascii=False, default=str)
+			for payload_text in (board_bod_json, csv_bod["csv_content"]):
+				for secret_tok in (
+					"staff.a@crm.vn",
+					"staff.other@crm.vn",
+					"Nguyễn Văn A",
+					"Trần Thị Khác",
+					"Lê Minh Đội Khác",
+					"=SUM",
+					"=CMD",
+					"0914555001",
+					"0914555002",
+					"0914555003",
+					lead_a,
+					lead_a2,
+					lead_o,
+					wi_a,
+					wi_a2,
+					wi_o,
+					"@",
+				):
+					self.assertNotIn(secret_tok, payload_text)
+
+			# 4-role RBAC regression on `acceptance_board` & `export_acceptance_csv`
+			self._as_user("admin@crm.vn")
+			board_adm = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			csv_adm = worker_intake_api.export_acceptance_csv(date_from="2026-10-01", date_to="2026-10-31")
+			self.assertTrue(board_adm["allow_pii"])
+			self.assertEqual(
+				{r["user"] for r in board_adm["per_staff"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+			)
+			self.assertIn("'=CMD|' /C calc'!A0", csv_adm["csv_content"])
+
+			self._as_user("mgr.pure@crm.vn")
+			board_mgr_pure = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			self.assertTrue(board_mgr_pure["allow_pii"])
+
+			self._as_user("staff.a@crm.vn")
+			board_staff = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			self.assertEqual(board_staff["scope"], "self")
+			self.assertTrue(board_staff["allow_pii"])
+			self.assertEqual(len(board_staff["completed_7d_items"]), 1)
+
+			self._as_user("Guest")
+			with self.assertRaises(Forbidden):
+				worker_intake_api.acceptance_board(target_date="2026-10-15")
+			with self.assertRaises(Forbidden):
+				worker_intake_api.export_acceptance_csv(date_from="2026-10-01", date_to="2026-10-31")
+
+		# ------------------------------------------------------------------
+		# B4: `campaigns.rules` revokes BOD (403 Forbidden), preserves Admin & Sales Manager
+		# ------------------------------------------------------------------
+		def _fake_has_perm(doctype, ptype="read", doc=None, user=None, throw=False):
+			if doctype == "CSKH Campaign":
+				return campaign_has_permission(doc, ptype=ptype, user=user) is not False
+			return True
+
+		def _fake_get_list_rules(doctype, filters=None, fields=None, order_by=None, limit_page_length=0):
+			rows = self.h.get_all(doctype, filters=filters, fields=fields, order_by=order_by)
+			if doctype == "CSKH Assignment Rule":
+				actor = frappe.session.user
+				roles = self.h.roles_by_user.get(actor, set())
+				if actor != "Administrator" and "CSKH CRM Admin" not in roles and "Sales Manager" in roles:
+					team_u = {"staff.a@crm.vn", "mgr.north@crm.vn"} if actor == "mgr.north@crm.vn" else set()
+					rows = [r for r in rows if r.get("user") in team_u]
+			return rows
+
+		with (
+			mock.patch.object(frappe, "has_permission", side_effect=_fake_has_perm, create=True),
+			mock.patch.object(frappe, "get_list", side_effect=_fake_get_list_rules, create=True),
+		):
+			# BOD denied on valid, shared, AND nonexistent campaign (no existence oracle), while `campaigns.list` remains allowed
+			self._as_user("bod@crm.vn")
+			for target_camp in (camp_north, camp_shared, "CAMP-NONEXISTENT"):
+				with self.assertRaises(Forbidden) as bod_ctx:
+					campaigns_api.rules(campaign=target_camp)
+				self.assertEqual(bod_ctx.exception.code, "FORBIDDEN")
+				self.assertEqual(bod_ctx.exception.http_status, 403)
+			bod_camps = campaigns_api.list()
+			self.assertGreaterEqual(bod_camps["total"], 3)
+
+			# Sales User & Guest denied (403 Forbidden)
+			for denied_actor in ("staff.a@crm.vn", "Guest"):
+				self._as_user(denied_actor)
+				with self.assertRaises(Forbidden) as denied_ctx:
+					campaigns_api.rules(campaign=camp_north)
+				self.assertEqual(denied_ctx.exception.code, "FORBIDDEN")
+				self.assertEqual(denied_ctx.exception.http_status, 403)
+
+			# CSKH CRM Admin & Administrator allowed across all campaigns
+			for adm_actor in ("admin@crm.vn", "Administrator"):
+				self._as_user(adm_actor)
+				adm_rules = campaigns_api.rules(campaign=camp_shared)
+				self.assertEqual(adm_rules["campaign"], camp_shared)
+				self.assertEqual(
+					{r["user"] for r in adm_rules["eligible"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+				)
+
+			# Sales Manager allowed on own-team & shared (filtered to own team), denied on foreign team
+			self._as_user("mgr.north@crm.vn")
+			mgr_own = campaigns_api.rules(campaign=camp_north)
+			self.assertEqual([r["user"] for r in mgr_own["eligible"]], ["staff.a@crm.vn"])
+			mgr_shared = campaigns_api.rules(campaign=camp_shared)
+			self.assertEqual([r["user"] for r in mgr_shared["eligible"]], ["staff.a@crm.vn"])
+			with self.assertRaises(Forbidden) as mgr_foreign_ctx:
+				campaigns_api.rules(campaign=camp_other)
+			self.assertEqual(mgr_foreign_ctx.exception.code, "FORBIDDEN")
+			self.assertEqual(mgr_foreign_ctx.exception.http_status, 403)
+
 
 def test_phone_cell_parser_unit_cases() -> None:
 	p = parse_marketing_phone_cell("912345678", accept_missing_zero=False)

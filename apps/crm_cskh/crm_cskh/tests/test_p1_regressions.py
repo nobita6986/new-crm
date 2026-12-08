@@ -3801,9 +3801,17 @@ class TestL29GenericFrappeApiPermissionAndRawRunProtection(P1TestCase):
 		self.assertNotIn("preview_json", bod_proj)
 		self.assertNotIn("state_json", bod_proj)
 		self.assertEqual(dashboard_api.distribution(campaign=fx["camp_shared"])["scope"], "all")
+		# M4-03-RESIDUAL-B4: BOD is denied `campaigns.rules` at server (403 Forbidden), while `campaigns.list` stays allowed
+		with self.assertRaises(Forbidden) as bod_rules_ctx:
+			campaigns_api.rules(campaign=fx["camp_shared"])
+		self.assertEqual(bod_rules_ctx.exception.code, "FORBIDDEN")
+		self.assertEqual(bod_rules_ctx.exception.http_status, 403)
+		self.assertGreaterEqual(campaigns_api.list()["total"], 1)
 
 		# --- 4. CRM-ADMIN: reads all docs + `permlevel = 1` read-only, write still denied ---
 		frappe.set_user(self.admin_user)
+		adm_rules = campaigns_api.rules(campaign=fx["camp_shared"])
+		self.assertEqual({r["user"] for r in adm_rules["eligible"]}, {self.staff_a, self.staff_c})
 		admin_run_b = frappe_client.get("CSKH Distribution Run", fx["run_b"])
 		self.assertIn("L29_RAW_ACTUAL_B", admin_run_b["actual_json"])
 		self.assertIn("L29_RAW_PREVIEW_B", admin_run_b["preview_json"])
