@@ -172,11 +172,11 @@ class TestP2PermissionsAndGenericApiGuards(P2TestCase):
 			with self.assertRaises(Forbidden):
 				workflow_api.reconcile()
 
-		# 5. `CRM Admin` reads both teams, settings & reconcile
+		# 5. `CRM Admin` reads both teams, settings & reconcile (scoped to test campaign so shared-site runs stay isolated)
 		frappe.set_user(self.admin_user)
 		adm_q = workflow_api.list_work_items(campaign=self.camp_a)
 		self.assertEqual(adm_q["total"], 1)
-		self.assertTrue(workflow_api.reconcile()["ok"])
+		self.assertTrue(workflow_api.reconcile(campaign=self.camp_a)["ok"])
 		self.assertGreaterEqual(settings_api.list_outcomes()["total"], 12)
 		frappe.set_user("Administrator")
 

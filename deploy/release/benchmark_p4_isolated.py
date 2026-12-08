@@ -1145,6 +1145,7 @@ def _execute_s1_http_acceptance_and_mixed_waves(
     staff_users = list(s1_in_container.get("staff_users") or [])  # type: ignore[arg-type]
     leader_users = list(s1_in_container.get("leader_users") or [])  # type: ignore[arg-type]
     bod_user = str(s1_in_container.get("bod_user") or "bod.bench@dev.local")
+    admin_bench_user = str(s1_in_container.get("admin_user") or "admin.bench@dev.local")
     primary_camp = str(s1_in_container.get("primary_campaign_id") or "")
     http_wis = list(s1_in_container.get("http_open_work_items") or [])  # type: ignore[arg-type]
 
@@ -1152,7 +1153,8 @@ def _execute_s1_http_acceptance_and_mixed_waves(
     # - Sessions 0..39: 40 staff users (tab 1, with CSRF for POST writes)
     # - Sessions 40..73: 34 staff users (tab 2, independent browser session)
     # - Sessions 74..77: 4 team leaders
-    # - Sessions 78..79: 2 BOD sessions
+    # - Session 78: BOD session (`CSKH BOD Viewer`, executive overview only — blocked from drilldown per S4)
+    # - Session 79: CRM Admin session (`CSKH CRM Admin`, authorized for company & campaign KPI drill-down)
     login_targets: list[tuple[str, bool]] = []
     for u in staff_users:
         login_targets.append((str(u), True))
@@ -1161,7 +1163,7 @@ def _execute_s1_http_acceptance_and_mixed_waves(
     for u in leader_users[:4]:
         login_targets.append((str(u), False))
     login_targets.append((bod_user, False))
-    login_targets.append((bod_user, False))
+    login_targets.append((admin_bench_user, False))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         sessions_80 = list(
@@ -1178,7 +1180,8 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         )
 
     staff_session_by_user = {s["user"]: s for s in sessions_80[:40]}
-    bod_session = sessions_80[-1]
+    bod_session = sessions_80[-2]
+    drilldown_session = sessions_80[-1]
     future_due_str = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%d 10:00:00")
 
     # 1. Staff `My Customers` (`GET customers.my_list`, target p95 <= 1500 ms) across 40 staff sessions
@@ -1420,7 +1423,7 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         "db_reconciliation": http_write_reconciliation,
     }
 
-    # 4. BOD Executive Overview (`GET get_executive_overview`, target p95 <= 3000 ms) & KPI Drill-down (`daily` + `monthly` 250k, target p95 <= 3000 ms) + negative scope check
+    # 4. BOD Executive Overview (`GET get_executive_overview`, target p95 <= 3000 ms) & authorized KPI Drill-down (`daily` + `monthly` 250k, target p95 <= 3000 ms) + negative scope checks
     _, neg_dd_status, _ = _http_call(
         base_url=base_url,
         site_name=site_name,
@@ -1428,14 +1431,23 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         path="/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown?period_type=monthly&period_key=2026-10&scope_type=company&metric_code=CONNECTED_RATE&page=1&page_size=20",
         method="GET",
     )
+    _, bod_neg_dd_status, _ = _http_call(
+        base_url=base_url,
+        site_name=site_name,
+        cookie_header=bod_session["cookie"],
+        path="/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown?period_type=monthly&period_key=2026-10&scope_type=company&metric_code=CONNECTED_RATE&page=1&page_size=20",
+        method="GET",
+    )
 
-    bod_scenarios = [
+    bod_overview_scenarios = [
         {
             "id": "bod_executive_overview_role_api",
             "method": "GET",
             "path": "/api/method/crm_cskh.api.p3_reporting.get_executive_overview?period_type=monthly&period_key=2026-10",
             "workload_class": "bod_kpi_snapshot_read_json_api",
         },
+    ]
+    drilldown_scenarios = [
         {
             "id": "kpi_drilldown_daily_campaign_role_api",
             "method": "GET",
@@ -1458,14 +1470,27 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         },
     ]
     bod_role_results, _ = _run_http_wave(
-        bod_scenarios,
+        bod_overview_scenarios,
         base_url=base_url,
         site_name=site_name,
         cookie_header=bod_session["cookie"],
         concurrency=12,
         requests_per_scenario=120,
     )
+    drilldown_role_results, _ = _run_http_wave(
+        drilldown_scenarios,
+        base_url=base_url,
+        site_name=site_name,
+        cookie_header=drilldown_session["cookie"],
+        concurrency=12,
+        requests_per_scenario=120,
+    )
+    bod_role_results.update(drilldown_role_results)
     bod_role_results["staff_unauthorized_company_drilldown_http_status"] = neg_dd_status  # type: ignore[assignment]
+    bod_role_results["bod_unauthorized_company_drilldown_http_status"] = (
+        bod_neg_dd_status  # type: ignore[assignment]
+    )
+    bod_role_results["kpi_drilldown_actor"] = str(drilldown_session["user"])  # type: ignore[assignment]
 
     # 5. Mixed multi-user session waves at 20, 40, and 80 concurrent user sessions (`P4.md` §9.2 line 507)
     mixed_write_pool = http_wis[240:]
@@ -1509,11 +1534,11 @@ def _execute_s1_http_acceptance_and_mixed_waves(
                 )
                 return "bod_overview_api", lat, st, st == 200
             if bucket < 19:
-                # 10%: Paginated KPI Drill-down
+                # 10%: Paginated KPI Drill-down (authorized CRM Admin session within campaign scope; BOD is blocked per S4)
                 lat, st, _ = _http_call(
                     base_url=base_url,
                     site_name=site_name,
-                    cookie_header=bod_session["cookie"],
+                    cookie_header=drilldown_session["cookie"],
                     path=(
                         "/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown"
                         f"?period_type=daily&period_key=2026-10-27&scope_type=campaign"
@@ -2346,7 +2371,7 @@ if os.environ.get("S1_PROBE_ONLY") == "1":
         as_dict=True,
     )
 
-    frappe.set_user(bod_user)
+    frappe.set_user(admin_user)
     _probe_dd_lats, _probe_dd_errs = [], 0
     _t_dd0 = time.perf_counter()
     for _pg in range(1, 6):
@@ -2859,6 +2884,7 @@ bod_overview_summary = {
     "contact_attempt_table_scans_during_read": attempt_scans_on_dashboard,
 }
 
+frappe.set_user(admin_user)
 dd_lats, dd_errs = [], 0
 t0 = time.perf_counter()
 for pg in range(40):
