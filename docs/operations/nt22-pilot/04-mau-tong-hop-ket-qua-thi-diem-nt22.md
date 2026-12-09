@@ -1,5 +1,7 @@
 # Mẫu tổng hợp kết quả thí điểm NT22 — CRM Marketing / CSKH
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Lưu ý quan trọng:** Biểu mẫu này là **khung tổng hợp nghiệm thu trống**. Mọi con số, ngày tháng, danh tính người ký và kết luận Go / No-Go chỉ được điền **sau khi đợt thí điểm NT22 kết thúc thực tế**, dựa trên bằng chứng đối soát từ hệ thống thật.
 
 ---

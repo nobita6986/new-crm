@@ -1,5 +1,7 @@
 # Kế hoạch gốc dự án CRM-CSKH
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 Mục tiêu gốc là xây một CRM web cho công ty tuyển dụng và cung ứng lao động: tập trung danh sách cần liên hệ, phân phối cho nhân viên, ghi nhận toàn bộ quá trình chăm sóc và giúp quản lý đánh giá chất lượng theo dữ liệu có thể kiểm tra lại.
 
 Bản tóm lược này ghi lại master plan phiên bản 1.0 ngày **14/10/2026**, được đưa vào Git ngày **15/10/2026** tại commit `bc114d21cd099593c2dcb4396b040838f36a3cce`. Đây là kế hoạch và tiêu chí nghiệm thu gốc, không phải báo cáo tiến độ hay quyết định phát hành hiện tại. Các đề xuất tối ưu Marketing mới chưa được gộp vào bản này.

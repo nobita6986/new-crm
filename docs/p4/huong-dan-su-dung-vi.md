@@ -2,7 +2,7 @@
 
 - **Mã tài liệu:** `P4-USER-GUIDE-VI` (`docs/p4/huong-dan-su-dung-vi.md` — `P4.md §12.2`, `§16.4`)
 - **Phiên bản giao diện đối chiếu:** Bản Việt hóa Không gian tuyển dụng (`467204176326f046442b5e20c381f9a895b6e176`) kết hợp 5 nhãn tùy chỉnh cấp site của Owner trên `https://crm.hrpartner.vn`
-- **Tài liệu liên kết:** [`glossary-vi.md`](./glossary-vi.md) · [`uat-report.md`](./uat-report.md)
+- **Tài liệu liên kết:** [`glossary-vi.md`](./glossary-vi.md)
 
 ---
 

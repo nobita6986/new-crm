@@ -1,7 +1,7 @@
 # Hợp đồng API & Danh mục Trạng thái Chuẩn — Web CRM Marketing & Chăm sóc Người lao động
 
 - **Phiên bản:** `1.2.0` (`2026-12-08` — Bổ sung danh mục & thao tác thêm **Nguồn khai thác thủ công** trên `CRM Lead Source`, **phân công theo nguồn / lô không phụ thuộc chiến dịch** (`explicit_user` & `round_robin`), gỡ bỏ yêu cầu/tự sinh chiến dịch mặc định, và lọc nguồn chi tiết/nhóm đồng nhất Dashboard–Cohort–Chi tiết–Excel)
-- **Đối tượng áp dụng:** `T1A` (Giao diện Web/UI `/cskh/*`), `T1B` (Nghiệp vụ, API & Migration `crm_cskh`), `T1C` (Kiểm định độc lập `NT01–NT22` & `F-MKT-01..09`)
+- **Đối tượng áp dụng:** `T1A` (Giao diện Web/UI `/cskh/*`), `T1B` (Nghiệp vụ, API & Migration `crm_cskh`), `T1C` (Kiểm định độc lập `NT01–NT21` & `F-MKT-01..09`)
 - **Tài liệu gốc:** [`source-plan-20261128.txt`](source-plan-20261128.txt) & [`implementation-plan.md`](implementation-plan.md)
 - **Nền tảng kỹ thuật:** Frappe Framework + Frappe CRM + `crm_cskh` trên MariaDB (múi giờ lưu trữ sự kiện chuẩn UTC / hệ thống hiển thị & ngày nghiệp vụ theo `Asia/Ho_Chi_Minh` `UTC+7`).
 - **Nguồn dữ liệu dùng chung duy nhất (`F-MKT-01`):** Toàn bộ UI `/cskh/*` và API `crm_cskh.api.marketing_crm.*` đọc/ghi trực tiếp trên các DocType quan hệ `v6` (`CSKH Worker Phone`, `CSKH Referrer`, `CSKH Receiving Unit`, `CSKH Work Item`, `CSKH Interview Appointment`, `CSKH Joining Appointment`, `CSKH Placement`, `CSKH Workday Confirmation`, `CSKH Milestone Event`, `CSKH Phone Conflict`, `CSKH Audit Event`, `CSKH Export Job`). Bảng phụ `tabCSKH Marketing Cycle Meta` đã **dừng hoàn toàn mọi lệnh tạo bảng/ghi mới**; dữ liệu đã có (nếu tồn tại) được đối soát & chuyển đổi an toàn, có thể chạy lại nhiều lần qua `crm_cskh.patches.v6_0.marketing_crm_lifecycle.reconcile_and_migrate_legacy_cycle_meta`.

@@ -1,5 +1,9 @@
 # P4 EXIT & INTEGRATED HANDOVER REPORT — CRM-CSKH (`P4-11` — Cổng `G01`–`G24` & Sẵn Sàng Pilot `NT22`)
 
+> **Hồ sơ lịch sử:** Các bước ký G04, UAT và diễn tập trong tài liệu
+> đã được loại khỏi quy trình CRM. Dùng [quy trình bàn giao hiện hành](../root-plan/P4.md#16-kiểm-thử-và-bàn-giao-nội-bộ)
+> để chốt kết quả kiểm thử của T1A, T1B và T1C.
+
 - **Mã tài liệu:** `P4-EXIT-REPORT` (`docs/p4/P4-exit-report.md` — `P4.md §19`, `§20.2`, `§20.3`)
 - **Ngày tổng hợp mới nhất:** `02/12/2026` (`Asia/Ho_Chi_Minh`)
 - **Phạm vi bàn giao tích hợp trên `main`:** Hợp nhất hoàn chỉnh toàn bộ hệ thống `P0`–`P4`, phân hệ **CRM Marketing / Chăm sóc Người lao động `v6`** (`NT01`–`NT21`, `170` API `@frappe.whitelist()`, ngưỡng bắt buộc `Trên 7 ngày >= 8 ngày công thực tế`), bộ công cụ Ops/DR (`deploy/ops/*`), bộ khởi tạo danh mục chuẩn **Mục 14** (`deploy/ops/seed_nt22_section14_defaults.py`) và bộ biểu mẫu thí điểm **NT22** (`docs/operations/nt22-pilot/00..05`) vào nhánh `main` (`f717b98fa27d42bf043cee353207388b57f53c15`).

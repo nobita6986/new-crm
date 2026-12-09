@@ -1,5 +1,7 @@
 # Hồ sơ Tích hợp `P4-00` + `P4-01` (`codex/p4-01-integration`) — Bàn giao cho `T0` Review
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 - **Nhánh tích hợp:** `codex/p4-01-integration`
 - **Baseline ứng dụng (`main`):** `92e14af3532876ad5bc2468bf0e502474cc95a53`
   - `git rev-parse HEAD:apps`: `b37e2cbdd99c88c7bd5620912de4519b53b2c159` (`0` thay đổi trong `apps/**`)

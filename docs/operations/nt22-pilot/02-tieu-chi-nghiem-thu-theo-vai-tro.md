@@ -1,5 +1,7 @@
 # Tiêu chí nghiệm thu theo vai trò — Thí điểm NT22
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Mục tiêu:** Quy định rõ ràng các tiêu chí Đạt / Không đạt cho từng vai trò khi nghiệm thu nghiệp vụ, số liệu và an toàn phân quyền trong đợt **thí điểm NT22**.
 > **Quy ước:** Mỗi dòng chỉ đánh dấu `[ ] Đạt` hoặc `[ ] Không đạt` sau khi người đúng vai trò đã thao tác thực tế và đối chiếu trên giao diện `/cskh/*` + dữ liệu xuất ra.
 

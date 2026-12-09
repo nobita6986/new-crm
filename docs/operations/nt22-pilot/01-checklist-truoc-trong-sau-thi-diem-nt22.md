@@ -1,5 +1,7 @@
 # Checklist vận hành Trước – Trong – Sau thí điểm NT22
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Phạm vi:** Hướng dẫn từng bước để nhóm Marketing / CSKH và Quản trị CRM vận hành đợt thí điểm **NT22** trên hệ thống CRM hiện tại (`/cskh`, `/cskh/my-customers`, `/cskh/callbacks`, `/cskh/progress`, `/cskh/work-item`, `/cskh/import`, `/cskh/pool`, `/cskh/campaigns`, `/cskh/dashboard`, `/cskh/settings`).
 > **Quy ước điền:** Tuyệt đối **không mở NT22 trước khi NT20 đạt** (cùng NT06, NT21). Chỉ đánh dấu `[x]` và điền mã hồ sơ / ghi chú tại thời điểm thực hiện thí điểm thực tế; giữ trống toàn bộ kết quả khi chưa chạy.
 

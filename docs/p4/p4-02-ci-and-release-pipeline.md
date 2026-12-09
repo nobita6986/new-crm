@@ -38,8 +38,8 @@
 ## 3. Lộ trình Thực thi Tuần tự Các Gói Kế tiếp (`P4-03` → `P4-09`)
 
 Ngay sau khi PR `P4-01` (#13) và PR `P4-02` (#14) được `T0` merge và hạ tầng `BLK-INFRA-01..05` mở khóa, `T1B` thực thi tuần tự trên nhánh riêng:
-1. **`P4-03` (`G06`):** Diễn tập migration `N-1`, phân loại Class A–D, kiểm chứng `BLG-P4-MIG-01` (`CSKH Export Job`), chạy `migrate × 2` và phục hồi từ bản sao pre-migrate.
+1. **`P4-03` (`G06`):** Kiểm thử migration từ `N-1`, phân loại Class A–D, kiểm chứng `BLG-P4-MIG-01` (`CSKH Export Job`) và kiểm tra idempotency khi chạy `migrate × 2`.
 2. **`P4-04` (`G10`–`G12`):** Chạy `S01`–`S20` trên Staging theo digest (PII chéo, đổi role/ownership, thu hồi phiên, API/files/export, rate limit, audit) kèm regression tests và `docs/p4/security-review.md`.
-3. **`P4-05` (`G07` / `G08`):** Tự động hóa backup mã hóa offsite (DB, public/private files, `site_config.json`, `encryption_key`), diễn tập restore cô lập, đo RPO/RTO và bàn giao `docs/p4/backup-restore.md`.
+3. **`P4-05` (`G07`):** Tự động hóa backup mã hóa offsite (DB, public/private files, `site_config.json`, `encryption_key`), kiểm tra checksum và bàn giao `docs/p4/backup-restore.md`.
 4. **`P4-06` (`G18`):** Benchmark trên Staging với quy mô `50.000` Work Item/tháng, đo p50/p95/p99 & headroom VPS, bảo toàn công thức KPI `cskh-metrics-v2` và quyền truy cập.
-5. **`P4-09` (`G21`):** Chốt `docs/p4/api-contract.md` và compatibility tests hậu bảo mật/UAT.
+5. **`P4-09` (`G21`):** Chốt `docs/p4/api-contract.md` và kiểm thử bảo mật và tương thích.

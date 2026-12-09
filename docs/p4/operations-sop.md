@@ -19,7 +19,7 @@
 | **Hằng ngày (`02:15 ICT` & Đầu giờ sáng)** | 1. `crm-cskh-backup.timer` (`enabled` / `active`, `19:15 UTC` = `02:15 ICT` + trễ ngẫu nhiên `<= 120s`) sinh gói sao lưu mã hóa (tạo `backup-key` `0600` riêng cho bundle), kiểm tra SHA-256 và áp dụng GFS retention `14d/8w/3m`. *(Lưu ý: lượt chạy `20:00 ICT` ngày `09/11` là khởi chạy service thủ công, đầu giờ sáng `10/11` kiểm tra `LastTriggerUSec` của `crm-cskh-backup.timer` để xác nhận lần tự kích hoạt đầu tiên).*<br>2. Đầu giờ sáng: rà `latest-health-report.json` & `latest-backup-lifecycle.json`; nếu chưa mở `BLK-INFRA-05`, kéo `backup.tar.gz.enc` về kho ngoài VPS, lưu ký riêng `backup-key` vào Password Vault và chạy `record-offsite`. | `systemctl status crm-cskh-backup.timer` + `manage_backup_lifecycle.py verify-bundle` & `record-offsite` ([`backup-restore.md`](./backup-restore.md) Mục 3.2–3.4) | **Operator kỹ thuật** (`CHỜ OWNER CẤP — BLK-GOV-06`) |
 | **Hằng ngày (Nghiệp vụ)** | 1. Dòng lỗi khi nhập CSV và số lượng hồ sơ chờ phân công.<br>2. Danh sách đầu việc sắp vi phạm / đã vi phạm SLA liên hệ đầu & lịch hẹn.<br>3. Độ tươi (`as_of`) của bảng chỉ số KPI ngày hiện tại. | `/cskh/import`, `/cskh/pool`, `/cskh/sla-operations`, `/cskh/quality-overview` | **Quản trị CRM & Trưởng nhóm** |
 | **Hằng tuần** | 1. Rà soát `Error Log`, truy vấn MariaDB chậm và dung lượng phân vùng Docker.<br>2. Rà soát nhật ký thay đổi phân quyền, `CSKH Export Job` và yêu cầu tính lại KPI.<br>3. Lấy mẫu đối soát ngẫu nhiên 5 đầu việc từ Dashboard xuống lịch sử gốc. | Báo cáo tuần từ `check_health_and_invariants.py` + kiểm toán DocType quản trị | **Tech Owner + Quản trị CRM** |
-| **Hằng tháng** | 1. **Diễn tập khôi phục cô lập (`Restore Drill`)** bằng `verify_offsite_restore.py` (`P4.md §7.2`).<br>2. Đối chiếu danh sách tài khoản `User.enabled = 1` với nhân sự thực tế.<br>3. Rà soát toàn vẹn 5 bản ghi `Translation` tùy chỉnh của Owner và dung lượng lưu trữ. | [`backup-restore.md`](./backup-restore.md) Mục 4 + kiểm tra user active | **Operator + Tech Owner** |
+| **Hằng tháng** | Đối chiếu tài khoản đang hoạt động, cấu hình bản dịch và dung lượng lưu trữ. | Kiểm tra người dùng, cấu hình và báo cáo tài nguyên | **Operator + Tech Owner** |
 
 ---
 
@@ -118,7 +118,7 @@ sudo python3 /opt/crm-cskh-ops/deploy/ops/check_health_and_invariants.py \
 | Vị trí vận hành | Trách nhiệm chính | Định danh cá nhân / Tài khoản riêng | Kênh nhận cảnh báo & Khung giờ trực |
 | :--- | :--- | :--- | :--- |
 | **Operator kỹ thuật chính (`Primary On-Call` — Bắt buộc cho `G19`/`G24`)** | Giám sát timer sức khỏe & backup hằng sáng, chạy bù khi `ALT-BACKUP-FAILURE`, khởi động lại dịch vụ an toàn (Mục 2). | `CHỜ OWNER CẤP (BLK-GOV-06)` | `CHỜ OWNER CẤP (BLK-INFRA-07 — /etc/crm-cskh/alerting.env)` |
-| **Operator kỹ thuật dự phòng / Tech Owner (`Khuyến nghị`)** | *(Khuyến nghị nếu kế hoạch chưa quy định bắt buộc)* Tiếp nhận leo thang `SEV-1`/`SEV-2`, hỗ trợ quay lui Cấp độ 2–4 và diễn tập DR hằng tháng. | `KHUYẾN NGHỊ / TÙY CHỌN THEO PHÂN CÔNG OWNER` | `Theo cấu hình kênh cảnh báo của Owner` |
+| **Operator kỹ thuật dự phòng / Tech Owner (`Khuyến nghị`)** | *(Khuyến nghị nếu kế hoạch chưa quy định bắt buộc)* Tiếp nhận leo thang `SEV-1`/`SEV-2`, hỗ trợ quay lui Cấp độ 2–4 khi có sự cố. | `KHUYẾN NGHỊ / TÙY CHỌN THEO PHÂN CÔNG OWNER` | `Theo cấu hình kênh cảnh báo của Owner` |
 | **Quản trị CRM nghiệp vụ (`CSKH CRM Admin`)** | Quản lý nhập CSV, phân công chiến dịch, điều chuyển/thu hồi khi nhân sự nghỉ việc (Mục 5). | `Theo phân công vai trò Quản trị CRM của Owner` | Trao đổi nội bộ trong giờ hành chính `Asia/Ho_Chi_Minh` |
 | **Người phê duyệt quyết định (`Owner / BOD`)** | Phê duyệt kép trước khi khôi phục ghi đè DB Cấp độ 4, phê duyệt `recompute` kỳ đã chốt và ký Go-Live. | `Owner / Đại diện BOD` | Kênh điều hành trực tiếp của Owner |
 
@@ -192,11 +192,11 @@ Khi phát hiện sai lệch dữ liệu nghiệp vụ (phân công, lần liên 
 | 7 | Hợp đồng `113` API, rà soát bảo mật `S01`–`S20` & báo cáo hiệu năng `S1` | [`api-contract.md`](./api-contract.md), [`security-review.md`](./security-review.md), [`performance-report.md`](./performance-report.md) | `READY` | `PENDING_SIGNER` |
 | 8 | Hướng dẫn sử dụng tiếng Việt theo 4 vai trò nghiệp vụ & Báo cáo Tổng kết `P4` | [`huong-dan-su-dung-vi.md`](./huong-dan-su-dung-vi.md), [`P4-exit-report.md`](./P4-exit-report.md) | `READY` | `PENDING_SIGNER` |
 | 9 | Bộ lập lịch systemd trên VPS `103.77.208.186` (`healthcheck.timer` 5m + `backup.timer` `02:15 ICT`) | `install_systemd_timers.py`, [`timers-runtime.json`](../../deploy/ops/evidence/p4-vps-live-20261109/timers-runtime.json) | `INSTALLED ON VPS` | `PENDING_SIGNER` |
-| 10 | Bàn giao Operator nhận vận hành riêng (`G24`), cấu hình offsite inventory & diễn tập nhận cảnh báo thật | `/etc/crm-cskh/offsite-backup.env`, `/etc/crm-cskh/alerting.env` (`0600`) | **`BLOCKED`** (`BLK-INFRA-05`, `BLK-GOV-06`, `BLK-INFRA-07`) | **`BLOCKED` (Không tự ký thay)** |
+| 10 | Bàn giao Operator nhận vận hành riêng (`G24`), cấu hình offsite inventory và xác minh kênh cảnh báo | `/etc/crm-cskh/offsite-backup.env`, `/etc/crm-cskh/alerting.env` (`0600`) | **`BLOCKED`** (`BLK-INFRA-05`, `BLK-GOV-06`, `BLK-INFRA-07`) | **`BLOCKED` (Không tự ký thay)** |
 
-### 7.2. Khung ký nhận bàn giao vận hành riêng cho Operator (`G24` — Tách biệt với UAT 4 vai trò `G22`)
+### 7.2. Khung ký nhận bàn giao vận hành riêng cho Operator (`G24`)
 
-> **Phân định nghiệm thu:** Cổng **`G24`** là biên bản **Operator nhận bàn giao vận hành riêng** (tách biệt với `G22` nghiệm thu UAT của 4 vai trò nghiệp vụ `BOD`, `CRM Admin`, `Leader`, `Staff` tại [`uat-report.md`](./uat-report.md)). **Operator dự phòng là khuyến nghị** nếu kế hoạch chưa quy định bắt buộc. Xem phiếu đầu vào Owner tập trung duy nhất tại [`P4-exit-report.md`](./P4-exit-report.md) Mục 3.
+> **Phân định nghiệm thu:** Cổng **`G24`** là biên bản **Operator nhận bàn giao vận hành riêng**. **Operator dự phòng là khuyến nghị** nếu kế hoạch chưa quy định bắt buộc. Xem phiếu đầu vào Owner tập trung duy nhất tại [`P4-exit-report.md`](./P4-exit-report.md) Mục 3.
 
 | Vai trò bàn giao (`G24`) | Họ tên & Tài khoản định danh | Ngày nhận bàn giao | Chữ ký xác nhận |
 | :--- | :--- | :---: | :---: |

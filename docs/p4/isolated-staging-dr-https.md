@@ -1,5 +1,7 @@
 # Môi Trường Staging / DR HTTPS Cô Lập Cho UAT, Kiểm Quyền, Khởi Động Lại & Quay Lui (`P4` — Cổng `G09`–`G17`)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 - **Mã tài liệu:** `P4-ISOLATED-STAGING-DR-HTTPS` (`docs/p4/isolated-staging-dr-https.md`)
 - **Thành phần cấu hình & điều phối:**
   - Compose override cô lập: [`deploy/compose/overrides/compose.cskh-dr-https.yaml`](../../deploy/compose/overrides/compose.cskh-dr-https.yaml)

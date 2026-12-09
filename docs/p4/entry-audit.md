@@ -1,5 +1,7 @@
 # P4-00 — Kiểm tra đầu vào
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 **Ngày rà soát:** 05/11/2026. **Quyết định chuyển pha:** Owner duyệt GO P4 và đóng G20 của P3. Bước hiện tại là chuẩn bị phát hành và kiểm tra đầu vào trên baseline đã hợp nhất. [Kế hoạch P4](../root-plan/P4.md)
 
 ## 1. Mốc nguồn và bằng chứng

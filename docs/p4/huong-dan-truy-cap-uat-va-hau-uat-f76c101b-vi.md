@@ -1,5 +1,7 @@
 # Hướng Dẫn Truy Cập UAT Cô Lập & Quy Trình Vệ Sinh Hậu UAT (`G22` — `3d0c474` / `sha256:f76c101b…`)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Ứng viên nghiệm thu cuối đang chạy trên môi trường UAT cô lập:** Commit `3d0c47486c78c09a966a3ea9100c477f53fe6a79` / Digest **`ghcr.io/nobita6986/crm-cskh@sha256:f76c101b0d102977d3b185da531797c0c10b02bbdd648214fe6cef76525c1d7c`** *(đã thay thế stack UAT tiền nhiệm `a08d23e6…` sau khi hoàn tất nghiệm thu Staging `G03/G05/G06`, `G18 = PASS` `35/35` SLO và xác nhận nghiệm thu kỹ thuật của `T1C` tại `v1.70`; toàn bộ bằng chứng lịch sử của `a08d23e6…` và gói `G18` tại `895907d` được giữ nguyên bất biến)*.
 
 ---

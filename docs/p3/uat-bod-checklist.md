@@ -1,5 +1,7 @@
 # Danh mục Kiểm thử Nghiệm thu Người dùng Dành cho BOD, Quản trị viên & Trưởng nhóm (`UAT BOD / Leader Checklist — P3`)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Dự án:** CRM-CSKH — Giai đoạn P3 (`SLA, KPI, QA & BOD Quality Dashboard`)
 > **Tài liệu:** `docs/p3/uat-bod-checklist.md`
 > **Chủ sở hữu:** **T1A** (UI `/cskh/*`, Việt hóa & E2E `P3-09`)

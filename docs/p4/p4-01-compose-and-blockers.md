@@ -1,5 +1,7 @@
 # P4-01: Hồ sơ Kiểm định Compose, Cấu hình Môi trường & Danh mục Blocker Hạ tầng
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 - **Phạm vi bàn giao:** `P4-01` (phần Docker Compose, env templates, kịch bản kiểm định/smoke và tài liệu vận hành)
 - **Nhánh làm việc:** `codex/p4-01-compose` (tách từ baseline `main` `92e14af3532876ad5bc2468bf0e502474cc95a53`)
 - **Hồ sơ đầu vào đối chiếu:** `P4-00` dự thảo tại `be33e6c931337c42b94184b2fe292e094bd51c97` (`docs/p4/entry-audit.md`, `docs/p4/infra-inventory.md`)

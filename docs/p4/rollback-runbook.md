@@ -313,7 +313,7 @@ sudo python3 /opt/crm-cskh-ops/deploy/ops/check_health_and_invariants.py \
 ## 6. Bằng Chứng Thực Thi Cây Quyết Định & Quay Lui Image Thật `N -> N-1` Trên Clone HTTPS Cô Lập (`G09`)
 
 > [!IMPORTANT]
-> **Nguyên tắc bắt buộc (`G09`):** Phép kiểm `verify-digest` từ chối một digest sai chỉ là rào chắn preflight, **không bao giờ thay thế cho diễn tập quay lui ứng dụng thật**. Diễn tập `G09` trong [`manage_isolated_staging_dr.py`](../../deploy/ops/manage_isolated_staging_dr.py) (`rehearse_rollback_tiers_over_https`) thực thi đầy đủ trên clone HTTPS cô lập và ghi nhận nhật ký quyết định từng bước của Operator (`operator_decision_tree_log` trong [`isolated-staging-dr-https-report.json`](../../deploy/ops/evidence/p4-https-delta-20261109/isolated-staging-dr-https-report.json)):
+> **Hồ sơ lịch sử:** Các kịch bản dưới đây ghi lại bằng chứng của đợt diễn tập đã ngừng. Quy trình khôi phục thực tế dùng các mục phía trên.
 
 1. **`DT-01-TIER1-FEATURE-DISABLE` (Cấp 1 — Cờ tính năng P3):** Tắt `cskh_p3_enabled=false` + `clear-cache` → API P3 trả `503` an toàn trong khi luồng tác nghiệp cốt lõi `P1/P2` (`customers.my_list`) tiếp tục trả `200`, sau đó bật lại khôi phục `200`.
 2. **`DT-02-SCHEMA-COMPATIBILITY-AND-TIER3-IMAGE-ROLLBACK` (Quay lui Ứng Dụng Thật `N -> N-1` Không Hạ DB — Đồng bộ `F-G09-HOOK-01` / `F-G09-HOOK-01-OPS`):**

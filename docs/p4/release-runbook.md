@@ -8,7 +8,7 @@
   - Wrapper thực tế: `/opt/crm-cskh-staging/staging-compose` · Cấu hình: `/opt/crm-cskh-staging/.env.staging` (`0600`)
   - Overlay tên miền thực tế: `/opt/crm-cskh-staging/compose.domain.yaml` (nối sau 8 tệp Compose gốc qua `--extra-compose-file /opt/crm-cskh-staging/compose.domain.yaml`)
   - Image đang chạy: `sha256:acb950578479189ab2f11d8843d1182b83e78789bda99b4743ed24d8b0ede0d9` (source `467204176326f046442b5e20c381f9a895b6e176`)
-- **Trạng thái thực thi Go-Live Production hiện tại:** **`BLOCKED`** *(15 cổng `T1C` đã ký được bảo toàn nguyên vẹn, gồm diễn tập khôi phục bản clone cô lập trên VPS `PASS` tại `142.598s` và timer sức khỏe 5 phút tự kích hoạt `PASS`; Go-Live Production vẫn `BLOCKED` chờ Owner cấp SSH `BLK-SSH-T1A` cho `G03`/`G05`/`G18` trên VPS đích, xử lý `G04` để mở khóa `production_candidate`, cấp đích lưu trữ offsite tự động + lưu ký khóa riêng `BLK-INFRA-05` cho `G07`, đầu mối/webhook cảnh báo `BLK-GOV-06`/`BLK-INFRA-07` cho `G19`/`G24`, ký nhận UAT 4 vai trò nghiệp vụ `G22`, bàn giao Operator riêng `G24` và phê duyệt cắt chuyển `G23` — chỉ dùng artifact `production_candidate` của lượt phát hành đã qua xác minh Staging và chưa cutover live)*.
+- **Phạm vi:** Runbook áp dụng khi có lệnh triển khai Production được duyệt. Bàn giao nội bộ dùng kết quả kiểm thử của T1A, T1B, T1C và CI. Ký G04, UAT/G22 và diễn tập đã được loại khỏi quy trình CRM.
 
 ---
 
@@ -44,8 +44,8 @@ vẫn áp dụng. Các lượt ký manifest trước đây được lưu làm h�
 - [ ] **Đóng nhánh phát hành:** Không nhận thêm tính năng mới ngoài phạm vi P1–P3 đã duyệt; mọi bản vá lỗi phải đi qua PR có test hồi quy và CI `P0`–`P3` xanh.
 - [ ] **Đối chiếu bất biến Digest (`Staging == Production`):** Giá trị `APP_IMAGE=<registry>/<namespace>/crm-cskh@sha256:<64-hex>` trong `/etc/crm-cskh/production.env` **trùng khớp từng ký tự** với digest đã vượt qua cổng `G05`/`G06` trên Staging và được ghi trong `docs/p4/release-manifest.json`.
 - [ ] **Phân loại Migration:** Xác nhận rõ bản phát hành thuộc `Class A` (chỉ code), `Class B` (thêm cột/bảng/index tương thích), `Class C` (backfill có idempotent checkpoint) hay `Class D` (cần ADR riêng).
-- [ ] **Xác nhận RPO/RTO & Tài nguyên:** Đã có báo cáo diễn tập restore DR (`G08`) và báo cáo dung lượng/headroom (`G18`).
-- [ ] **Đào tạo & Vai trò trực phát hành (`BLK-GOV-06`):** Đã ghi danh tính cụ thể cho 5 vị trí: `Release Owner`, `DB/Backup Owner`, `QA/UAT Owner`, `Decision Maker (Owner/BOD)`, `On-call Operator`; thông báo khung giờ bảo trì theo múi giờ `Asia/Ho_Chi_Minh`.
+- [ ] **Xác nhận RPO/RTO & Tài nguyên:** Đã kiểm tra đích sao lưu, checksum, quyền khôi phục và dung lượng trống cho lần triển khai.
+- [ ] **Đào tạo & Vai trò trực phát hành (`BLK-GOV-06`):** Đã ghi danh tính cụ thể cho 5 vị trí: `Release Owner`, `DB/Backup Owner`, `QA Owner`, `Decision Maker (Owner/BOD)`, `On-call Operator`; thông báo khung giờ bảo trì theo múi giờ `Asia/Ho_Chi_Minh`.
 
 ---
 
@@ -167,15 +167,15 @@ python3 deploy/ops/staging_https_smoke_and_reconcile.py https-smoke \
 | :--- | :--- |
 | **URL / TLS / Redirect** | HTTP `80` chuyển `301` sang HTTPS `443`, chứng chỉ hợp lệ (`>= 14 ngày`), mọi container khớp `@sha256`. |
 | **Đăng nhập & Cookie `sid`** | `BOD`, `Admin`, `Staff` đăng nhập đúng quyền; `Set-Cookie: sid` có đủ `Secure`, `HttpOnly`, `SameSite=Lax`. |
-| **Luồng P1 / P2 / P3** | Xem danh sách khách trong phạm vi; thử tạo liên hệ/lịch hẹn trên bản ghi kiểm thử synthetic tách biệt; BOD xem dashboard, bấm drill-down 1 chỉ số và đối chiếu 1 hành trình khách. |
+| **Luồng P1 / P2 / P3** | Xem danh sách khách trong phạm vi; thử tạo liên hệ/lịch hẹn trên bản ghi kiểm thử synthetic tách biệt; nhóm kỹ thuật kiểm tra dashboard theo vai trò BOD, bấm drill-down 1 chỉ số và đối chiếu 1 hành trình khách. |
 | **Workers / Scheduler / Logs** | Hàng đợi xử lý mượt, nhịp `scheduler` cập nhật đúng hạn 5 phút, `0` lỗi OOM/DB lock/5xx bất thường. |
 | **Bảo vệ PII & Quyền** | Che PII đúng vai trò, tệp `private` và nhật ký kiểm toán khóa đúng quyền. |
 
 ### Bước 10 — Mở tính năng theo lớp (`Progressive Rollout`, `P4.md §14.5`)
-Khi phát hành lần đầu (Pilot → Mở rộng), ưu tiên mở tuần tự không "big bang":
+Khi phát hành lần đầu, ưu tiên mở tuần tự theo nhóm:
 1. Xác nhận đăng nhập & phân quyền người dùng ổn định.
 2. Mở nhập dữ liệu và báo cáo chỉ đọc cho `Admin`/`BOD`.
-3. Mở chia số và ghi nhận `Contact Attempt` / `Callback` cho nhóm nhân sự **Pilot** (giới hạn hạn mức `capacity`).
+3. Mở chia số và ghi nhận `Contact Attempt` / `Callback` cho nhóm mở đầu (giới hạn hạn mức `capacity`).
 4. Đối soát kỳ đầu của `KPI Snapshot` (`check_health_and_invariants.py` `PASS`), sau đó mở rộng sang các đội còn lại theo quyết định của Owner. *(Giữ `qa_enabled = 0` mặc định cho tới khi bộ phận QA được duyệt vận hành).*
 
 ### Bước 11 — Cửa sổ theo dõi tăng cường (`Post-Release Watch Window`) & Đóng biên bản `G23`
@@ -188,7 +188,7 @@ Khi phát hành lần đầu (Pilot → Mở rộng), ưu tiên mở tuần tự
 
 | Trường thông tin | Giá trị ghi nhận |
 | :--- | :--- |
-| `release_id` | `PENDING — BLOCKED (Chờ Staging G05/G06, Gates G07..G22 & Phê duyệt Go-Live của Owner)` |
+| `release_id` | `PENDING — BLOCKED (Chờ kiểm tra triển khai thực tế và phê duyệt Go-Live của Owner)` |
 | `approved_image_digest` | `PENDING (BLK-INFRA-03)` |
 | `maintenance_window_vn` | `PENDING (BLK-GOV-06)` |
 | `post_release_smoke_and_watch` | **`BLOCKED`** |
