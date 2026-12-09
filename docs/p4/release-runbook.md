@@ -8,7 +8,7 @@
   - Wrapper thực tế: `/opt/crm-cskh-staging/staging-compose` · Cấu hình: `/opt/crm-cskh-staging/.env.staging` (`0600`)
   - Overlay tên miền thực tế: `/opt/crm-cskh-staging/compose.domain.yaml` (nối sau 8 tệp Compose gốc qua `--extra-compose-file /opt/crm-cskh-staging/compose.domain.yaml`)
   - Image đang chạy: `sha256:acb950578479189ab2f11d8843d1182b83e78789bda99b4743ed24d8b0ede0d9` (source `467204176326f046442b5e20c381f9a895b6e176`)
-- **Trạng thái thực thi Go-Live Production hiện tại:** **`BLOCKED`** *(15 cổng `T1C` đã ký được bảo toàn nguyên vẹn, gồm diễn tập khôi phục bản clone cô lập trên VPS `PASS` tại `142.598s` và timer sức khỏe 5 phút tự kích hoạt `PASS`; Go-Live Production vẫn `BLOCKED` chờ Owner cấp SSH `BLK-SSH-T1A` cho `G03`/`G05`/`G18` trên VPS đích, xử lý `G04` để mở khóa `production_candidate`, cấp đích lưu trữ offsite tự động + lưu ký khóa riêng `BLK-INFRA-05` cho `G07`, đầu mối/webhook cảnh báo `BLK-GOV-06`/`BLK-INFRA-07` cho `G19`/`G24`, ký nhận UAT 4 vai trò nghiệp vụ `G22`, bàn giao Operator riêng `G24` và phê duyệt cắt chuyển `G23` — tuyệt đối không dùng khóa `ci_ephemeral_rehearsal` để phê duyệt Production và chưa cutover live)*.
+- **Trạng thái thực thi Go-Live Production hiện tại:** **`BLOCKED`** *(15 cổng `T1C` đã ký được bảo toàn nguyên vẹn, gồm diễn tập khôi phục bản clone cô lập trên VPS `PASS` tại `142.598s` và timer sức khỏe 5 phút tự kích hoạt `PASS`; Go-Live Production vẫn `BLOCKED` chờ Owner cấp SSH `BLK-SSH-T1A` cho `G03`/`G05`/`G18` trên VPS đích, xử lý `G04` để mở khóa `production_candidate`, cấp đích lưu trữ offsite tự động + lưu ký khóa riêng `BLK-INFRA-05` cho `G07`, đầu mối/webhook cảnh báo `BLK-GOV-06`/`BLK-INFRA-07` cho `G19`/`G24`, ký nhận UAT 4 vai trò nghiệp vụ `G22`, bàn giao Operator riêng `G24` và phê duyệt cắt chuyển `G23` — chỉ dùng artifact `production_candidate` của lượt phát hành đã qua xác minh Staging và chưa cutover live)*.
 
 ---
 
@@ -32,6 +32,12 @@ export COMPOSE_CMD="docker compose --env-file ${ENV_FILE} \
 > **Lưu ý cho topology có Domain Overlay trên VPS (`crm.hrpartner.vn`):** Khi tên miền công khai khác `SITE_NAME` nội bộ (`crm-staging.localhost`), wrapper `/opt/crm-cskh-staging/staging-compose` tự động gắn thêm tệp overlay `/opt/crm-cskh-staging/compose.domain.yaml` vào cuối danh sách và dùng tệp `/opt/crm-cskh-staging/.env.staging` (luôn giữ quyền `0600`). Khi gọi các công cụ Python kiểm tra trực tiếp, truyền kèm `--extra-compose-file /opt/crm-cskh-staging/compose.domain.yaml` và `--public-domain crm.hrpartner.vn`.
 
 ---
+
+### Xác minh bản phát hành
+
+G04 xác minh kết quả kiểm thử và quét bảo mật theo digest. Lượt triển khai Production dùng manifest ghim SHA-256 từ nguồn phát hành tin cậy
+và đối chiếu với biên nhận Staging. Workflow `ci.yml` chỉ chạy kiểm thử. Cổng phê duyệt cutover G23 và backup trước triển khai
+vẫn áp dụng. Các lượt ký manifest trước đây được lưu làm hồ sơ lịch sử.
 
 ## 2. Chuẩn Bị Trước Ngày Phát Hành (`T-7` đến `T-1`, `P4.md §14.1`)
 

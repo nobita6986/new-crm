@@ -10,7 +10,7 @@ Verifies:
    - Every P4 workflow (`p4-*.yml`) pins external `uses:` actions to 40-character commit SHAs.
    - Release (`p4-release.yml`) and Production (`p4-production.yml`) workflows strictly separate
      `push` (`registry-build`), `pull` (`registry-verify`), and `deploy` (`staging` / `production`)
-     privileges, forbid rebuild-on-deploy, and gate `production_candidate` manifest signing on
+     privileges, forbid rebuild-on-deploy, and gate production candidate generation on
      `--security-scan` (`strict` mode).
 2. Runtime environment zero-secret check (`--check-runtime-env`):
    - When `GITHUB_EVENT_NAME` is `pull_request` (or `--force-pr-env-check` is passed), fails
@@ -138,6 +138,15 @@ def audit_workflow_text(wf_path: Path, text: str) -> list[str]:
                         f"{name}:{line_no}: unpinned GitHub Action `uses: {target}` (must pin 40-char commit SHA)"
                     )
 
+    if re.search(r"release_manifest\.py\s+(?:sign|keygen|verify)\b", text):
+        errors.append(f"{name}: release workflows must use pinned-manifest validation")
+    signing_config = {"RELEASE_SIGNING_PRIVATE_KEY", "RELEASE_SIGNING_PUBLIC_KEY"}
+    leaked_config = signing_config & _extract_secret_refs(text)
+    if leaked_config or re.search(r"\bvars\.RELEASE_SIGNING_PUBLIC_KEY\b", text):
+        errors.append(
+            f"{name}: workflows must not reference G04 signing keys: {sorted(signing_config)}"
+        )
+
     # 4. Specific push / pull / deploy privilege separation rules for p4-release.yml & p4-production.yml
     if name == "p4-release.yml":
         if has_pr_trigger:
@@ -155,7 +164,7 @@ def audit_workflow_text(wf_path: Path, text: str) -> list[str]:
             )
 
         jobs = _split_workflow_jobs(text)
-        build_job = jobs.get("build-once-sign-and-push", "")
+        build_job = jobs.get("build-once-and-push", "")
         if build_job:
             b_secrets = _extract_secret_refs(build_job)
             bad_b_secrets = sorted(
@@ -165,11 +174,11 @@ def audit_workflow_text(wf_path: Path, text: str) -> list[str]:
             )
             if bad_b_secrets:
                 errors.append(
-                    f"p4-release.yml: build-once-sign-and-push must not reference pull/deploy secrets {bad_b_secrets}"
+                    f"p4-release.yml: build-once-and-push must not reference pull/deploy secrets {bad_b_secrets}"
                 )
             if "--advisory-upstream-critical" in build_job:
                 errors.append(
-                    "p4-release.yml: build-once-sign-and-push must never use --advisory-upstream-critical"
+                    "p4-release.yml: build-once-and-push must never use --advisory-upstream-critical"
                 )
             if not re.search(
                 r"evaluate_security_scan\.py[\s\S]*?--expected-image\b[\s\S]*?--exceptions\b",
@@ -184,19 +193,6 @@ def audit_workflow_text(wf_path: Path, text: str) -> list[str]:
                 errors.append(
                     "p4-release.yml: `release_manifest.py generate` must pass `--exceptions` to enforce G04 exception scope before manifest creation"
                 )
-            if not re.search(
-                r"release_manifest\.py\s+sign\b[\s\S]*?--security-scan\b", build_job
-            ):
-                errors.append(
-                    "p4-release.yml: `release_manifest.py sign` must pass `--security-scan` to enforce strict PASS before signing"
-                )
-            if not re.search(
-                r"release_manifest\.py\s+sign\b[\s\S]*?--exceptions\b", build_job
-            ):
-                errors.append(
-                    "p4-release.yml: `release_manifest.py sign` must pass `--exceptions` to enforce G04 exception scope before signing"
-                )
-
         verify_job = jobs.get("verify-by-digest", "")
         if verify_job:
             if re.search(

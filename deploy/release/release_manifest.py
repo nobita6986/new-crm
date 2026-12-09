@@ -1,33 +1,18 @@
 #!/usr/bin/env python3
-"""Canonical release-manifest generator, Ed25519 signer, and fail-closed verifier (P4-02 / G04).
+"""Canonical release manifest generation and verification (P4-02 / G04).
 
-Implements P4.md §4.1 and docs/p4/p4-02-pipeline-input-contract.md §4:
-- Never accepts tag-only, placeholder, or BLOCKED image references.
-- Derives `migration_revision` from `apps/crm_cskh/crm_cskh/patches.txt` and
-  `kpi_formula_version` from `apps/crm_cskh/crm_cskh/services/kpi_calculator.py`.
-- Enforces that `production_candidate` manifests can ONLY be generated AND signed when
-  a `strict` security scan (`gate_mode == "strict"`, `status == "PASS"`, zero unapproved
-  Critical CVEs, zero secrets) matches the exact `manifest.image` `@sha256` digest
-  (blocking cross-digest scan extrapolation between CI/live/release images).
-- Signs exact UTF-8 manifest bytes with Ed25519 (via `cryptography` or `openssl` CLI fallback)
-  without writing secrets to logs or stdout.
-- Enforces `environment_scope` separation so a `ci_ephemeral_rehearsal` manifest is
-  cryptographically valid for CI testing yet strictly rejected by Staging/Production deployers.
+Production candidates require a strict PASS scan for their exact immutable OCI
+digest. Active releases verify a manifest hash from a trusted workflow artifact.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-import base64
 import hashlib
 import json
-import os
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -120,7 +105,7 @@ def verify_security_scan_for_manifest(
     exceptions_path: Path | None = DEFAULT_EXCEPTIONS_FILE,
     reference_date: date | None = None,
 ) -> None:
-    """Enforces fail-closed scan, same-digest & 5-tuple CVE exception scope invariants before generate or sign."""
+    """Enforces fail-closed scan, same-digest & 5-tuple CVE exception scope invariants before manifest generation and release validation."""
     if (
         scan_doc.get("status") != "PASS"
         or int(scan_doc.get("secret_findings_count", -1)) != 0
@@ -164,7 +149,7 @@ def verify_security_scan_for_manifest(
             )
             if fixable_unapproved != 0 or unfixed_unapproved != 0:
                 raise ValueError(
-                    "production_candidate manifest cannot be generated or signed while "
+                    "production_candidate manifest cannot be accepted while "
                     f"unapproved Critical CVEs remain (fixable={fixable_unapproved}, "
                     f"unfixed_os={unfixed_unapproved})"
                 )
@@ -172,7 +157,7 @@ def verify_security_scan_for_manifest(
             "unfixed_critical_upstream_os"
         ):
             raise ValueError(
-                "production_candidate manifest cannot be generated or signed while "
+                "production_candidate manifest cannot be accepted while "
                 "unapproved Critical CVE lists are non-empty"
             )
 
@@ -284,186 +269,6 @@ def verify_security_scan_for_manifest(
                         f"({rule['cve_id']} {pkg}@{rule['installed_version']}) does not match "
                         f"any verified excepted_critical finding on {expected_image}"
                     )
-
-
-def _find_openssl() -> str | None:
-    found = shutil.which("openssl")
-    if found:
-        return found
-    git_openssl = Path("C:/Program Files/Git/usr/bin/openssl.exe")
-    if git_openssl.exists():
-        return str(git_openssl)
-    return None
-
-
-def generate_ed25519_keypair() -> tuple[bytes, bytes]:
-    try:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-
-        priv = ed25519.Ed25519PrivateKey.generate()
-        pub = priv.public_key()
-        priv_pem = priv.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-        pub_pem = pub.public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        return priv_pem, pub_pem
-    except ImportError:
-        openssl_bin = _find_openssl()
-        if not openssl_bin:
-            raise RuntimeError(
-                "Neither python `cryptography` nor `openssl` CLI is available"
-            ) from None
-        with tempfile.TemporaryDirectory() as td:
-            priv_file = Path(td) / "priv.pem"
-            pub_file = Path(td) / "pub.pem"
-            subprocess.run(
-                [
-                    openssl_bin,
-                    "genpkey",
-                    "-algorithm",
-                    "ED25519",
-                    "-out",
-                    str(priv_file),
-                ],
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(
-                [
-                    openssl_bin,
-                    "pkey",
-                    "-in",
-                    str(priv_file),
-                    "-pubout",
-                    "-out",
-                    str(pub_file),
-                ],
-                check=True,
-                capture_output=True,
-            )
-            return priv_file.read_bytes(), pub_file.read_bytes()
-
-
-def ed25519_sign(payload: bytes, private_key_pem: bytes) -> tuple[bytes, bytes]:
-    """Returns `(raw_signature_64_bytes, public_key_pem_bytes)`."""
-    try:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-
-        priv = serialization.load_pem_private_key(private_key_pem, password=None)
-        if not isinstance(priv, ed25519.Ed25519PrivateKey):
-            raise ValueError("Signing key must be an Ed25519 private key")
-        sig = priv.sign(payload)
-        pub_pem = priv.public_key().public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        return sig, pub_pem
-    except ImportError:
-        openssl_bin = _find_openssl()
-        if not openssl_bin:
-            raise RuntimeError(
-                "Neither python `cryptography` nor `openssl` CLI is available"
-            ) from None
-        with tempfile.TemporaryDirectory() as td:
-            priv_file = Path(td) / "priv.pem"
-            pub_file = Path(td) / "pub.pem"
-            msg_file = Path(td) / "msg.bin"
-            sig_file = Path(td) / "sig.bin"
-            priv_file.write_bytes(private_key_pem)
-            os.chmod(priv_file, 0o600)
-            msg_file.write_bytes(payload)
-            subprocess.run(
-                [
-                    openssl_bin,
-                    "pkeyutl",
-                    "-sign",
-                    "-inkey",
-                    str(priv_file),
-                    "-rawin",
-                    "-in",
-                    str(msg_file),
-                    "-out",
-                    str(sig_file),
-                ],
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(
-                [
-                    openssl_bin,
-                    "pkey",
-                    "-in",
-                    str(priv_file),
-                    "-pubout",
-                    "-out",
-                    str(pub_file),
-                ],
-                check=True,
-                capture_output=True,
-            )
-            return sig_file.read_bytes(), pub_file.read_bytes()
-
-
-def ed25519_verify(payload: bytes, signature: bytes, public_key_pem: bytes) -> None:
-    try:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-
-        pub = serialization.load_pem_public_key(public_key_pem)
-        if not isinstance(pub, ed25519.Ed25519PublicKey):
-            raise ValueError("Verification key must be an Ed25519 public key")
-        pub.verify(signature, payload)
-    except ImportError:
-        openssl_bin = _find_openssl()
-        if not openssl_bin:
-            raise RuntimeError(
-                "Neither python `cryptography` nor `openssl` CLI is available"
-            ) from None
-        with tempfile.TemporaryDirectory() as td:
-            pub_file = Path(td) / "pub.pem"
-            msg_file = Path(td) / "msg.bin"
-            sig_file = Path(td) / "sig.bin"
-            pub_file.write_bytes(public_key_pem)
-            msg_file.write_bytes(payload)
-            sig_file.write_bytes(signature)
-            res = subprocess.run(
-                [
-                    openssl_bin,
-                    "pkeyutl",
-                    "-verify",
-                    "-pubin",
-                    "-inkey",
-                    str(pub_file),
-                    "-rawin",
-                    "-in",
-                    str(msg_file),
-                    "-sigfile",
-                    str(sig_file),
-                ],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                raise ValueError(
-                    f"OpenSSL Ed25519 signature verification failed: {res.stderr.strip()}"
-                )
-
-
-def normalize_public_key_fingerprint(public_key_pem: bytes) -> str:
-    clean_lines = [
-        ln.strip()
-        for ln in public_key_pem.decode("utf-8").splitlines()
-        if ln.strip() and not ln.strip().startswith("-----")
-    ]
-    der_bytes = base64.b64decode("".join(clean_lines))
-    return sha256_bytes(der_bytes)
 
 
 def build_manifest_dict(
@@ -677,38 +482,6 @@ def validate_manifest_dict(
             )
 
 
-def _load_key_bytes(*, file_arg: str | None, env_arg: str | None, label: str) -> bytes:
-    if file_arg:
-        raw = Path(file_arg).read_bytes()
-    elif env_arg:
-        val = os.environ.get(env_arg, "").strip()
-        if not val:
-            raise ValueError(
-                f"Environment variable {env_arg} for {label} is empty or unset"
-            )
-        raw = val.encode("utf-8")
-    else:
-        raise ValueError(f"Must specify either file or env variable for {label}")
-    return raw.replace(b"\r\n", b"\n")
-
-
-def cmd_keygen(args: argparse.Namespace) -> int:
-    priv_pem, pub_pem = generate_ed25519_keypair()
-    priv_path = Path(args.private_key_out)
-    pub_path = Path(args.public_key_out)
-    priv_path.parent.mkdir(parents=True, exist_ok=True)
-    pub_path.parent.mkdir(parents=True, exist_ok=True)
-    priv_path.write_bytes(priv_pem.replace(b"\r\n", b"\n"))
-    try:
-        os.chmod(priv_path, 0o600)
-    except OSError:
-        pass
-    pub_path.write_bytes(pub_pem.replace(b"\r\n", b"\n"))
-    fp = normalize_public_key_fingerprint(pub_pem)
-    print(json.dumps({"status": "OK", "public_key_fingerprint_sha256": fp}))
-    return 0
-
-
 def cmd_generate(args: argparse.Namespace) -> int:
     approved_by = [x.strip() for x in (args.approved_by or "").split(",") if x.strip()]
     ref_date = (
@@ -752,152 +525,74 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_sign(args: argparse.Namespace) -> int:
-    manifest_path = Path(args.manifest)
-    payload = manifest_path.read_bytes()
-    manifest_obj = json.loads(payload.decode("utf-8"))
-    validate_manifest_dict(manifest_obj, lock_path=Path(args.lock))
-
-    scope = str(manifest_obj.get("environment_scope") or "")
-    scan_arg = str(getattr(args, "security_scan", "") or "").strip()
-    exc_path = Path(getattr(args, "exceptions", "") or str(DEFAULT_EXCEPTIONS_FILE))
-    ref_date = (
-        date.fromisoformat(args.reference_date.strip())
-        if getattr(args, "reference_date", "").strip()
-        else None
-    )
-    if scope == "production_candidate" and not scan_arg:
+def load_pinned_manifest(
+    manifest_path: Path,
+    *,
+    manifest_sha256: str,
+    lock_path: Path = DEFAULT_LOCK_PATH,
+    expected_image: str | None = None,
+    expected_scope: str | None = None,
+    expected_git_sha: str | None = None,
+) -> dict[str, object]:
+    """Load a manifest whose hash comes from a trusted release or deploy input."""
+    if not SHA64_RE.fullmatch(manifest_sha256):
         raise ValueError(
-            "Signing a production_candidate manifest requires --security-scan "
-            "pointing to the strict PASS security scan report for that exact @sha256 digest"
+            "Expected manifest SHA-256 must be 64 lowercase hexadecimal characters"
         )
-    if scope == "production_candidate" and not exc_path.is_file():
-        raise ValueError(
-            f"Signing a production_candidate manifest requires CVE exceptions file: {exc_path}"
-        )
-
-    artifacts = manifest_obj.get("artifacts")
-    assert isinstance(artifacts, dict)
-    expected_exc_sha = str(artifacts.get("cve_exceptions_sha256") or "")
-    if expected_exc_sha:
-        if not exc_path.is_file():
-            raise ValueError(
-                f"Missing CVE exceptions file during manifest signing: {exc_path}"
-            )
-        actual_exc_sha = sha256_file(exc_path)
-        if actual_exc_sha != expected_exc_sha:
-            raise ValueError(
-                "CVE exceptions SHA-256 mismatch during manifest signing: "
-                f"exceptions file={actual_exc_sha} != manifest.artifacts.cve_exceptions_sha256={expected_exc_sha}"
-            )
-
-    if scan_arg:
-        scan_path = Path(scan_arg)
-        if not scan_path.is_file():
-            raise ValueError(f"Missing security scan file for signing: {scan_path}")
-        expected_scan_sha = str(artifacts.get("security_scan_sha256") or "")
-        actual_scan_sha = sha256_file(scan_path)
-        if actual_scan_sha != expected_scan_sha:
-            raise ValueError(
-                "Security scan SHA-256 mismatch during manifest signing: "
-                f"scan file={actual_scan_sha} != manifest.artifacts.security_scan_sha256={expected_scan_sha}"
-            )
-        scan_doc = json.loads(scan_path.read_text(encoding="utf-8"))
-        verify_security_scan_for_manifest(
-            scan_doc,
-            environment_scope=scope,
-            expected_image=str(manifest_obj["image"]),
-            exceptions_path=exc_path,
-            reference_date=ref_date,
-        )
-    elif exc_path.is_file():
-        today = ref_date or datetime.now(timezone.utc).date()
-        _, _, _, exc_errors = load_active_exceptions(
-            exc_path,
-            reference_date=today,
-            expected_image_digest=str(manifest_obj["image"]),
-            enforce_digest_match=False,
-        )
-        if exc_errors:
-            raise ValueError(
-                "Invalid or expired CVE exception(s) blocked manifest signing: "
-                + "; ".join(exc_errors)
-            )
-
-    priv_pem = _load_key_bytes(
-        file_arg=args.private_key_file,
-        env_arg=args.private_key_env,
-        label="Ed25519 private signing key",
-    )
-    raw_sig, pub_pem = ed25519_sign(payload, priv_pem)
-    sig_b64 = base64.b64encode(raw_sig).decode("ascii")
-    pub_fp = normalize_public_key_fingerprint(pub_pem)
-
-    sig_path = Path(args.sig_out)
-    sig_path.parent.mkdir(parents=True, exist_ok=True)
-    sig_path.write_bytes((sig_b64 + "\n").encode("ascii"))
-
-    envelope = {
-        "schema_version": "cskh-p4-signed-manifest-envelope-v1",
-        "signature_algorithm": "ed25519",
-        "payload_sha256": sha256_bytes(payload),
-        "public_key_fingerprint_sha256": pub_fp,
-        "public_key_pem": pub_pem.decode("utf-8").strip(),
-        "signature_base64": sig_b64,
-        "signed_at_utc": datetime.now(timezone.utc).isoformat(),
-    }
-    if args.envelope_out:
-        env_path = Path(args.envelope_out)
-        env_path.parent.mkdir(parents=True, exist_ok=True)
-        env_path.write_bytes((json.dumps(envelope, indent=2) + "\n").encode("utf-8"))
-
-    print(
-        json.dumps(
-            {
-                "status": "SIGNED",
-                "signature_algorithm": "ed25519",
-                "payload_sha256": envelope["payload_sha256"],
-                "public_key_fingerprint_sha256": pub_fp,
-                "sig_path": str(sig_path),
-            }
-        )
-    )
-    return 0
-
-
-def cmd_verify(args: argparse.Namespace) -> int:
-    manifest_path = Path(args.manifest)
-    sig_path = Path(args.sig)
     payload = manifest_path.read_bytes()
-    sig_b64 = sig_path.read_text(encoding="ascii").strip()
-    raw_sig = base64.b64decode(sig_b64, validate=True)
-
-    pub_pem = _load_key_bytes(
-        file_arg=args.public_key_file,
-        env_arg=args.public_key_env,
-        label="Ed25519 public verification key",
-    )
-    ed25519_verify(payload, raw_sig, pub_pem)
-
-    manifest_obj = json.loads(payload.decode("utf-8"))
+    if sha256_bytes(payload) != manifest_sha256:
+        raise ValueError("Release manifest SHA-256 mismatch")
+    manifest = json.loads(payload)
     validate_manifest_dict(
-        manifest_obj,
+        manifest,
+        lock_path=lock_path,
+        expected_image=expected_image,
+        expected_scope=expected_scope,
+    )
+    if expected_git_sha and manifest["git_sha"] != expected_git_sha:
+        raise ValueError(
+            "Release manifest git_sha does not match the trusted release run"
+        )
+    return manifest
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    manifest = load_pinned_manifest(
+        Path(args.manifest),
+        manifest_sha256=args.manifest_sha256,
         lock_path=Path(args.lock),
         expected_image=args.expected_image,
         expected_scope=args.expected_scope,
+        expected_git_sha=args.expected_git_sha,
     )
-    pub_fp = normalize_public_key_fingerprint(pub_pem)
+    scope = str(manifest["environment_scope"])
+    artifacts = manifest["artifacts"]
+    if scope == "production_candidate":
+        if not args.security_scan or not args.exceptions:
+            raise ValueError(
+                "Production candidates require the strict scan and CVE exception policy"
+            )
+        if sha256_file(Path(args.exceptions)) != artifacts.get("cve_exceptions_sha256"):
+            raise ValueError("CVE exceptions SHA-256 mismatch")
+    if args.security_scan:
+        scan_bytes = Path(args.security_scan).read_bytes()
+        if sha256_bytes(scan_bytes) != artifacts["security_scan_sha256"]:
+            raise ValueError("Security scan SHA-256 mismatch")
+        verify_security_scan_for_manifest(
+            json.loads(scan_bytes),
+            environment_scope=scope,
+            expected_image=str(manifest["image"]),
+            exceptions_path=Path(args.exceptions) if args.exceptions else None,
+        )
     print(
         json.dumps(
             {
                 "status": "VERIFIED",
-                "release_id": manifest_obj["release_id"],
-                "environment_scope": manifest_obj["environment_scope"],
-                "image": manifest_obj["image"],
-                "image_id": manifest_obj["image_id"],
-                "git_sha": manifest_obj["git_sha"],
-                "payload_sha256": sha256_bytes(payload),
-                "public_key_fingerprint_sha256": pub_fp,
+                "image": manifest["image"],
+                "git_sha": manifest["git_sha"],
+                "release_id": manifest["release_id"],
+                "environment_scope": scope,
+                "payload_sha256": args.manifest_sha256,
             }
         )
     )
@@ -907,11 +602,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-
-    kg = sub.add_parser("keygen", help="Generate an Ed25519 PEM keypair")
-    kg.add_argument("--private-key-out", required=True)
-    kg.add_argument("--public-key-out", required=True)
-    kg.set_defaults(func=cmd_keygen)
 
     gen = sub.add_parser("generate", help="Generate canonical release-manifest.json")
     gen.add_argument("--release-id", required=True)
@@ -943,39 +633,18 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--out", required=True)
     gen.set_defaults(func=cmd_generate)
 
-    sg = sub.add_parser("sign", help="Sign release-manifest.json with Ed25519")
-    sg.add_argument("--manifest", required=True)
-    sg.add_argument("--lock", default=str(DEFAULT_LOCK_PATH))
-    sg.add_argument(
-        "--security-scan",
-        default="",
-        help="Path to security-scan JSON (mandatory when signing production_candidate manifests)",
+    check = sub.add_parser(
+        "check", help="Verify a manifest pinned by a trusted SHA-256"
     )
-    sg.add_argument(
-        "--exceptions",
-        default=str(DEFAULT_EXCEPTIONS_FILE),
-        help="Path to cve-exceptions.json enforced against manifest.image and excepted_critical before signing",
-    )
-    sg.add_argument(
-        "--reference-date",
-        default="",
-        help="Optional ISO YYYY-MM-DD reference date for deterministic exception expiry verification",
-    )
-    sg.add_argument("--private-key-file", default="")
-    sg.add_argument("--private-key-env", default="RELEASE_SIGNING_PRIVATE_KEY")
-    sg.add_argument("--sig-out", required=True)
-    sg.add_argument("--envelope-out", default="")
-    sg.set_defaults(func=cmd_sign)
-
-    vf = sub.add_parser("verify", help="Verify Ed25519 signature and lock invariants")
-    vf.add_argument("--manifest", required=True)
-    vf.add_argument("--sig", required=True)
-    vf.add_argument("--lock", default=str(DEFAULT_LOCK_PATH))
-    vf.add_argument("--public-key-file", default="")
-    vf.add_argument("--public-key-env", default="RELEASE_SIGNING_PUBLIC_KEY")
-    vf.add_argument("--expected-image", default="")
-    vf.add_argument("--expected-scope", default="")
-    vf.set_defaults(func=cmd_verify)
+    check.add_argument("--manifest", required=True)
+    check.add_argument("--manifest-sha256", required=True)
+    check.add_argument("--lock", default=str(DEFAULT_LOCK_PATH))
+    check.add_argument("--expected-image", default="")
+    check.add_argument("--expected-scope", required=True, choices=ALLOWED_SCOPES)
+    check.add_argument("--expected-git-sha", default="")
+    check.add_argument("--security-scan", default="")
+    check.add_argument("--exceptions", default="")
+    check.set_defaults(func=cmd_check)
 
     return p
 

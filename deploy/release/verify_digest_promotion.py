@@ -2,7 +2,7 @@
 """Fail-closed verifier proving identical OCI @sha256 digest across Build -> Verify -> Staging (P4-02).
 
 Enforces P4.md §4.2, G02, G04, and G05:
-1. Verifies Ed25519 signature and lock invariants on `release-manifest.json`.
+1. Verifies the known SHA-256 and lock invariants on `release-manifest.json`.
 2. Confirms `build` (`image-inspect-summary.json`) produced the exact `manifest.image`
    (`@sha256:<64-hex>`) and `manifest.image_id` (`sha256:<64-hex>`).
 3. Confirms `verify-by-digest` (`clean-site-verify.json`) pulled and passed 45/45 clean-site
@@ -16,7 +16,6 @@ Enforces P4.md §4.2, G02, G04, and G05:
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import sys
 from datetime import datetime, timezone
@@ -27,11 +26,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from release_manifest import (  # noqa: E402
     DEFAULT_LOCK_PATH,
-    _load_key_bytes,
-    ed25519_verify,
-    normalize_public_key_fingerprint,
-    sha256_bytes,
-    validate_manifest_dict,
+    load_pinned_manifest,
     validate_registry_digest,
 )
 
@@ -48,8 +43,7 @@ REQUIRED_STAGING_APP_SERVICES = (
 def verify_promotion_chain(
     *,
     manifest_path: Path,
-    sig_path: Path,
-    public_key_pem: bytes,
+    manifest_sha256: str,
     lock_path: Path,
     build_inspect_path: Path,
     clean_site_report_path: Path,
@@ -63,17 +57,11 @@ def verify_promotion_chain(
             "--staging-containers-inspect) is required to prove digest promotion"
         )
 
-    # 1. Verify cryptographic signature & manifest schema/lock
-    raw_manifest = manifest_path.read_bytes()
-    sig_b64 = sig_path.read_text(encoding="ascii").strip()
-    raw_sig = base64.b64decode(sig_b64, validate=True)
-    ed25519_verify(raw_manifest, raw_sig, public_key_pem)
-
-    manifest = json.loads(raw_manifest.decode("utf-8"))
-    validate_manifest_dict(
-        manifest,
+    manifest = load_pinned_manifest(
+        manifest_path,
+        manifest_sha256=manifest_sha256,
         lock_path=lock_path,
-        expected_scope=expected_scope or None,
+        expected_scope=expected_scope,
     )
     canonical_digest = str(manifest["image"])
     canonical_image_id = str(manifest["image_id"])
@@ -81,7 +69,7 @@ def verify_promotion_chain(
     canonical_manifest_sha_id = canonical_digest.split("@", 1)[1]
     # On classic `overlay2`, `docker inspect .Id` after `docker pull repo@sha256:<D>` equals the
     # OCI config digest (`canonical_image_id`); on Docker `containerd` image store it equals the
-    # OCI manifest digest (`sha256:<D>`). Both are cryptographically bound in the signed manifest.
+    # OCI manifest digest (`sha256:<D>`). Both are cryptographically bound in the pinned manifest.
     allowed_pulled_image_ids = {canonical_image_id, canonical_manifest_sha_id}
 
     # 2. Verify build-once inspect output matches manifest
@@ -238,11 +226,7 @@ def verify_promotion_chain(
                 "is invalid."
             ),
         },
-        "manifest_sha256": sha256_bytes(raw_manifest),
-        "signature_verified": True,
-        "public_key_fingerprint_sha256": normalize_public_key_fingerprint(
-            public_key_pem
-        ),
+        "manifest_sha256": manifest_sha256,
         "stages_verified": {
             "build_once": {
                 "approved_registry_repo_digest": build_reg,
@@ -263,9 +247,7 @@ def verify_promotion_chain(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--manifest", required=True)
-    p.add_argument("--sig", required=True)
-    p.add_argument("--public-key-file", default="")
-    p.add_argument("--public-key-env", default="RELEASE_SIGNING_PUBLIC_KEY")
+    p.add_argument("--manifest-sha256", required=True)
     p.add_argument("--lock", default=str(DEFAULT_LOCK_PATH))
     p.add_argument("--build-inspect", required=True)
     p.add_argument("--clean-site-report", required=True)
@@ -276,15 +258,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     try:
-        pub_pem = _load_key_bytes(
-            file_arg=args.public_key_file,
-            env_arg=args.public_key_env,
-            label="Ed25519 public verification key",
-        )
         proof = verify_promotion_chain(
             manifest_path=Path(args.manifest),
-            sig_path=Path(args.sig),
-            public_key_pem=pub_pem,
+            manifest_sha256=args.manifest_sha256,
             lock_path=Path(args.lock),
             build_inspect_path=Path(args.build_inspect),
             clean_site_report_path=Path(args.clean_site_report),

@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""Preflight auditor for Container Registry, Ed25519 signing, and privilege separation (P4-02).
+"""Check registry authentication and privilege separation for release jobs.
 
-Implements Work Item 4:
-1. Checks existing configuration and built-in GitHub Actions permissions BEFORE requesting
-   any new secrets:
-   - Detects when `CSKH_REGISTRY_IMAGE` targets `ghcr.io/<this-owner>/...` where workflow
-     `GITHUB_TOKEN` permissions (`packages: write` in `registry-build`, `packages: read` in
-     `registry-verify`) ALREADY satisfy CI push and pull authentication without creating extra
-     robot tokens.
-   - Identifies the minimal missing variables/secrets per isolated role (`push`, `pull`,
-     `deploy-staging`, `deploy-production`) without ever printing secret values.
-2. Enforces strict privilege separation across:
-   - `push` (`registry-build`: image push + Ed25519 manifest signing; ZERO SSH deploy keys),
-   - `pull` (`registry-verify`: read-only image pull + clean-site/regression verification;
-     ZERO push token, ZERO signing private key, ZERO SSH deploy keys),
-   - `deploy` (`staging` / `production`: read-only image pull + target host SSH; ZERO push
-     token, ZERO signing private key, ZERO local `docker build`).
+Built-in Actions tokens cover CI access to eligible GHCR repositories.
+The report lists missing configuration without printing secret values.
 """
 
 from __future__ import annotations
@@ -24,14 +11,8 @@ import argparse
 import json
 import os
 import re
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
-
-if str(Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from release_manifest import normalize_public_key_fingerprint  # noqa: E402
 
 REPO_IMAGE_RE = re.compile(r"\A[^/@\s:<>]+(?::[0-9]+)?(?:/[^/@\s:<>]+)+\Z")
 ROLES = ("preflight", "push", "pull", "deploy-staging", "deploy-production")
@@ -41,30 +22,7 @@ def _has_env(environ: dict[str, str], key: str) -> bool:
     return bool(environ.get(key, "").strip())
 
 
-def _validate_public_key_pem(pem_text: str) -> tuple[bool, str | None, str | None]:
-    clean = pem_text.strip().encode("utf-8").replace(b"\r\n", b"\n")
-    if not clean:
-        return False, None, "empty"
-    try:
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-
-        pub = serialization.load_pem_public_key(clean)
-        if not isinstance(pub, ed25519.Ed25519PublicKey):
-            return False, None, "not an Ed25519 public key"
-        return True, normalize_public_key_fingerprint(clean), None
-    except ImportError:
-        if b"-----BEGIN PUBLIC KEY-----" not in clean:
-            return False, None, "missing PEM PUBLIC KEY header"
-        try:
-            return True, normalize_public_key_fingerprint(clean), None
-        except Exception as exc:
-            return False, None, str(exc)
-    except Exception as exc:
-        return False, None, str(exc)
-
-
-def audit_registry_and_signing(
+def audit_registry(
     *,
     env: dict[str, str] | None = None,
     role: str = "preflight",
@@ -116,10 +74,6 @@ def audit_registry_and_signing(
     )
     has_explicit_pull = pull_user_present and _has_env(environ, "REGISTRY_PULL_TOKEN")
 
-    pub_key_raw = environ.get("RELEASE_SIGNING_PUBLIC_KEY", "").strip()
-    pub_valid, pub_fp, pub_err = _validate_public_key_pem(pub_key_raw)
-    has_signing_priv = _has_env(environ, "RELEASE_SIGNING_PRIVATE_KEY")
-
     # Determine effective auth mechanism per separated role BEFORE asking for new secrets
     push_auth_mode = (
         "explicit_robot_secret"
@@ -151,14 +105,10 @@ def audit_registry_and_signing(
 
     if not reg_valid:
         missing_vars.append("CSKH_REGISTRY_IMAGE")
-    if not pub_valid:
-        missing_vars.append("RELEASE_SIGNING_PUBLIC_KEY")
 
     if role == "push":
         if push_auth_mode == "missing":
             missing_secrets.extend(["REGISTRY_PUSH_USERNAME", "REGISTRY_PUSH_TOKEN"])
-        if not has_signing_priv:
-            missing_secrets.append("RELEASE_SIGNING_PRIVATE_KEY")
         # Privilege separation: push job must not hold SSH deploy keys
         for forbidden in ("STAGING_SSH_PRIVATE_KEY", "PROD_SSH_PRIVATE_KEY"):
             if _has_env(environ, forbidden):
@@ -234,7 +184,7 @@ def audit_registry_and_signing(
 
     ready = not missing_vars and not missing_secrets and not role_violations
     return {
-        "schema_version": "cskh-p4-registry-signing-config-audit-v1",
+        "schema_version": "cskh-p4-registry-config-audit-v2",
         "checked_at_utc": datetime.now(timezone.utc).isoformat(),
         "role": role,
         "status": "READY" if ready else "BLOCKED",
@@ -250,19 +200,9 @@ def audit_registry_and_signing(
             "effective_ci_pull_auth": ci_pull_auth_mode,
             "effective_vps_pull_auth": vps_pull_auth_mode,
         },
-        "manifest_signing": {
-            "public_key_configured": pub_valid,
-            "public_key_fingerprint_sha256": pub_fp,
-            "public_key_validation_error": pub_err if not pub_valid else None,
-            "private_key_present_in_current_env": has_signing_priv,
-            "strict_gate_required_for_production_candidate": True,
-        },
         "privilege_separation_matrix": {
             "registry-build": {
-                "allowed": [
-                    "packages:write / REGISTRY_PUSH_*",
-                    "RELEASE_SIGNING_PRIVATE_KEY",
-                ],
+                "allowed": ["packages:write / REGISTRY_PUSH_*"],
                 "forbidden": ["REGISTRY_PULL_*", "STAGING_SSH_*", "PROD_SSH_*"],
             },
             "registry-verify": {
@@ -311,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default="", help="Optional JSON report path")
     args = p.parse_args(argv)
 
-    report = audit_registry_and_signing(role=args.role)
+    report = audit_registry(role=args.role)
     rendered = json.dumps(report, indent=2) + "\n"
     if args.out:
         out_path = Path(args.out)
