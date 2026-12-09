@@ -6,7 +6,7 @@
   1. **Tận dụng môi trường cô lập sẵn có trên VPS đích khi có quyền SSH, không tự thuê thêm hạ tầng trả phí và giữ nguyên 100% dịch vụ live (`zero_live_mutation = true`).**
   2. **Tách biệt tuyệt đối 6 chiều** giữa `DEV`, `CI`, `STAGING-DR-HTTPS` (cô lập thử nghiệm phá hủy/UAT), `STAGING-LIVE` (`https://crm.hrpartner.vn` đang phục vụ) và `PRODUCTION`: `COMPOSE_PROJECT_NAME`, `networks`, `ports`, `volumes`, `secrets` và `SITE_NAME`.
   3. **Giới hạn tài nguyên container & kiểm headroom (`before` / `during` / `after`):** Toàn bộ `10/10` dịch vụ daemon của stack Staging cô lập bắt buộc áp trần `mem_limit` và `cpus` (tổng trần tối đa `5.696 MiB` RAM / `6,0` vCPU), đối chiếu ngưỡng trống trước/trong/sau khi bật tại `staging-inventory-and-config-audit.json`.
-  4. **Đúng phạm vi kiểm định Staging & cấm khóa diễn tập cho Production:** Stack Staging cô lập chỉ chạy với `verification_scope = staging_candidate_isolated_verification`; `production_candidate` giữ cứng **`BLOCKED`** chừng nào `G04` còn 3 mã CVE gói nguồn Debian 13 chưa đóng, và cấm tuyệt đối dùng manifest/khóa ký `ci_ephemeral_rehearsal` (`b3e6137bbe...`) để phê duyệt Production. Tuyệt đối không sửa code trực tiếp trên VPS.
+  4. **Đúng phạm vi kiểm định Staging & cấm khóa diễn tập cho Production:** Stack Staging cô lập chỉ chạy với `verification_scope = staging_candidate_isolated_verification`; `production_candidate` giữ cứng **`BLOCKED`** chừng nào `G04` còn 3 mã CVE gói nguồn Debian 13 chưa đóng, và cấm dùng manifest `ci_ephemeral_rehearsal` để phê duyệt Production. Tuyệt đối không sửa code trực tiếp trên VPS.
 
 ---
 

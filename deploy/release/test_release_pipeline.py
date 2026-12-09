@@ -3,24 +3,22 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 RELEASE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = RELEASE_DIR.parents[1]
 if str(RELEASE_DIR) not in sys.path:
     sys.path.insert(0, str(RELEASE_DIR))
 
-from audit_registry_and_signing_config import (  # noqa: E402
-    audit_registry_and_signing,
-)
+from audit_registry_config import audit_registry  # noqa: E402
 from benchmark_p4_isolated import (  # noqa: E402
     build_benchmark_specification,
     enforce_isolated_benchmark_target,
@@ -35,9 +33,7 @@ from generate_sbom import generate_sboms  # noqa: E402
 from release_manifest import (  # noqa: E402
     DEFAULT_LOCK_PATH,
     build_manifest_dict,
-    ed25519_sign,
-    ed25519_verify,
-    generate_ed25519_keypair,
+    sha256_file,
     main as manifest_main,
     read_kpi_formula_version,
     read_latest_migration_revision,
@@ -143,7 +139,7 @@ class TestWorkflowAndLockIsolation(unittest.TestCase):
             "on:\n  workflow_dispatch:\n"
             "permissions:\n  contents: read\n"
             "jobs:\n"
-            "  build-once-sign-and-push:\n"
+            "  build-once-and-push:\n"
             "    environment: registry-build\n"
             "    env:\n      SSH_LEAK: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}\n"
             "    steps:\n      - run: release_manifest.py sign --manifest m.json\n"
@@ -162,9 +158,8 @@ class TestWorkflowAndLockIsolation(unittest.TestCase):
         self.assertTrue(
             any("generate" in e and "--exceptions" in e for e in rel_errs), rel_errs
         )
-        self.assertTrue(any("--security-scan" in e for e in rel_errs), rel_errs)
         self.assertTrue(
-            any("sign" in e and "--exceptions" in e for e in rel_errs), rel_errs
+            any("pinned-manifest validation" in e for e in rel_errs), rel_errs
         )
         self.assertTrue(
             any("verify-by-digest (pull-only)" in e for e in rel_errs), rel_errs
@@ -251,17 +246,10 @@ class TestWorkflowAndLockIsolation(unittest.TestCase):
 
 class TestRegistryConfigAuditor(unittest.TestCase):
     def test_reuses_ghcr_github_token_before_requesting_robot_secrets(self) -> None:
-        priv_pem, pub_pem = generate_ed25519_keypair()
-        pub_str = pub_pem.decode("utf-8")
-        priv_str = priv_pem.decode("utf-8")
-
-        # GHCR same-owner push role: GITHUB_TOKEN satisfies push auth; only signing key needed!
-        push_audit = audit_registry_and_signing(
+        push_audit = audit_registry(
             env={
                 "GITHUB_REPOSITORY": "nobita6986/new-crm",
                 "CSKH_REGISTRY_IMAGE": "ghcr.io/nobita6986/crm-cskh",
-                "RELEASE_SIGNING_PUBLIC_KEY": pub_str,
-                "RELEASE_SIGNING_PRIVATE_KEY": priv_str,
                 "GITHUB_TOKEN": "ghs_ephemeral_job_token",
             },
             role="push",
@@ -273,14 +261,13 @@ class TestRegistryConfigAuditor(unittest.TestCase):
             "github_token_packages_write",
         )
 
-        # Pull role fails closed if signing private key or SSH key leaks into pull environment
-        leaked_pull = audit_registry_and_signing(
+        # A pull-only job rejects push credentials
+        leaked_pull = audit_registry(
             env={
                 "GITHUB_REPOSITORY": "nobita6986/new-crm",
                 "CSKH_REGISTRY_IMAGE": "ghcr.io/nobita6986/crm-cskh",
-                "RELEASE_SIGNING_PUBLIC_KEY": pub_str,
                 "GITHUB_TOKEN_READONLY": "ghs_read_token",
-                "RELEASE_SIGNING_PRIVATE_KEY": priv_str,
+                "REGISTRY_PUSH_TOKEN": "ghs_forbidden_push_token",
             },
             role="pull",
         )
@@ -288,12 +275,10 @@ class TestRegistryConfigAuditor(unittest.TestCase):
         self.assertTrue(leaked_pull["privilege_separation_violations"])
 
         # External private registry requests robot push/pull tokens when unset
-        ext_push = audit_registry_and_signing(
+        ext_push = audit_registry(
             env={
                 "GITHUB_REPOSITORY": "nobita6986/new-crm",
                 "CSKH_REGISTRY_IMAGE": "registry.internal.example/cskh/crm-cskh",
-                "RELEASE_SIGNING_PUBLIC_KEY": pub_str,
-                "RELEASE_SIGNING_PRIVATE_KEY": priv_str,
                 "GITHUB_TOKEN": "ghs_ephemeral",
             },
             role="push",
@@ -740,11 +725,6 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp = Path(self.tmpdir.name)
-        self.priv_pem, self.pub_pem = generate_ed25519_keypair()
-        self.priv_file = self.tmp / "signing.key"
-        self.pub_file = self.tmp / "signing.pub"
-        self.priv_file.write_bytes(self.priv_pem)
-        self.pub_file.write_bytes(self.pub_pem)
 
         evidence_dir = REPO_ROOT / "deploy" / "images" / "evidence"
         lock_obj = json.loads(DEFAULT_LOCK_PATH.read_text(encoding="utf-8"))
@@ -824,7 +804,7 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
         )
         self.assertEqual(read_kpi_formula_version(), "cskh-metrics-v2")
 
-    def test_production_candidate_rejects_non_strict_or_cross_digest_scan_on_generate_and_sign(
+    def test_production_candidate_rejects_non_strict_or_cross_digest_scan_on_generate_and_check(
         self,
     ) -> None:
         advisory_scan = self.tmp / "advisory-scan.json"
@@ -888,9 +868,8 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
                 approved_by=[],
             )
 
-        # Signing a production_candidate manifest WITHOUT --security-scan MUST fail closed!
+        # A production candidate must have its strict scan at deployment time.
         prod_manifest = self.tmp / "prod-candidate.json"
-        sig_out = self.tmp / "prod-candidate.sig"
         self.assertEqual(
             manifest_main(
                 [
@@ -917,42 +896,31 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
             ),
             0,
         )
-        self.assertNotEqual(
-            manifest_main(
-                [
-                    "sign",
-                    "--manifest",
-                    str(prod_manifest),
-                    "--private-key-file",
-                    str(self.priv_file),
-                    "--sig-out",
-                    str(sig_out),
-                ]
-            ),
-            0,
-        )
-        self.assertFalse(sig_out.exists())
+        check = [
+            "check",
+            "--manifest",
+            str(prod_manifest),
+            "--manifest-sha256",
+            sha256_file(prod_manifest),
+            "--expected-scope",
+            "production_candidate",
+        ]
+        self.assertNotEqual(manifest_main(check), 0)
+        check += [
+            "--security-scan",
+            str(self.scan_summary),
+            "--exceptions",
+            str(DEFAULT_EXCEPTIONS_FILE),
+        ]
+        self.assertEqual(manifest_main(check), 0)
+        self.assertNotEqual(manifest_main([*check, "--expected-git-sha", "0" * 40]), 0)
 
-        # Signing WITH matching strict PASS --security-scan succeeds!
-        self.assertEqual(
-            manifest_main(
-                [
-                    "sign",
-                    "--manifest",
-                    str(prod_manifest),
-                    "--security-scan",
-                    str(self.scan_summary),
-                    "--private-key-file",
-                    str(self.priv_file),
-                    "--sig-out",
-                    str(sig_out),
-                ]
-            ),
-            0,
-        )
-        self.assertTrue(sig_out.is_file())
+        tampered_scan = self.tmp / "tampered-scan.json"
+        tampered_scan.write_bytes(self.scan_summary.read_bytes() + b" ")
+        check[check.index("--security-scan") + 1] = str(tampered_scan)
+        self.assertNotEqual(manifest_main(check), 0)
 
-    def test_g04_manifest_generate_and_sign_enforce_5tuple_exception_scope_and_expiry(
+    def test_g04_manifest_generate_and_check_enforce_5tuple_exception_scope_and_expiry(
         self,
     ) -> None:
         base_exc_doc = json.loads(DEFAULT_EXCEPTIONS_FILE.read_text(encoding="utf-8"))
@@ -1050,7 +1018,6 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
         )
 
         valid_manifest = self.tmp / "prod-scoped-manifest.json"
-        valid_sig = self.tmp / "prod-scoped-manifest.json.sig"
 
         def _run_generate(
             exc_path: Path, out_path: Path, *, ref_date: str = "2026-11-11"
@@ -1085,79 +1052,53 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
                 ]
             )
 
-        def _run_sign(
+        def _run_check(
             manifest_file: Path,
             exc_path: Path,
-            sig_file: Path,
             *,
             ref_date: str = "2026-11-11",
         ) -> int:
-            return manifest_main(
-                [
-                    "sign",
-                    "--manifest",
-                    str(manifest_file),
-                    "--security-scan",
-                    str(strict_scan_path),
-                    "--exceptions",
-                    str(exc_path),
-                    "--reference-date",
-                    ref_date,
-                    "--private-key-file",
-                    str(self.priv_file),
-                    "--sig-out",
-                    str(sig_file),
-                ]
-            )
+            with patch("release_manifest.datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime.fromisoformat(ref_date).replace(
+                    tzinfo=timezone.utc
+                )
+                return manifest_main(
+                    [
+                        "check",
+                        "--manifest",
+                        str(manifest_file),
+                        "--manifest-sha256",
+                        sha256_file(manifest_file),
+                        "--expected-scope",
+                        "production_candidate",
+                        "--security-scan",
+                        str(strict_scan_path),
+                        "--exceptions",
+                        str(exc_path),
+                    ]
+                )
 
         self.assertEqual(_run_generate(valid_exc_path, valid_manifest), 0)
-        manifest_json = json.loads(valid_manifest.read_text(encoding="utf-8"))
-        self.assertIn("cve_exceptions_sha256", manifest_json["artifacts"])
+        self.assertEqual(_run_check(valid_manifest, valid_exc_path), 0)
 
-        self.assertEqual(_run_sign(valid_manifest, valid_exc_path, valid_sig), 0)
-        self.assertEqual(
-            manifest_main(
-                [
-                    "verify",
-                    "--manifest",
-                    str(valid_manifest),
-                    "--sig",
-                    str(valid_sig),
-                    "--public-key-file",
-                    str(self.pub_file),
-                    "--expected-image",
-                    SAMPLE_DIGEST,
-                    "--expected-scope",
-                    "production_candidate",
-                ]
-            ),
-            0,
-        )
-
-        # 2. Empty repo `cve-exceptions.json` (`exceptions: []`) MUST reject BOTH generate & sign
+        # 2. Empty repo `cve-exceptions.json` (`exceptions: []`) MUST reject both generation and verification
         blocked_empty = self.tmp / "blocked-empty.json"
-        blocked_empty_sig = self.tmp / "blocked-empty.sig"
+
         self.assertNotEqual(_run_generate(DEFAULT_EXCEPTIONS_FILE, blocked_empty), 0)
         self.assertFalse(blocked_empty.exists())
-        self.assertNotEqual(
-            _run_sign(valid_manifest, DEFAULT_EXCEPTIONS_FILE, blocked_empty_sig), 0
-        )
-        self.assertFalse(blocked_empty_sig.exists())
+        self.assertNotEqual(_run_check(valid_manifest, DEFAULT_EXCEPTIONS_FILE), 0)
 
-        # 3. Expired after scan time (2026-11-21 > expires_on 2026-11-20) MUST reject BOTH generate & sign!
+        # 3. Expired after scan time (2026-11-21 > expires_on 2026-11-20) MUST reject both generation and verification!
         blocked_exp = self.tmp / "blocked-expired.json"
-        blocked_exp_sig = self.tmp / "blocked-expired.sig"
+
         self.assertNotEqual(
             _run_generate(valid_exc_path, blocked_exp, ref_date="2026-11-21"), 0
         )
         self.assertFalse(blocked_exp.exists())
         self.assertNotEqual(
-            _run_sign(
-                valid_manifest, valid_exc_path, blocked_exp_sig, ref_date="2026-11-21"
-            ),
+            _run_check(valid_manifest, valid_exc_path, ref_date="2026-11-21"),
             0,
         )
-        self.assertFalse(blocked_exp_sig.exists())
 
         # 4. Out-of-scope mutations (wrong digest, wrong CVE, partial/extra package, wrong version, T1B self-approval)
         mutations: list[tuple[str, object]] = []
@@ -1192,7 +1133,7 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
         for label, bad_doc in mutations:
             bad_exc_file = self.tmp / f"bad-{label}.json"
             bad_manifest_out = self.tmp / f"blocked-{label}.manifest.json"
-            bad_sig_out = self.tmp / f"blocked-{label}.sig"
+
             bad_exc_file.write_text(json.dumps(bad_doc), encoding="utf-8")
 
             self.assertNotEqual(
@@ -1202,30 +1143,27 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
             )
             self.assertFalse(bad_manifest_out.exists(), label)
 
-            # Even if manifest without cve_exceptions_sha256 is forged, sign MUST still reject on scope check!
+            # A production manifest must pin its CVE exception policy.
             forged_manifest = self.tmp / f"forged-{label}.manifest.json"
             forged_obj = json.loads(valid_manifest.read_text(encoding="utf-8"))
             del forged_obj["artifacts"]["cve_exceptions_sha256"]
             forged_manifest.write_text(json.dumps(forged_obj), encoding="utf-8")
             self.assertNotEqual(
-                _run_sign(forged_manifest, bad_exc_file, bad_sig_out),
+                _run_check(forged_manifest, bad_exc_file),
                 0,
-                f"sign failed to reject {label}",
+                f"verification failed to reject {label}",
             )
-            self.assertFalse(bad_sig_out.exists(), label)
 
-        # 5. Tampering with cve-exceptions.json between generate and sign (even benign text) fails SHA-256 lock
+        # 5. Tampering with cve-exceptions.json between generation and verification (even benign text) fails SHA-256 lock
         tampered_exc = self.tmp / "tampered-after-generate.json"
         tampered_doc = _make_valid_exc()
         tampered_doc["exceptions"][0]["reason"] = "Modified after generate"  # type: ignore[index]
         tampered_exc.write_text(json.dumps(tampered_doc), encoding="utf-8")
-        tampered_sig = self.tmp / "tampered.sig"
-        self.assertNotEqual(_run_sign(valid_manifest, tampered_exc, tampered_sig), 0)
-        self.assertFalse(tampered_sig.exists())
 
-    def test_manifest_sign_verify_tamper_and_scope_isolation(self) -> None:
+        self.assertNotEqual(_run_check(valid_manifest, tampered_exc), 0)
+
+    def test_manifest_hash_tamper_and_scope_isolation(self) -> None:
         manifest_path = self.tmp / "release-manifest.json"
-        sig_path = self.tmp / "release-manifest.json.sig"
 
         rc_gen = manifest_main(
             [
@@ -1254,67 +1192,31 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
         )
         self.assertEqual(rc_gen, 0)
 
-        rc_sign = manifest_main(
-            [
-                "sign",
-                "--manifest",
-                str(manifest_path),
-                "--security-scan",
-                str(self.scan_summary),
-                "--private-key-file",
-                str(self.priv_file),
-                "--sig-out",
-                str(sig_path),
-            ]
-        )
-        self.assertEqual(rc_sign, 0)
+        manifest_sha256 = sha256_file(manifest_path)
 
-        rc_ok = manifest_main(
-            [
-                "verify",
-                "--manifest",
-                str(manifest_path),
-                "--sig",
-                str(sig_path),
-                "--public-key-file",
-                str(self.pub_file),
-                "--expected-image",
-                SAMPLE_DIGEST,
-                "--expected-scope",
-                "ci_ephemeral_rehearsal",
-            ]
-        )
-        self.assertEqual(rc_ok, 0)
+        def check(path: Path, scope: str, expected_sha: str = manifest_sha256) -> int:
+            return manifest_main(
+                [
+                    "check",
+                    "--manifest",
+                    str(path),
+                    "--manifest-sha256",
+                    expected_sha,
+                    "--expected-image",
+                    SAMPLE_DIGEST,
+                    "--expected-scope",
+                    scope,
+                ]
+            )
 
-        rc_wrong_scope = manifest_main(
-            [
-                "verify",
-                "--manifest",
-                str(manifest_path),
-                "--sig",
-                str(sig_path),
-                "--public-key-file",
-                str(self.pub_file),
-                "--expected-scope",
-                "production_candidate",
-            ]
+        self.assertEqual(check(manifest_path, "ci_ephemeral_rehearsal"), 0)
+        self.assertNotEqual(check(manifest_path, "production_candidate"), 0)
+        self.assertNotEqual(
+            check(manifest_path, "ci_ephemeral_rehearsal", "invalid"), 0
         )
-        self.assertNotEqual(rc_wrong_scope, 0)
-
         tampered = self.tmp / "tampered.json"
         tampered.write_bytes(manifest_path.read_bytes().replace(b"runs/1", b"runs/2"))
-        rc_tamper = manifest_main(
-            [
-                "verify",
-                "--manifest",
-                str(tampered),
-                "--sig",
-                str(sig_path),
-                "--public-key-file",
-                str(self.pub_file),
-            ]
-        )
-        self.assertNotEqual(rc_tamper, 0)
+        self.assertNotEqual(check(tampered, "ci_ephemeral_rehearsal"), 0)
 
     def test_end_to_end_digest_promotion_and_drift_rejection(self) -> None:
         manifest_dict = build_manifest_dict(
@@ -1334,14 +1236,7 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
         validate_manifest_dict(manifest_dict, expected_scope="production_candidate")
 
         manifest_path = self.tmp / "prod-manifest.json"
-        sig_path = self.tmp / "prod-manifest.json.sig"
-        raw_bytes = (json.dumps(manifest_dict, indent=2) + "\n").encode("utf-8")
-        manifest_path.write_bytes(raw_bytes)
-        raw_sig, _ = ed25519_sign(raw_bytes, self.priv_pem)
-        ed25519_verify(raw_bytes, raw_sig, self.pub_pem)
-        sig_path.write_bytes(
-            (base64.b64encode(raw_sig).decode("ascii") + "\n").encode("ascii")
-        )
+        manifest_path.write_text(json.dumps(manifest_dict), encoding="utf-8")
 
         pulled_manifest_id = SAMPLE_DIGEST.split("@", 1)[1]
 
@@ -1395,8 +1290,7 @@ class TestReleaseManifestAndDigestPromotion(unittest.TestCase):
 
         proof = verify_promotion_chain(
             manifest_path=manifest_path,
-            sig_path=sig_path,
-            public_key_pem=self.pub_pem,
+            manifest_sha256=sha256_file(manifest_path),
             lock_path=DEFAULT_LOCK_PATH,
             build_inspect_path=self.inspect_path,
             clean_site_report_path=clean_site_path,

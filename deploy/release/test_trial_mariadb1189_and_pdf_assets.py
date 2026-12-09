@@ -249,14 +249,13 @@ class TestTrialMariaDb1189AndPdfAssets(unittest.TestCase):
         )
         self.assertGreaterEqual(len(pdf_mod_methods), 8)
 
-    def test_release_signing_secret_name_and_existing_digest_binding_sync(self) -> None:
-        legacy_wrong_name = "CSKH_" + "RELEASE_SIGNING_PRIVATE_KEY"
-        for wf_path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
-            self.assertNotIn(
-                legacy_wrong_name,
-                wf_path.read_text(encoding="utf-8"),
-                wf_path.name,
-            )
+    def test_code_ci_does_not_use_release_signing(self) -> None:
+        ci_workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("RELEASE_SIGNING_PRIVATE_KEY", ci_workflow)
+        self.assertNotIn("RELEASE_SIGNING_PUBLIC_KEY", ci_workflow)
+        self.assertNotIn("release-manifest.json.sig", ci_workflow)
 
     def test_all_embedded_python_probes_in_clean_site_and_smoke_compile_cleanly(
         self,

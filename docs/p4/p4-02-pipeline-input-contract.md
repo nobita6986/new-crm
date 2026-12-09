@@ -1,5 +1,9 @@
 # Hợp đồng Đầu vào cho Pipeline `P4-02`: Build-Once và Quảng bá Cùng Một Image Digest qua Kiểm thử, Staging & Production
 
+> **Hiện hành:** Repo chỉ chạy [CI kiểm thử mã](../../.github/workflows/ci.yml).
+> Các mục mô tả workflow phát hành, deployment job và GitHub Environment cũ
+> là thiết kế lưu tham chiếu. G04 không còn bước ký manifest hoặc cấp khóa ký.
+
 - **Mã tài liệu:** `P4-02-INPUT-CONTRACT`
 - **Gói bàn giao:** `P4-01` (`T1B`) → đồng bộ thực thi với `P4-02` (CI/CD & Release Pipeline) và kiểm định `T1C` (`G02`, `G04`, `G05`)
 - **Baseline ứng dụng:** `main` tại `92e14af3532876ad5bc2468bf0e502474cc95a53`
@@ -25,7 +29,7 @@ flowchart LR
     Commit["Commit đã khóa\n+ release-lock.json\n+ python-constraints.txt"] --> BuildOnce["Job 1: build-once\nbash deploy/images/build-image.sh --no-cache"]
     BuildOnce -->|"Push & kiểm POSIX\nvalidate_digest_uri.sh"| Digest["Artifact bất biến\nAPP_IMAGE=repo@sha256:<64hex>"]
     Digest --> GateCI["Job 2: verify-by-digest (Env: registry-verify)\nverify_clean_site.py + Compose smoke + P0..P3 suites"]
-    GateCI -->|"Strict Scan + Ed25519 PASS"| Staging["Job 3: deploy-staging (Env: staging)\ndeploy_staging_by_digest.sh"]
+    GateCI -->|"Strict Scan + SHA-256 PASS"| Staging["Job 3: deploy-staging (Env: staging)\ndeploy_staging_by_digest.sh"]
     Staging -->|"Smoke + E2E + Perf PASS\n+ Human Approval"| Prod["Job 4: deploy-production (Env: production)\nBackup pre-release + cùng APP_IMAGE@sha256"]
 ```
 
@@ -51,7 +55,7 @@ Pipeline `P4-02` không hardcode phiên bản Frappe, CRM, Node, Python hay cờ
 
 ### 3.1. Chế độ PR Kiểm tra Trước Merge (`pull_request` — 0 Secret Phát hành, Loopback OCI Rehearsal)
 
-Trên PR, workflow [`.github/workflows/p4-ci.yml`](../../.github/workflows/p4-ci.yml) **không cấp quyền ghi registry ngoài** và **không nạp bất kỳ secret nào**, đồng thời chứng minh cả hai bất biến: (a) 2 lần build sạch `--no-cache` sinh cùng mã băm danh mục gói Python (`REL-03`), và (b) quảng bá cùng một `@sha256` qua OCI v2 Registry loopback `127.0.0.1:15000`:
+Trong thiết kế cũ, workflow `p4-ci.yml` **không cấp quyền ghi registry ngoài** và **không nạp bất kỳ secret nào**, đồng thời chứng minh cả hai bất biến: (a) 2 lần build sạch `--no-cache` sinh cùng mã băm danh mục gói Python (`REL-03`), và (b) quảng bá cùng một `@sha256` qua OCI v2 Registry loopback `127.0.0.1:15000`:
 
 ```bash
 # 1. Build-once không dùng cache và đẩy vào OCI v2 Registry cục bộ 127.0.0.1:15000 (0 secret ngoài)
@@ -86,7 +90,7 @@ python3 deploy/images/verify_clean_site.py \
 
 ### 3.2. Chế độ Phát hành Chuẩn (`workflow_dispatch` / Tag `release-v*` — Build Một Lần & Gate Strict)
 
-Trong [`.github/workflows/p4-release.yml`](../../.github/workflows/p4-release.yml), job `build-once-sign-and-push` chạy trong môi trường bảo vệ `registry-build` (chỉ có quyền đẩy image và ký manifest, không có khóa SSH vào VPS):
+Trong thiết kế workflow phát hành đã ngừng dùng, job `build-once-and-push` chạy trong môi trường bảo vệ `registry-build` (chỉ có quyền đẩy image và tạo manifest, không có khóa SSH vào VPS):
 
 ```bash
 ACTUAL_HEAD_SHA="$(git rev-parse HEAD)"
@@ -116,13 +120,13 @@ python3 deploy/release/evaluate_security_scan.py \
 
 ### 3.3. Quảng bá Cùng `APP_IMAGE_DIGEST` Sang `verify-by-digest`, `Staging` và `Production`
 
-Mọi job kế tiếp nhận `${{ needs.build-once-sign-and-push.outputs.app_image_digest }}` làm tham số đầu vào duy nhất cho `APP_IMAGE`:
+Mọi job kế tiếp nhận `${{ needs.build-once-and-push.outputs.app_image_digest }}` làm tham số đầu vào duy nhất cho `APP_IMAGE`:
 
 | Giai đoạn Pipeline (`P4.md §4.3`) | Giá trị `APP_IMAGE` | GitHub Environment & Quyền hạn Tối thiểu | Kiểm chứng Bắt buộc Trước Khi Qua Cửa |
 | :--- | :--- | :--- | :--- |
-| **`verify-by-digest` (`G02` / `G03` / `G04`)** | `${APP_IMAGE_DIGEST}` | `registry-verify` — chỉ giữ tài khoản đọc `REGISTRY_PULL_USERNAME` + `REGISTRY_PULL_TOKEN` (`read-only`) | Xác minh chữ ký Ed25519 + `SHA256SUMS.txt` trước khi `docker pull` → `verify_clean_site.py` (`45/45`) → `run_isolated_smoke.py` (10-service) → toàn bộ suite P0–P3 với `--no-mariadb-socket` và `sites/apps.txt == apps-order.txt` → `docker logout`. |
-| **`deploy-staging` (`G05` / `G06`)** | `${APP_IMAGE_DIGEST}` | `staging` — tài khoản đọc registry (`pull-only`) + kênh SSH Staging riêng | `deploy_staging_by_digest.sh`: kiểm POSIX digest URI → xác minh chữ ký Ed25519 phạm vi `production_candidate` → đăng nhập `pull-only` tạm thời, `docker pull` và `docker logout` ngay → `validate_compose_config.py` → one-shot `migrator` (khi bật) → `docker compose up -d` → đối chiếu `docker inspect` cả 6 container ứng dụng (`zero_digest_drift: true`, `0` bind-mount `/src`). |
-| **`deploy-production` (`G23`)** | `${APP_IMAGE_DIGEST}` *(y hệt Staging)* | `production` (`Required reviewers`) — tài khoản đọc registry (`pull-only`) + kênh SSH Prod riêng | Kiểm tra `PROD_TARGET_DIGEST == STAGING_VERIFIED_DIGEST` + chữ ký Ed25519 → chụp backup mã hóa offsite bắt buộc (`G07`) → cuộn đúng `${APP_IMAGE_DIGEST}` bằng `deploy_staging_by_digest.sh`. |
+| **`verify-by-digest` (`G02` / `G03` / `G04`)** | `${APP_IMAGE_DIGEST}` | `registry-verify` — chỉ giữ tài khoản đọc `REGISTRY_PULL_USERNAME` + `REGISTRY_PULL_TOKEN` (`read-only`) | Xác minh manifest theo SHA-256 từ job build, báo cáo quét strict và `SHA256SUMS.txt` trước khi `docker pull` → `verify_clean_site.py` (`45/45`) → `run_isolated_smoke.py` (10-service) → toàn bộ suite P0–P3 với `--no-mariadb-socket` và `sites/apps.txt == apps-order.txt` → `docker logout`. |
+| **`deploy-staging` (`G05` / `G06`)** | `${APP_IMAGE_DIGEST}` | `staging` — tài khoản đọc registry (`pull-only`) + kênh SSH Staging riêng | `deploy_staging_by_digest.sh`: kiểm POSIX digest URI → xác minh SHA-256 manifest và báo cáo strict phạm vi `production_candidate` → đăng nhập `pull-only` tạm thời, `docker pull` và `docker logout` ngay → `validate_compose_config.py` → one-shot `migrator` (khi bật) → `docker compose up -d` → đối chiếu `docker inspect` cả 6 container ứng dụng (`zero_digest_drift: true`, `0` bind-mount `/src`). |
+| **`deploy-production` (`G23`)** | `${APP_IMAGE_DIGEST}` *(y hệt Staging)* | `production` (`Required reviewers`) — tài khoản đọc registry (`pull-only`) + kênh SSH Prod riêng | Kiểm tra nguồn lượt chạy `p4-release.yml`, SHA-256 manifest và `PROD_TARGET_DIGEST == STAGING_VERIFIED_DIGEST` → chụp backup mã hóa offsite bắt buộc (`G07`) → cuộn đúng `${APP_IMAGE_DIGEST}` bằng `deploy_staging_by_digest.sh`. |
 
 ---
 
@@ -147,6 +151,10 @@ Mọi job kế tiếp nhận `${{ needs.build-once-sign-and-push.outputs.app_ima
 
 ---
 
+Quy trình kiểm thử hiện hành dùng `ci.yml`. Khi phát hành riêng, đối chiếu SHA-256
+manifest từ nguồn tin cậy, báo cáo strict khớp đúng image và bằng chứng Staging.
+Không cần khóa ký G04. Quyết định triển khai Production vẫn tách riêng.
+
 ## 5. Quy tắc Dừng Khẩn cấp (`Fail-Closed Stop Rules`)
 
 Pipeline `P4-02` hủy ngay lập tức (`exit != 0`) nếu gặp bất kỳ điều kiện nào sau đây:
@@ -156,7 +164,7 @@ Pipeline `P4-02` hủy ngay lập tức (`exit != 0`) nếu gặp bất kỳ đi
 3. **Thiếu hoặc sai định dạng POSIX digest URI (`REL-02`):** `approved_registry_repo_digest` hoặc `APP_IMAGE` bị [`validate_digest_uri.sh`](../../deploy/release/validate_digest_uri.sh) từ chối (chứa khoảng trắng/xuống dòng, dùng tag trôi thiếu `@sha256`, hoa/thường sai, digest toàn `0`, `BLOCKED` hoặc không khớp mẫu POSIX ERE `^[^/@[:space:]:]+(:[0-9]+)?(/[^/@[:space:]:]+)+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$`).
 4. **Vi phạm cổng bảo mật `strict` (`REL-01`):** Xuất hiện bất kỳ secret nào (kể cả JWT khác nằm chung tệp `pyjwt-2.13.0.dist-info/METADATA`) hoặc bất kỳ lỗ hổng `CRITICAL` nào chưa được vá / chưa có mục ngoại lệ còn hạn do `T0` ký duyệt.
 5. **Cổng site sạch `G02` hoặc thứ tự `apps.txt` thất bại:** `verify_clean_site.py` trả về bất kỳ assertion nào `!= PASS`, hoặc `sites/apps.txt` không khớp chính xác `/home/frappe/frappe-bench/apps-order.txt` (`frappe -> crm -> crm_cskh`).
-6. **Lệch digest giữa các tầng môi trường (`Drift Violation`):** Digest triển khai trên Staging hoặc Production khác dù chỉ 1 ký tự với `release-manifest.json` đã ký Ed25519.
+6. **Lệch digest giữa các tầng môi trường (`Drift Violation`):** Digest triển khai trên Staging hoặc Production khác dù chỉ 1 ký tự với `release-manifest.json` có SHA-256 đã ghim và biên nhận Staging.
 
 ---
 
@@ -164,9 +172,9 @@ Pipeline `P4-02` hủy ngay lập tức (`exit != 0`) nếu gặp bất kỳ đi
 
 Theo [`docs/p4/infra-inventory.md`](./infra-inventory.md), luồng diễn tập OCI Registry loopback trên CI đã chạy trọn chuỗi, nhưng để mở khóa phát hành từ xa (`p4-release.yml` / `p4-production.yml`), Chủ sở hữu dự án / Quản trị hạ tầng cần cấp phát:
 
-1. **Container Registry được phê duyệt (`vars.CSKH_REGISTRY_IMAGE` & `vars.RELEASE_SIGNING_PUBLIC_KEY` — `BLK-INFRA-03`):** Ví dụ `ghcr.io/<org>/crm-cskh` hoặc registry riêng nội bộ.
+1. **Container Registry được phê duyệt (`vars.CSKH_REGISTRY_IMAGE` — `BLK-INFRA-03`):** Ví dụ `ghcr.io/<org>/crm-cskh` hoặc registry riêng nội bộ.
 2. **Tách quyền tài khoản Registry trên 4 GitHub Environments bảo vệ:**
-   - `registry-build`: chỉ giữ token ghi `REGISTRY_PUSH_USERNAME` + `REGISTRY_PUSH_TOKEN` và khóa ký `RELEASE_SIGNING_PRIVATE_KEY`.
+   - `registry-build`: chỉ giữ token ghi `REGISTRY_PUSH_USERNAME` + `REGISTRY_PUSH_TOKEN`.
    - `registry-verify`: chỉ giữ tài khoản đọc `REGISTRY_PULL_USERNAME` + `REGISTRY_PULL_TOKEN` (`pull-only`) để kéo image trên runner kiểm thử sạch cache cho mọi registry riêng tư (không chỉ `ghcr.io`).
    - `staging` (`BLK-INFRA-01`): khóa SSH Staging + tùy chọn `REGISTRY_PULL_USERNAME` / `REGISTRY_PULL_TOKEN` (`pull-only`).
    - `production` (`BLK-INFRA-02`): bắt buộc `Required reviewers`, khóa SSH Production, lệnh backup mã hóa trước phát hành (`PROD_PRE_RELEASE_BACKUP_CMD`) và tài khoản đọc registry (`pull-only`).

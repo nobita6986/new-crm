@@ -7,8 +7,9 @@
 #
 # Required inputs:
 #   --manifest <path/to/release-manifest.json>
-#   --sig <path/to/release-manifest.json.sig>
-#   --public-key-file <path> (or RELEASE_SIGNING_PUBLIC_KEY env var)
+#   --manifest-sha256 <SHA-256 from the trusted release run>
+#   --security-scan <path/to/security-scan-strict.json>
+#   --exceptions <path/to/cve-exceptions.json>
 #   --env-file <path/to/staging.env>
 #   --build-inspect <path/to/image-inspect-summary.json>
 #   --clean-site-report <path/to/clean-site-verify.json>
@@ -24,8 +25,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 MANIFEST=""
-SIG=""
-PUBLIC_KEY_FILE=""
+MANIFEST_SHA256=""
+SECURITY_SCAN=""
+EXCEPTIONS=""
 ENV_FILE=""
 BUILD_INSPECT=""
 CLEAN_SITE_REPORT=""
@@ -36,8 +38,9 @@ PULL_TOKEN_FILE="${REGISTRY_PULL_TOKEN_FILE:-}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --manifest) MANIFEST="$2"; shift 2 ;;
-    --sig) SIG="$2"; shift 2 ;;
-    --public-key-file) PUBLIC_KEY_FILE="$2"; shift 2 ;;
+    --manifest-sha256) MANIFEST_SHA256="$2"; shift 2 ;;
+    --security-scan) SECURITY_SCAN="$2"; shift 2 ;;
+    --exceptions) EXCEPTIONS="$2"; shift 2 ;;
     --env-file) ENV_FILE="$2"; shift 2 ;;
     --build-inspect) BUILD_INSPECT="$2"; shift 2 ;;
     --clean-site-report) CLEAN_SITE_REPORT="$2"; shift 2 ;;
@@ -48,7 +51,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-for req in "${MANIFEST}" "${SIG}" "${ENV_FILE}" "${BUILD_INSPECT}" "${CLEAN_SITE_REPORT}" "${OUT_DIR}"; do
+for req in "${MANIFEST}" "${MANIFEST_SHA256}" "${SECURITY_SCAN}" "${EXCEPTIONS}" "${ENV_FILE}" "${BUILD_INSPECT}" "${CLEAN_SITE_REPORT}" "${OUT_DIR}"; do
   if [ -z "${req}" ]; then
     echo "ERROR: Missing required argument to deploy_staging_by_digest.sh" >&2
     exit 2
@@ -57,17 +60,13 @@ done
 
 mkdir -p "${OUT_DIR}"
 
-# 1. Verify Ed25519 signature and production_candidate scope BEFORE touching Docker
-KEY_ARGS=()
-if [ -n "${PUBLIC_KEY_FILE}" ]; then
-  KEY_ARGS=(--public-key-file "${PUBLIC_KEY_FILE}")
-fi
-
-python3 "${SCRIPT_DIR}/release_manifest.py" verify \
+# 1. Verify the pinned release and strict scan before touching Docker.
+python3 "${SCRIPT_DIR}/release_manifest.py" check \
   --manifest "${MANIFEST}" \
-  --sig "${SIG}" \
-  --expected-scope production_candidate \
-  "${KEY_ARGS[@]}" > "${OUT_DIR}/manifest-verify.json"
+  --manifest-sha256 "${MANIFEST_SHA256}" \
+  --security-scan "${SECURITY_SCAN}" \
+  --exceptions "${EXCEPTIONS}" \
+  --expected-scope production_candidate > "${OUT_DIR}/manifest-verify.json"
 
 TARGET_IMAGE="$(jq -r '.image' "${MANIFEST}")"
 sh "${SCRIPT_DIR}/validate_digest_uri.sh" "${TARGET_IMAGE}"
@@ -81,7 +80,7 @@ COMPOSE_PROJECT="$(grep -E '^COMPOSE_PROJECT_NAME=' "${ENV_FILE}" | tail -n 1 | 
 sh "${SCRIPT_DIR}/validate_digest_uri.sh" "${ENV_APP_IMAGE}"
 
 if [ "${ENV_APP_IMAGE}" != "${TARGET_IMAGE}" ]; then
-  echo "FATAL: Target env APP_IMAGE (${ENV_APP_IMAGE}) != signed manifest image (${TARGET_IMAGE})" >&2
+  echo "FATAL: Target env APP_IMAGE (${ENV_APP_IMAGE}) != verified manifest image (${TARGET_IMAGE})" >&2
   exit 1
 fi
 if [ "${ENV_PULL_POLICY}" != "always" ]; then
@@ -157,9 +156,8 @@ docker inspect "${APP_CIDS[@]}" > "${OUT_DIR}/staging-containers-inspect.json"
 
 python3 "${SCRIPT_DIR}/verify_digest_promotion.py" \
   --manifest "${MANIFEST}" \
-  --sig "${SIG}" \
+  --manifest-sha256 "${MANIFEST_SHA256}" \
   --expected-scope production_candidate \
-  "${KEY_ARGS[@]}" \
   --build-inspect "${BUILD_INSPECT}" \
   --clean-site-report "${CLEAN_SITE_REPORT}" \
   --staging-containers-inspect "${OUT_DIR}/staging-containers-inspect.json" \

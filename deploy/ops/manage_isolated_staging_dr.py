@@ -105,11 +105,6 @@ APP_RUNTIME_SERVICES: tuple[str, ...] = (
 STAGING_CANDIDATE_SCOPE = "staging_candidate_isolated_verification"
 PRODUCTION_CANDIDATE_SCOPE = "production_candidate"
 CI_REHEARSAL_SCOPE = "ci_ephemeral_rehearsal"
-KNOWN_REHEARSAL_PUBLIC_KEY_FINGERPRINTS: frozenset[str] = frozenset(
-    {
-        "b3e6137bbe048229ec0da37b434bff40b8f30cd96657b28349e443c766573b76",
-    }
-)
 DEFAULT_RELEASE_MANIFEST_PATH = REPO_ROOT / "docs" / "p4" / "release-manifest.json"
 DEFAULT_CVE_EXCEPTIONS_PATH = REPO_ROOT / "deploy" / "release" / "cve-exceptions.json"
 IMMUTABLE_REGISTRY_DIGEST_RE = re.compile(
@@ -1094,7 +1089,7 @@ def audit_isolated_stack_runtime_resources(
         sum(rmeta["cpus"] for rmeta in resource_limits_by_service.values()), 3
     )
     resource_limits_ok = (not missing_daemon_services) and (not unbounded_services)
-    governance_scope = verify_staging_candidate_scope_and_key_guard(
+    governance_scope = verify_staging_candidate_scope(
         app_image=app_image,
         allow_local_image_id_for_drill=True,
     )
@@ -4557,29 +4552,17 @@ def compare_live_stack_preservation(
     }
 
 
-def _normalize_ed25519_public_key_fingerprint(public_key_pem: bytes) -> str:
-    clean_lines = [
-        ln.strip()
-        for ln in public_key_pem.decode("utf-8", errors="strict").splitlines()
-        if ln.strip() and not ln.strip().startswith("-----")
-    ]
-    der_bytes = base64.b64decode("".join(clean_lines), validate=True)
-    return hashlib.sha256(der_bytes).hexdigest()
-
-
-def verify_staging_candidate_scope_and_key_guard(
+def verify_staging_candidate_scope(
     *,
     app_image: str,
     requested_scope: str = STAGING_CANDIDATE_SCOPE,
     release_manifest_path: Path | None = None,
     cve_exceptions_path: Path | None = None,
     promotion_manifest: dict[str, Any] | None = None,
-    promotion_public_key_pem: bytes | None = None,
-    promotion_public_key_path: Path | None = None,
     g04_override_passed: bool | None = None,
     allow_local_image_id_for_drill: bool = False,
 ) -> dict[str, Any]:
-    """Enforce Staging candidate verification scope; keep `production_candidate = BLOCKED` on G04 and ban rehearsal keys."""
+    """Enforce Staging candidate verification scope; keep `production_candidate = BLOCKED` while G04 remains unverified."""
     clean_img = str(app_image or "").strip()
     if (
         not clean_img
@@ -4607,11 +4590,6 @@ def verify_staging_candidate_scope_and_key_guard(
     if promotion_manifest is not None:
         m_scope = str(promotion_manifest.get("environment_scope") or "").strip()
         m_rel = str(promotion_manifest.get("release_id") or "").strip().lower()
-        m_fp = (
-            str(promotion_manifest.get("public_key_fingerprint_sha256") or "")
-            .strip()
-            .lower()
-        )
         if m_scope == CI_REHEARSAL_SCOPE or m_rel.startswith(
             ("ghcr-rehearsal-", "ci-rehearsal-")
         ):
@@ -4619,32 +4597,6 @@ def verify_staging_candidate_scope_and_key_guard(
                 "Refusing CI rehearsal manifest (environment_scope='ci_ephemeral_rehearsal') "
                 "to approve or promote production_candidate"
             )
-        if m_fp in KNOWN_REHEARSAL_PUBLIC_KEY_FINGERPRINTS:
-            raise ValueError(
-                f"Refusing promotion manifest signed by ephemeral rehearsal key (fingerprint={m_fp})"
-            )
-
-    checked_key_fp = ""
-    if promotion_public_key_path is not None:
-        key_name_low = str(promotion_public_key_path).lower()
-        if "rehearsal" in key_name_low or "ephemeral" in key_name_low:
-            raise ValueError(
-                f"Refusing rehearsal/ephemeral signing key file {str(promotion_public_key_path)!r} "
-                "for production approval"
-            )
-        if promotion_public_key_pem is None and promotion_public_key_path.is_file():
-            promotion_public_key_pem = promotion_public_key_path.read_bytes()
-
-    if promotion_public_key_pem is not None:
-        checked_key_fp = _normalize_ed25519_public_key_fingerprint(
-            promotion_public_key_pem
-        )
-        if checked_key_fp in KNOWN_REHEARSAL_PUBLIC_KEY_FINGERPRINTS:
-            raise ValueError(
-                f"Refusing ephemeral CI rehearsal public key (fingerprint={checked_key_fp}) "
-                "to approve production_candidate"
-            )
-
     rel_path = release_manifest_path or DEFAULT_RELEASE_MANIFEST_PATH
     exc_path = cve_exceptions_path or DEFAULT_CVE_EXCEPTIONS_PATH
     rel_doc: dict[str, Any] = {}
@@ -4686,9 +4638,6 @@ def verify_staging_candidate_scope_and_key_guard(
         "production_candidate_status": production_candidate_status,
         "release_manifest_environment_scope": rel_env_scope,
         "active_cve_exceptions_count": active_exceptions_count,
-        "rehearsal_key_allowed_for_production": False,
-        "rehearsal_key_used_for_production_approval": False,
-        "checked_promotion_public_key_fingerprint": checked_key_fp or None,
         "app_image_digest": clean_img,
         "digest_update_policy": "update_isolated_staging_and_regenerate_all_receipts_on_t1b_digest_change",
     }
@@ -5206,7 +5155,7 @@ def pull_and_inspect_candidate_digest(
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     """Pull exact `@sha256` candidate image and emit `candidate-registry-pull-inspect-receipt.json`."""
-    governance_scope = verify_staging_candidate_scope_and_key_guard(
+    governance_scope = verify_staging_candidate_scope(
         app_image=app_image,
         requested_scope=STAGING_CANDIDATE_SCOPE,
     )
@@ -5290,7 +5239,7 @@ def collect_vps_g03_g05_receipts(
     the existing env/secret files in ``state_dir`` are reused.  The live-stack
     zero-mutation guard and all receipt collection steps still run.
     """
-    governance_scope = verify_staging_candidate_scope_and_key_guard(
+    governance_scope = verify_staging_candidate_scope(
         app_image=app_image,
         requested_scope=STAGING_CANDIDATE_SCOPE,
     )
@@ -5895,7 +5844,7 @@ def refresh_staging_for_new_candidate_digest(
     resource_profile: str | None = None,
 ) -> dict[str, Any]:
     """Update isolated Staging & regenerate all G03/G05/inventory receipts when T1B delivers a new digest for G18."""
-    verify_staging_candidate_scope_and_key_guard(
+    verify_staging_candidate_scope(
         app_image=new_app_image,
         requested_scope=STAGING_CANDIDATE_SCOPE,
     )
