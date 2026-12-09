@@ -1,0 +1,262 @@
+name: CI — Code Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-static:
+    name: Lint, static contracts & host unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+
+      - name: Create isolated tooling virtualenv
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/pip" install --no-cache-dir \
+            ruff==0.14.0 \
+            cryptography==44.0.2 \
+            beautifulsoup4==4.12.3
+
+      - name: Audit workflow isolation, PR zero-secret boundary & release locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/ci-venv/bin/python" deploy/release/verify_pr_isolation.py \
+            --check-workflows \
+            --check-runtime-env \
+            --check-locks
+
+      - name: Lint and format check Python & shell entrypoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUFF="$RUNNER_TEMP/ci-venv/bin/ruff"
+          "$RUFF" check \
+            apps/crm_cskh \
+            deploy/dev/apply-crm-branding-patch.py \
+            deploy/images/verify_clean_site.py \
+            deploy/images/resources/apply-frappe-vi-patch.py \
+            deploy/compose/scripts \
+            deploy/release
+          "$RUFF" format --check \
+            apps/crm_cskh \
+            deploy/dev/apply-crm-branding-patch.py \
+            deploy/images/verify_clean_site.py \
+            deploy/images/resources/apply-frappe-vi-patch.py \
+            deploy/release
+          sh -n deploy/release/validate_digest_uri.sh
+          bash -n \
+            deploy/images/build-image.sh \
+            deploy/images/resources/main-entrypoint.sh \
+            deploy/images/resources/nginx-entrypoint.sh \
+            deploy/images/resources/start.sh \
+            deploy/release/validate_digest_uri.sh \
+            deploy/release/deploy_staging_by_digest.sh \
+            deploy/dev/bootstrap.sh
+          git diff --check
+
+      - name: Verify test inventories, shard partition, JS/bootstrap contracts & Vietnamese translations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 deploy/dev/seed/p1_test_inventory.py --check deploy/dev/seed/p1_test_inventory.json
+          python3 deploy/p1/ui_test_inventory.py --check deploy/p1/ui_test_inventory.json
+          python3 deploy/dev/seed/p2_test_inventory.py --check deploy/dev/seed/p2_test_inventory.json
+          python3 deploy/p2/ui_test_inventory.py --check deploy/p2/ui_test_inventory.json
+          python3 deploy/dev/seed/p3_test_inventory.py --check deploy/dev/seed/p3_test_inventory.json
+          python3 deploy/p3/ui_test_inventory.py --check deploy/p3/ui_test_inventory.json
+          python3 -m unittest deploy/dev/test_bootstrap_contract.py -v
+          node deploy/p3/test_p3_ui_timezone_and_contracts.mjs
+          node --test \
+            deploy/dev/test_crm_sidebar_bridge.mjs \
+            deploy/dev/test_worker_care_navigation.mjs \
+            deploy/dev/test-crm-vite-bootstrap.cjs
+          python3 deploy/p1/check_translations_audit.py
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("deploy/release").resolve()))
+          from run_diff_impact_verification import (
+              AUXILIARY_MODULES,
+              load_canonical_inventories,
+              resolve_diff_impact_plan,
+          )
+
+          standalone = [
+              "crm_cskh.tests.test_v6_index_helpers",
+              "crm_cskh.tests.test_kcn_worker_care_7days",
+              "crm_cskh.tests.test_marketing_crm_plan",
+              "crm_cskh.tests.test_ui_marketing_worker_care",
+              "crm_cskh.tests.test_runtime_cache_epoch_toctou",
+          ]
+          inv = load_canonical_inventories()
+          shards = {
+              "p0-p4-v6": list(inv["g007"]["modules"]) + list(AUXILIARY_MODULES["core"]),
+              "p1": list(inv["p1"]["modules"]) + list(AUXILIARY_MODULES["p1_ui"]),
+              "p2": list(inv["p2"]["modules"]) + list(AUXILIARY_MODULES["p2_ui"]),
+              "p3": list(inv["p3"]["modules"]) + list(inv["p3_ui"]["modules"]),
+          }
+          plan = resolve_diff_impact_plan(changed_files=[], force_full_suite=True)
+          expected_frappe = list(plan["junit_modules"]) + list(plan["junit_ui_modules"])
+          combined_frappe = [m for mods in shards.values() for m in mods]
+          assert len(combined_frappe) == len(set(combined_frappe)), "Duplicate module across shards"
+          assert set(combined_frappe) == set(expected_frappe), (
+              f"Shard mismatch vs full plan: {set(combined_frappe) ^ set(expected_frappe)}"
+          )
+          disk_mods = {
+              f"crm_cskh.tests.{p.stem}"
+              for p in Path("apps/crm_cskh/crm_cskh/tests").glob("test_*.py")
+          }
+          covered = set(combined_frappe) | set(standalone)
+          assert covered == disk_mods, f"Unassigned test_*.py modules: {disk_mods ^ covered}"
+          print(f"Shard partition verified: {len(covered)} total modules across 4 parallel Frappe shards.")
+          PY
+
+      - name: Run Compose validator & host unit tests (zero skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/ci-venv/bin/python" deploy/compose/scripts/validate_compose_config.py >/dev/null
+          "$RUNNER_TEMP/ci-venv/bin/python" - <<'PY'
+          import sys
+          import unittest
+          from pathlib import Path
+
+          root = str(Path.cwd().resolve())
+          if root not in sys.path:
+              sys.path.insert(0, root)
+          for suite_dir in ("deploy/compose/scripts", "deploy/release"):
+              s_abs = str(Path(suite_dir).resolve())
+              if s_abs not in sys.path:
+                  sys.path.insert(0, s_abs)
+              suite = unittest.TestLoader().discover(s_abs, pattern="test_*.py", top_level_dir=s_abs)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              assert result.wasSuccessful(), f"{suite_dir} unit tests failed"
+              assert len(result.skipped) == 0, f"{suite_dir} had skipped tests: {result.skipped}"
+          PY
+
+  frappe-tests:
+    name: Frappe & MariaDB (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - p0-p4-v6
+          - p1
+          - p2
+          - p3
+    env:
+      CI_PROJECT: crm-cskh-ci-${{ github.run_id }}-${{ matrix.shard }}
+      CI_ENV: ci-${{ matrix.shard }}.env
+      CI_SHARD: ${{ matrix.shard }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Start isolated MariaDB, Redis & Bench stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp deploy/dev/.env.example "$CI_ENV"
+          sed -i \
+            -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$CI_PROJECT/" \
+            -e 's/^SITE_NAME=.*/SITE_NAME=ci.localhost/' \
+            -e "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=$(openssl rand -hex 24)/" \
+            -e 's/^WEB_PORT=.*/WEB_PORT=18100/' \
+            -e 's/^SOCKETIO_PORT=.*/SOCKETIO_PORT=19100/' \
+            "$CI_ENV"
+          compose=(docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT")
+          "${compose[@]}" up -d
+          "${compose[@]}" exec -T -u root bench chown -R frappe:frappe /workspace
+          "${compose[@]}" exec -T bench bash /src/deploy/dev/bootstrap.sh
+          "${compose[@]}" exec -T bench bash -lc '
+            set -euo pipefail
+            cd /workspace/frappe-bench
+            bench setup requirements --dev
+            /workspace/frappe-bench/env/bin/python -c "import json, pathlib; p = pathlib.Path(\"sites/ci.localhost/site_config.json\"); c = json.loads(p.read_text(encoding=\"utf-8\")); c.pop(\"default_language\", None); c.pop(\"developer_mode\", None); c[\"allow_tests\"] = True; p.write_text(json.dumps(c, indent=1) + \"\n\", encoding=\"utf-8\")"
+            bench --site ci.localhost clear-cache
+            bench --site ci.localhost migrate
+          '
+
+      - name: Run standalone v6 & runtime cache unit suites
+        if: matrix.shard == 'p0-p4-v6'
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT")
+          for mod in \
+            crm_cskh.tests.test_v6_index_helpers \
+            crm_cskh.tests.test_kcn_worker_care_7days \
+            crm_cskh.tests.test_marketing_crm_plan \
+            crm_cskh.tests.test_ui_marketing_worker_care \
+            crm_cskh.tests.test_runtime_cache_epoch_toctou
+          do
+            echo "=== Running standalone module: $mod ==="
+            "${compose[@]}" exec -T -w /workspace/frappe-bench/apps/crm_cskh bench \
+              /workspace/frappe-bench/env/bin/python -m unittest -v "$mod"
+          done
+
+      - name: Run Frappe test shard (${{ matrix.shard }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT")
+          mapfile -t MODULES < <(python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("deploy/release").resolve()))
+          from run_diff_impact_verification import AUXILIARY_MODULES, load_canonical_inventories
+
+          inv = load_canonical_inventories()
+          shards = {
+              "p0-p4-v6": list(inv["g007"]["modules"]) + list(AUXILIARY_MODULES["core"]),
+              "p1": list(inv["p1"]["modules"]) + list(AUXILIARY_MODULES["p1_ui"]),
+              "p2": list(inv["p2"]["modules"]) + list(AUXILIARY_MODULES["p2_ui"]),
+              "p3": list(inv["p3"]["modules"]) + list(inv["p3_ui"]["modules"]),
+          }
+          for m in shards[os.environ["CI_SHARD"]]:
+              print(m)
+          PY
+          )
+          for mod in "${MODULES[@]}"; do
+            echo "=== [${CI_SHARD}] Running Frappe module: $mod ==="
+            "${compose[@]}" exec -T -e CI=true bench bash -lc \
+              "cd /workspace/frappe-bench && bench --site ci.localhost --verbose run-tests --module '$mod'"
+          done
+          if [ "$CI_SHARD" = "p0-p4-v6" ]; then
+            "${compose[@]}" exec -T bench bash -lc \
+              'cd /workspace/frappe-bench && bench --site ci.localhost migrate && bench --site ci.localhost migrate'
+          fi
+
+      - name: Tear down isolated stack
+        if: always()
+        shell: bash
+        run: |
+          docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT" down -v --remove-orphans || true
+          rm -f "$CI_ENV"

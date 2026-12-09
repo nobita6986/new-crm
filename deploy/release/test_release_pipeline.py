@@ -109,14 +109,7 @@ class TestWorkflowAndLockIsolation(unittest.TestCase):
     def test_repository_workflows_pass_isolation_audit(self) -> None:
         res = audit_all_workflows()
         self.assertTrue(res["passed"], f"Workflow isolation errors: {res['errors']}")
-        for expected_wf in (
-            "p0.yml",
-            "p4-ci.yml",
-            "p4-candidate-verify.yml",
-            "p4-release.yml",
-            "p4-production.yml",
-        ):
-            self.assertIn(expected_wf, res["checked_workflows"])
+        self.assertEqual(res["checked_workflows"], ["ci.yml"])
 
     def test_negative_workflow_security_and_privilege_separation_rejected(self) -> None:
         bad_prt = (
@@ -254,13 +247,6 @@ class TestWorkflowAndLockIsolation(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("/home/frappe/frappe-bench/apps-order.txt", verify_compose)
         self.assertNotIn("ls -1 apps > sites/apps.txt", verify_compose)
-
-        rel_wf = (REPO_ROOT / ".github" / "workflows" / "p4-release.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("environment: registry-verify", rel_wf)
-        self.assertIn("--strict", rel_wf)
-        self.assertIn("run_diff_impact_verification.py", rel_wf)
 
 
 class TestRegistryConfigAuditor(unittest.TestCase):
