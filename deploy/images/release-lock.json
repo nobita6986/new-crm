@@ -4,8 +4,8 @@
   "p4_01_baseline_lock_sha256": "dde3bdaa11180cd103f8d8b064e20411d380135ac88d4a39226b7d451a990962",
   "p4_00_entry_dossier_sha": "be33e6c931337c42b94184b2fe292e094bd51c97",
   "baseline_main_sha": "467830195358b2431ac772486530ab935887a518",
-  "apps_tree_sha": "057932a85e8a48a4fcf2717ed8f5c610d4914e15",
-  "crm_cskh_tree_sha": "64831644b0e4fc3bc62b4c28c201244de2834ae8",
+  "apps_tree_sha": "2f9fa826417b8221cd85da091b78fcbb6f98d0cf",
+  "crm_cskh_tree_sha": "1b132fe3485c52d2d850041e21c7c8933aa13625",
   "builder_upstream": {
     "repository": "https://github.com/frappe/frappe_docker.git",
     "tag": "v4.2.0",
@@ -107,8 +107,8 @@
       "declared_app_version": "0.0.1",
       "identity_rule": "Identify release exclusively by source_commit_sha + crm_cskh_tree_sha + OCI image digest (never by 0.0.1 alone).",
       "baseline_main_sha": "467830195358b2431ac772486530ab935887a518",
-      "apps_tree_sha": "057932a85e8a48a4fcf2717ed8f5c610d4914e15",
-      "crm_cskh_tree_sha": "64831644b0e4fc3bc62b4c28c201244de2834ae8"
+      "apps_tree_sha": "2f9fa826417b8221cd85da091b78fcbb6f98d0cf",
+      "crm_cskh_tree_sha": "1b132fe3485c52d2d850041e21c7c8933aa13625"
     }
   },
   "infra_images": {

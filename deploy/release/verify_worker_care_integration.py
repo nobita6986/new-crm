@@ -142,6 +142,26 @@ BOD_FORBIDDEN_TASK_LINK_RE = re.compile(
     r")"
 )
 
+BOD_ANON_STAFF_CODE_RE = re.compile(r"^CSKH-[0-9A-F]{8}$")
+BOD_FORBIDDEN_STAFF_EMAILS: tuple[str, ...] = (
+    "staff.a@mock.local",
+    "staff.b@mock.local",
+    "staff.c@mock.local",
+    "leader.a@mock.local",
+    "leader.b@mock.local",
+    "crm.admin@mock.local",
+    "crm.sysadmin@mock.local",
+)
+BOD_FORBIDDEN_STAFF_NAMES: tuple[str, ...] = (
+    "Nhân viên Marketing A",
+    "Nhân viên Marketing B",
+    "Nhân viên Marketing C",
+    "Trưởng nhóm Marketing A",
+    "Trưởng nhóm Marketing B",
+    "Quản trị Chăm sóc NLĐ",
+    "Quản trị Hệ thống CSKH",
+)
+
 BOD_DOM_AUDIT_JS = """
 () => {
   const root = document.querySelector('#care-overview') || document.body;
@@ -1321,9 +1341,11 @@ import frappe
 from frappe.utils import add_to_date, now_datetime
 from crm_cskh.patches.v2_0 import p2_schema_and_seeds
 from crm_cskh.patches.v3_0 import p3_schema_and_seeds
+from crm_cskh.services import bod_anonymizer
 from crm_cskh.services import identity as identity_service
 from crm_cskh.services import ownership
 from crm_cskh.services.phone_identity import normalize_vn_phone
+from crm_cskh.v6_models import authorized_v6_write
 from crm_cskh.api import workflow as wf_api
 
 cfg = json.loads(sys.stdin.read())
@@ -1826,6 +1848,32 @@ try:
                 update_modified=False,
             )
 
+    # Pure BOD role verification (never coupled with CRM Admin / System Manager / operational roles)
+    bod_roles = sorted(frappe.get_roles("bod.viewer@mock.local"))
+    assert "CSKH BOD Viewer" in bod_roles, bod_roles
+    for forbidden_bod_role in ("CSKH CRM Admin", "System Manager", "Sales Manager", "Sales User"):
+        assert forbidden_bod_role not in bod_roles, (forbidden_bod_role, bod_roles)
+
+    # Deterministic site-scoped BOD anonymous codes for 1:1 MariaDB SQL <-> API/DOM reconciliation
+    bod_staff_alias_map = {
+        su: bod_anonymizer.anonymize_staff_user(su)
+        for su in ("staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local")
+    }
+    assert len(set(bod_staff_alias_map.values())) == 3, bod_staff_alias_map
+
+    # R4 synthetic `CSKH Referrer` record for live Desk/REST RBAC verification
+    sample_referrer_code = "REF-MOCK-R4-01"
+    if not frappe.db.exists("CSKH Referrer", sample_referrer_code):
+        with authorized_v6_write():
+            frappe.get_doc({
+                "doctype": "CSKH Referrer",
+                "referrer_code": sample_referrer_code,
+                "full_name": "[DỮ LIỆU GIẢ LẬP] CTV Kiểm Thử R4",
+                "phone": "0917999888",
+                "normalized_phone": normalize_vn_phone("0917999888"),
+                "status": "Active",
+            }).insert(ignore_permissions=True)
+
     frappe.db.commit()
     frappe.clear_cache()
     print(json.dumps({
@@ -1843,6 +1891,9 @@ try:
         "null_worker_code_wi_id": staff_a_wis[11],
         "sample_attempt_id": conn_attempt_ids[0],
         "sample_overdue_task_id": overdue_task_ids[0],
+        "sample_referrer_id": sample_referrer_code,
+        "bod_roles": bod_roles,
+        "bod_staff_alias_map": bod_staff_alias_map,
         "organization_id": org_doc.name,
         "contact_id": contact_doc.name,
         "legacy_deal_id": legacy_deal.name,
@@ -2461,18 +2512,57 @@ def run_playwright_browser_e2e(
         assert snap_state["bottomFeedCardsCount"] == 3, snap_state
         return snap_state
 
+    bod_staff_alias_map: dict[str, str] = {
+        str(k): str(v)
+        for k, v in (seeded.get("bod_staff_alias_map") or {}).items()  # type: ignore[union-attr]
+    }
+
     def assert_v6_dom_matches_sql(
         dom_snap: dict[str, object],
         v6_sql: dict[str, object],
         scope_key: str,
         expected_staff_users: list[str],
         role_tag: str,
+        *,
+        anonymized_bod: bool = False,
     ) -> None:
-        assert dom_snap["staffUsers"] == expected_staff_users, (
-            role_tag,
-            dom_snap["staffUsers"],
-            expected_staff_users,
-        )
+        inv_alias_map: dict[str, str] = {}
+        if anonymized_bod:
+            assert bod_staff_alias_map, (
+                "bod_staff_alias_map required for BOD DOM verification"
+            )
+            expected_codes = sorted(
+                bod_staff_alias_map[u] for u in expected_staff_users
+            )
+            inv_alias_map = {bod_staff_alias_map[u]: u for u in expected_staff_users}
+            got_codes = list(dom_snap["staffUsers"])  # type: ignore[arg-type]
+            for code in got_codes:
+                assert BOD_ANON_STAFF_CODE_RE.match(str(code)), (
+                    f"BOD DOM staff_user must match CSKH-XXXXXXXX, got {code!r}"
+                )
+            assert got_codes == expected_codes, (
+                role_tag,
+                got_codes,
+                expected_codes,
+            )
+            for row in dom_snap["staffRows"]:  # type: ignore[index]
+                row_text = str(row.get("text") or "")
+                assert "@" not in row_text, (
+                    f"BOD DOM staff row leaked email address: {row_text!r}"
+                )
+                for bad_tok in (
+                    *BOD_FORBIDDEN_STAFF_EMAILS,
+                    *BOD_FORBIDDEN_STAFF_NAMES,
+                ):
+                    assert bad_tok not in row_text, (
+                        f"BOD DOM staff row leaked {bad_tok!r}: {row_text!r}"
+                    )
+        else:
+            assert dom_snap["staffUsers"] == expected_staff_users, (
+                role_tag,
+                dom_snap["staffUsers"],
+                expected_staff_users,
+            )
         exp = v6_sql["scopes"][scope_key]  # type: ignore[index]
         cards = dom_snap["cards"]  # type: ignore[assignment]
         assert cards[0]["val"] == str(exp["distinct_workers_contacted_in_period"]), (
@@ -2528,35 +2618,44 @@ def run_playwright_browser_e2e(
 
         per_staff_sql = v6_sql["per_staff"]  # type: ignore[index]
         for row in dom_snap["staffRows"]:  # type: ignore[index]
-            u = row["user"]
-            p_exp = per_staff_sql[u]
+            u_dom = str(row["user"])
+            u_sql = inv_alias_map[u_dom] if anonymized_bod else u_dom
+            p_exp = per_staff_sql[u_sql]
             btns = row["cellButtons"]
             assert btns[1] == [
                 str(p_exp["cycles_opened_in_period"]),
                 f"Tồn: {p_exp['active_cycles_now']}",
-            ], (role_tag, u, btns[1], p_exp)
+            ], (role_tag, u_dom, u_sql, btns[1], p_exp)
             assert btns[2] == [str(p_exp["distinct_workers_contacted_in_period"])], (
                 role_tag,
-                u,
+                u_dom,
+                u_sql,
                 btns[2],
                 p_exp,
             )
             assert btns[3] == [str(p_exp["uncontacted_active_cycles_now"])], (
                 role_tag,
-                u,
+                u_dom,
+                u_sql,
                 btns[3],
                 p_exp,
             )
             assert btns[4] == [
                 f"{p_exp['contact_logs_in_period']} lượt",
                 f"Kết nối: {p_exp['connected_logs_in_period']}",
-            ], (role_tag, u, btns[4], p_exp)
+            ], (role_tag, u_dom, u_sql, btns[4], p_exp)
             expected_overdue_btn = (
                 f"⚠️ {p_exp['tasks_overdue_now']} trễ"
                 if p_exp["tasks_overdue_now"] > 0
                 else "0"
             )
-            assert btns[5][0] == expected_overdue_btn, (role_tag, u, btns[5], p_exp)
+            assert btns[5][0] == expected_overdue_btn, (
+                role_tag,
+                u_dom,
+                u_sql,
+                btns[5],
+                p_exp,
+            )
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
@@ -3471,7 +3570,17 @@ def run_playwright_browser_e2e(
                 "all",
                 ["staff.a@mock.local", "staff.b@mock.local", "staff.c@mock.local"],
                 "bod_desktop",
+                anonymized_bod=True,
             )
+            bod_overview_text_init = bod_page.locator("#care-overview").inner_text()
+            assert "@" not in bod_overview_text_init, (
+                f"BOD #care-overview leaked email address: {bod_overview_text_init!r}"
+            )
+            for exp_anon_code in bod_staff_alias_map.values():
+                assert exp_anon_code in bod_overview_text_init, (
+                    exp_anon_code,
+                    bod_overview_text_init,
+                )
 
             # Open drilldown on Card 1 (`contact_logs_in_period`, containing BOTH stored-worker_code
             # and null-worker_code Leads) to verify BOD DOM renders anonymous `#1, #2, ...` and 0 IDs/PII
@@ -3511,6 +3620,8 @@ def run_playwright_browser_e2e(
                 "Công nhân Đặc Biệt",
                 "Người lao động Mẫu",
                 "/cskh/work-item",
+                *BOD_FORBIDDEN_STAFF_EMAILS,
+                *BOD_FORBIDDEN_STAFF_NAMES,
             )
             bod_dom_audit_logs = bod_page.evaluate(BOD_DOM_AUDIT_JS)
             assert_bod_dom_zero_task_and_record_leaks(
@@ -3749,12 +3860,19 @@ def run_phase_b_and_c_reconcile_and_browser(
             v6_d_from = str(v6_sql_before_reassign["date_from"])
             v6_d_to = str(v6_sql_before_reassign["date_to"])
 
+            bod_staff_alias_map_http: dict[str, str] = {
+                str(k): str(v)
+                for k, v in (seeded.get("bod_staff_alias_map") or {}).items()  # type: ignore[union-attr]
+            }
+
             def assert_v6_api_matches_sql(
                 v6_api_msg: dict[str, object],
                 v6_sql_doc: dict[str, object],
                 scope_key: str,
                 expected_staff_users: list[str],
                 label: str,
+                *,
+                anonymized_bod: bool = False,
             ) -> None:
                 exp_s = v6_sql_doc["scopes"][scope_key]  # type: ignore[index]
                 cards = v6_api_msg["summary_cards"]  # type: ignore[index]
@@ -3777,31 +3895,93 @@ def run_phase_b_and_c_reconcile_and_browser(
                     assert got_v == exp_v, (
                         f"v6 API mismatch [{label}] {metric_k}: api={got_v} != sql={exp_v}"
                     )
-                rows_by_u = {
-                    str(r["staff_user"]): r
-                    for r in (v6_api_msg.get("per_cskh_rows") or [])  # type: ignore[union-attr]
-                }
-                assert sorted(rows_by_u.keys()) == sorted(expected_staff_users), (
-                    label,
-                    sorted(rows_by_u.keys()),
-                    expected_staff_users,
-                )
+                per_cskh_rows = list(v6_api_msg.get("per_cskh_rows") or [])  # type: ignore[arg-type]
+                rows_by_u = {str(r["staff_user"]): r for r in per_cskh_rows}
                 per_staff_sql = v6_sql_doc["per_staff"]  # type: ignore[index]
-                for su in expected_staff_users:
-                    r_got = rows_by_u[su]
-                    r_exp = per_staff_sql[su]
-                    for staff_mk in (
-                        "active_cycles_now",
-                        "uncontacted_active_cycles_now",
-                        "cycles_opened_in_period",
-                        "distinct_workers_contacted_in_period",
-                        "contact_logs_in_period",
-                        "connected_logs_in_period",
-                        "tasks_overdue_now",
-                    ):
-                        assert int(r_got[staff_mk]) == int(r_exp[staff_mk]), (
-                            f"v6 per_cskh mismatch [{label}:{su}] {staff_mk}: api={r_got[staff_mk]} != sql={r_exp[staff_mk]}"
+                if anonymized_bod:
+                    assert bod_staff_alias_map_http, (
+                        "bod_staff_alias_map required for BOD API verification"
+                    )
+                    expected_codes = sorted(
+                        bod_staff_alias_map_http[u] for u in expected_staff_users
+                    )
+                    inv_map = {
+                        bod_staff_alias_map_http[u]: u for u in expected_staff_users
+                    }
+                    got_codes = [str(r["staff_user"]) for r in per_cskh_rows]
+                    for code in got_codes:
+                        assert BOD_ANON_STAFF_CODE_RE.match(code), (
+                            f"BOD API staff_user must match CSKH-XXXXXXXX [{label}], got {code!r}"
                         )
+                    assert got_codes == expected_codes, (
+                        label,
+                        got_codes,
+                        expected_codes,
+                    )
+                    for r_got in per_cskh_rows:
+                        code = str(r_got["staff_user"])
+                        assert r_got.get("is_anonymized") is True, (label, r_got)
+                        assert (
+                            str(r_got.get("staff_label") or "") == f"Nhân sự {code}"
+                        ), (
+                            label,
+                            r_got,
+                        )
+                    filter_staff = list(
+                        (v6_api_msg.get("filter_options") or {}).get("staff") or []  # type: ignore[union-attr]
+                    )
+                    for fs in filter_staff:
+                        f_code = str(fs.get("user") or "")
+                        assert BOD_ANON_STAFF_CODE_RE.match(f_code), (label, fs)
+                        assert fs.get("is_anonymized") is True, (label, fs)
+                    bod_api_dump = json.dumps(v6_api_msg, ensure_ascii=False)
+                    assert "@" not in bod_api_dump, (
+                        f"BOD get_cskh_overview leaked '@' [{label}]"
+                    )
+                    for bad_tok in (
+                        *BOD_FORBIDDEN_STAFF_EMAILS,
+                        *BOD_FORBIDDEN_STAFF_NAMES,
+                    ):
+                        assert bad_tok not in bod_api_dump, (
+                            f"BOD get_cskh_overview leaked {bad_tok!r} [{label}]"
+                        )
+                    for code in expected_codes:
+                        su = inv_map[code]
+                        r_got = rows_by_u[code]
+                        r_exp = per_staff_sql[su]
+                        for staff_mk in (
+                            "active_cycles_now",
+                            "uncontacted_active_cycles_now",
+                            "cycles_opened_in_period",
+                            "distinct_workers_contacted_in_period",
+                            "contact_logs_in_period",
+                            "connected_logs_in_period",
+                            "tasks_overdue_now",
+                        ):
+                            assert int(r_got[staff_mk]) == int(r_exp[staff_mk]), (
+                                f"v6 BOD per_cskh mismatch [{label}:{code}->{su}] {staff_mk}: api={r_got[staff_mk]} != sql={r_exp[staff_mk]}"
+                            )
+                else:
+                    assert sorted(rows_by_u.keys()) == sorted(expected_staff_users), (
+                        label,
+                        sorted(rows_by_u.keys()),
+                        expected_staff_users,
+                    )
+                    for su in expected_staff_users:
+                        r_got = rows_by_u[su]
+                        r_exp = per_staff_sql[su]
+                        for staff_mk in (
+                            "active_cycles_now",
+                            "uncontacted_active_cycles_now",
+                            "cycles_opened_in_period",
+                            "distinct_workers_contacted_in_period",
+                            "contact_logs_in_period",
+                            "connected_logs_in_period",
+                            "tasks_overdue_now",
+                        ):
+                            assert int(r_got[staff_mk]) == int(r_exp[staff_mk]), (
+                                f"v6 per_cskh mismatch [{label}:{su}] {staff_mk}: api={r_got[staff_mk]} != sql={r_exp[staff_mk]}"
+                            )
 
             # Explicitly verify separation between Phase B raw counts and v6 DNC-filtered KPI counts
             for cmp_key, exp_dnc_excl in (
@@ -3892,7 +4072,49 @@ def run_phase_b_and_c_reconcile_and_browser(
                     v6_scope_k,
                     exp_staff_list,
                     f"before_reassign:{actor_key}",
+                    anonymized_bod=(actor_key == "bod"),
                 )
+
+            # R4 live Frappe Desk/REST verification on `CSKH Referrer`:
+            # pure BOD denied (403) across resource/client/getdoc/reportview while operational roles read (200)
+            sample_ref_id = str(seeded["sample_referrer_id"])
+            ref_q = urllib.parse.quote(sample_ref_id, safe="")
+            for bod_ref_path in (
+                "/api/resource/CSKH%20Referrer",
+                f"/api/resource/CSKH%20Referrer/{ref_q}",
+                "/api/method/frappe.client.get_list?doctype=CSKH+Referrer",
+                f"/api/method/frappe.client.get?doctype=CSKH+Referrer&name={ref_q}",
+                f"/api/method/frappe.desk.form.load.getdoc?doctype=CSKH+Referrer&name={ref_q}",
+                "/api/method/frappe.desk.reportview.get_list?doctype=CSKH+Referrer",
+            ):
+                st_r4_bod, b_r4_bod = sessions["bod"].get_json(bod_ref_path)
+                assert st_r4_bod == 403, (bod_ref_path, st_r4_bod, b_r4_bod)
+                assert sample_ref_id not in json.dumps(b_r4_bod, ensure_ascii=False), (
+                    bod_ref_path,
+                    b_r4_bod,
+                )
+            for auth_ref_role in ("crm_admin", "leader_a", "staff_a"):
+                st_r4_list, b_r4_list = sessions[auth_ref_role].get_json(
+                    "/api/resource/CSKH%20Referrer"
+                )
+                assert st_r4_list == 200, (auth_ref_role, st_r4_list, b_r4_list)
+                ref_names = {
+                    str(it.get("name"))
+                    for it in (b_r4_list.get("data") or [])  # type: ignore[union-attr]
+                }
+                assert sample_ref_id in ref_names, (auth_ref_role, ref_names)
+                st_r4_doc, b_r4_doc = sessions[auth_ref_role].get_json(
+                    f"/api/resource/CSKH%20Referrer/{ref_q}"
+                )
+                assert st_r4_doc == 200 and (
+                    (b_r4_doc.get("data") or {}).get("name") == sample_ref_id  # type: ignore[union-attr]
+                ), (auth_ref_role, st_r4_doc, b_r4_doc)
+                st_r4_cli, b_r4_cli = sessions[auth_ref_role].get_json(
+                    f"/api/method/frappe.client.get?doctype=CSKH+Referrer&name={ref_q}"
+                )
+                assert st_r4_cli == 200 and (
+                    (b_r4_cli.get("message") or {}).get("name") == sample_ref_id  # type: ignore[union-attr]
+                ), (auth_ref_role, st_r4_cli, b_r4_cli)
 
             # F-P4-WC-DOM-03 server-side payload verification:
             # 1) Authorized non-BOD (`staff_a` & `crm_admin`) retain full access to both stored `worker_code`
@@ -4002,6 +4224,8 @@ def run_phase_b_and_c_reconcile_and_browser(
                     "Công nhân Đặc Biệt",
                     "Người lao động Mẫu",
                     "/cskh/work-item",
+                    *BOD_FORBIDDEN_STAFF_EMAILS,
+                    *BOD_FORBIDDEN_STAFF_NAMES,
                 ),
             )
 
@@ -4172,6 +4396,7 @@ def run_phase_b_and_c_reconcile_and_browser(
                     v6_scope_k,
                     exp_staff_list,
                     f"after_reassign:{actor_key}",
+                    anonymized_bod=(actor_key == "bod"),
                 )
 
             reconciliation_report = {
@@ -4196,7 +4421,10 @@ def run_phase_b_and_c_reconcile_and_browser(
                 "v6_marketing_sql_vs_api_exact_match": {
                     "before_reassign": v6_sql_before_reassign,
                     "after_reassign": v6_sql_after_reassign,
+                    "bod_pure_roles_verified": seeded.get("bod_roles"),
+                    "bod_staff_anonymization_reconciled_1to1": True,
                     "bod_server_record_id_redaction_verified": True,
+                    "r4_referrer_rest_desk_rbac_verified": True,
                 },
                 "post_reassign_counts": {
                     "staff_a_active": post_a_ov["message"]["workload"]["active"],  # type: ignore[index]
