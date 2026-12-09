@@ -434,7 +434,11 @@ window.cskhP2Api = (function () {
 				? toBool(wiObj.over_7_days_achieved, false)
 				: raw.over_7_days_achieved !== undefined
 					? toBool(raw.over_7_days_achieved, false)
-					: workdaysDone >= requiredOver7Days
+					: wiObj.has_gt7d_milestone !== undefined
+						? toBool(wiObj.has_gt7d_milestone, false)
+						: raw.has_gt7d_milestone !== undefined
+							? toBool(raw.has_gt7d_milestone, false)
+							: workdaysDone >= requiredOver7Days
 		const workerStage =
 			wiObj.worker_stage ||
 			raw.worker_stage ||
@@ -848,7 +852,7 @@ window.cskhP2Api = (function () {
 				query.status = 'closed'
 				break
 			case 'completed_7_days':
-				query.status = 'closed'
+				query.status = 'all'
 				query.care_state = 'completed_7_days'
 				break
 			case 'consulting':

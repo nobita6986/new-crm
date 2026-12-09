@@ -304,6 +304,18 @@ function loadCskhSandbox(timezoneConfig) {
 		'do_not_contact'
 	)
 	assert.equal(cskhP2Api.buildWorkItemsQuery({ careFilter: 'closed' }).status, 'closed')
+	const qCompleted8d = cskhP2Api.buildWorkItemsQuery({ careFilter: 'completed_7_days' })
+	assert.equal(qCompleted8d.status, 'all')
+	assert.equal(qCompleted8d.care_state, 'completed_7_days')
+	assert.equal(
+		cskhP2Api.normalizeWorkItemRow({
+			work_item: 'WI-V6-8D-ACT',
+			status: 'in_progress',
+			workdays_completed: 8,
+			has_gt7d_milestone: 1,
+		}).over_7_days_achieved,
+		true
+	)
 	assert.equal(
 		cskhP2Api.buildWorkItemsQuery({ careFilter: 'followup_due' }).followup_filter,
 		'today'
