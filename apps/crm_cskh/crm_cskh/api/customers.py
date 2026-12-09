@@ -11,6 +11,7 @@ from crm_cskh.services import reporting, runtime_cache
 from crm_cskh.services.errors import Forbidden
 
 READ_ROLES = {"Sales User", "Sales Manager", "CSKH CRM Admin", "CSKH BOD Viewer"}
+WORKFLOW_PII_ROLES = {"Sales User", "Sales Manager", "CSKH CRM Admin"}
 POOL_ROLES = {"Sales Manager", "CSKH CRM Admin", "CSKH BOD Viewer"}
 
 
@@ -20,11 +21,13 @@ def _roles(user):
 
 @frappe.whitelist(methods=["GET"])
 def my_list(page=1, page_size=20, status=None, campaign=None):
-	"""The customers currently assigned to the caller."""
+	"""The customers currently assigned to the caller (PII workflow roles only; pure BOD denied)."""
 	actor = frappe.session.user
+	if not actor or actor == "Guest":
+		raise Forbidden("You may not read the customer list.")
 	if actor != "Administrator":
 		actor_roles = _roles(actor)
-		if "System Manager" not in actor_roles and not (actor_roles & READ_ROLES):
+		if "System Manager" not in actor_roles and not (actor_roles & WORKFLOW_PII_ROLES):
 			raise Forbidden("You may not read the customer list.")
 	page_num, limit, _ = parse_pagination(page, page_size)
 	status_val = parse_optional_str(status)

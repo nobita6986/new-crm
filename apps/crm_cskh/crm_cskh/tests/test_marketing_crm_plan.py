@@ -7532,7 +7532,7 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			}
 		).insert()
 
-		# Second worker completed 7 workdays for `staff.a@crm.vn` (B2/B3)
+		# Second worker achieved >= 8 workdays milestone for `staff.a@crm.vn` (B2/B3)
 		w_a2 = worker_intake.add_self_sourced_worker(
 			phone="0914555002",
 			full_name="=CMD|' /C calc'!A0",
@@ -7550,7 +7550,8 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			{
 				"status": "closed",
 				"worker_stage": "completed_7_days",
-				"workdays_completed": 7,
+				"workdays_completed": 8,
+				"has_gt7d_milestone": 1,
 				"completed_7d_at": "2026-10-15 11:00:00",
 				"owner_at_close": "staff.a@crm.vn",
 				"closed_by": "staff.a@crm.vn",
@@ -9979,6 +9980,485 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		mgr_teams_map = {t["team"]: t["label"] for t in mgr_ov["filter_options"]["teams"]}
 		self.assertEqual(mgr_teams_map, {"NODE-MGR-N": "Trưởng nhóm Nguyễn Văn An"})
 		self.assertEqual(mgr_ov["summary_cards"]["active_cycles_now"]["value"], 2)
+
+	def test_customers_my_list_blocks_pure_bod_before_query_and_preserves_valid_roles(self) -> None:
+		"""Tighten `customers.my_list` so pure BOD (and Guest/unprivileged) fail with 403 BEFORE querying DB while valid roles keep access."""
+		from crm_cskh.api import customers as customers_api
+		from crm_cskh.services import reporting
+
+		# Add extra role fixtures: System Manager, dual-role BOD+Sales User, and unprivileged Desk User
+		extra_users = [
+			("sys.mgr@crm.vn", "Quản trị Hệ thống", ["System Manager"]),
+			("bod.sales@crm.vn", "BOD kiêm Sales", ["CSKH BOD Viewer", "Sales User"]),
+			("plain.desk@crm.vn", "Người dùng thường", ["Desk User"]),
+		]
+		for u_email, u_name, u_roles in extra_users:
+			self.h.roles_by_user[u_email] = set(u_roles)
+			self.h.make_doc({"doctype": "User", "name": u_email, "full_name": u_name, "enabled": 1}).insert()
+			for r in u_roles:
+				self.h.make_doc(
+					{"doctype": "Has Role", "parent": u_email, "parenttype": "User", "role": r}
+				).insert()
+
+		# Seed work items including a stale assignment on pure BOD (must NEVER be queried or returned!)
+		wi_by_owner: dict[str, str] = {}
+		for idx, owner in enumerate(
+			(
+				"bod@crm.vn",
+				"staff.a@crm.vn",
+				"mgr.north@crm.vn",
+				"admin@crm.vn",
+				"sys.mgr@crm.vn",
+				"bod.sales@crm.vn",
+				"Administrator",
+			),
+			start=1,
+		):
+			ld = self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"lead_name": f"NLĐ Quyền MyList {idx}",
+					"first_name": f"NLĐ Quyền MyList {idx}",
+					"mobile_no": f"+8491977700{idx}",
+					"source": "Facebook Ads",
+					"status": "New",
+				}
+			).insert()
+			wi = self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"lead": ld.name,
+					"status": "assigned",
+					"assigned_to": owner,
+					"assigned_at": "2026-10-15 09:00:00",
+				}
+			).insert()
+			wi_by_owner[owner] = wi.name
+
+		# 1. Pure BOD, Guest, and unprivileged users MUST be rejected BEFORE `reporting.my_list` or SQL runs
+		for denied_user in ("bod@crm.vn", "Guest", "plain.desk@crm.vn"):
+			self._as_user(denied_user)
+			with (
+				mock.patch.object(
+					reporting,
+					"my_list",
+					side_effect=AssertionError(f"reporting.my_list must not be queried for {denied_user}"),
+				),
+				mock.patch.object(
+					self.h,
+					"sql",
+					side_effect=AssertionError(f"DB SQL must not run for denied actor {denied_user}"),
+				),
+			):
+				with self.assertRaises(Forbidden):
+					customers_api.my_list(page=1, page_size=20)
+
+		# 2. Valid operational roles keep self-scoped access without regression
+		for allowed_user in (
+			"staff.a@crm.vn",
+			"mgr.north@crm.vn",
+			"admin@crm.vn",
+			"sys.mgr@crm.vn",
+			"bod.sales@crm.vn",
+			"Administrator",
+		):
+			self._as_user(allowed_user)
+			res = customers_api.my_list(page=1, page_size=20)
+			self.assertEqual(res["scope"], "self", f"Unexpected scope for {allowed_user}")
+			self.assertEqual(res["total"], 1, f"Expected 1 own item for {allowed_user}")
+			self.assertEqual(res["items"][0]["work_item"], wi_by_owner[allowed_user])
+
+		# 3. `customers.pool_list` remains accessible to BOD with 0-PII (not broken by tightening `my_list`)
+		self._as_user("bod@crm.vn")
+		pool_res = customers_api.pool_list(page=1, page_size=20)
+		self.assertIn("items", pool_res)
+		for row in pool_res["items"]:
+			self.assertIsNone(row.get("phone"))
+			self.assertEqual(row.get("display_name"), "")
+
+	def test_worker_lifecycle_and_read_model_v6_7d_vs_8d_parity_and_legacy_7d_rule(self) -> None:
+		"""Align `worker_lifecycle.py` & `read_model.py` with v6 (7d NOT achieved, 8d achieved), day-7 resignation, `working_monitoring`, and `legacy_7d_rule`."""
+		import csv as _csv
+		import io as _io
+
+		from crm_cskh.api import worker_intake as worker_intake_api
+		from crm_cskh.services import bod_anonymizer, read_model
+
+		now_ref = marketing_placement.now_datetime()
+		today_d = marketing_placement.getdate(now_ref)
+		start_d = (today_d - timedelta(days=12)).isoformat()
+		chk_d = today_d.isoformat()
+
+		def _make_placed(phone: str, name: str, owner: str) -> tuple[str, str, str]:
+			ld = self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"lead_name": name,
+					"first_name": name,
+					"mobile_no": phone,
+					"source": "Facebook Ads",
+					"cskh_initial_source_group": "facebook_ads",
+				}
+			).insert()
+			wi = self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"lead": ld.name,
+					"status": "assigned",
+					"assigned_to": owner,
+					"worker_stage": "new_contact",
+					"source_type": "company_assigned",
+					"cycle_source_group": "facebook_ads",
+				}
+			).insert()
+			plc = marketing_placement.confirm_actual_placement(
+				work_item=wi.name,
+				actual_start_date=start_d,
+				receiving_company="Nhà máy Foxconn QV",
+				industrial_zone="KCN Quế Võ",
+				worked_day_one=False,
+				actor=owner,
+			)
+			return ld.name, wi.name, plc["placement_id"]
+
+		# 1. Worker A: v6 `working_monitoring` at EXACTLY 7 confirmed workdays (NOT achieved!)
+		_, wi_a, plc_a = _make_placed("+84905100001", "NLĐ Đang Làm 7 Công", "staff.a@crm.vn")
+		r_a7 = marketing_placement.record_workday_confirmation(
+			placement=plc_a,
+			check_date=chk_d,
+			confirmed_days=7,
+			employment_status="working",
+			source_type="coordinator_confirm",
+			basis_note="Xác nhận 7 ngày công thực tế — chưa đạt mốc",
+			actor="staff.a@crm.vn",
+		)
+		self.assertFalse(r_a7["milestone_achieved"])
+
+		# 2. Worker B: v6 placed -> 7 confirmed workdays -> RESIGNED at day 7 (`cycle_closed` + `resigned_before_milestone`)
+		_, wi_b, plc_b = _make_placed("+84905100002", "NLĐ Nghỉ Đúng Ngày 7", "staff.a@crm.vn")
+		r_b7 = marketing_placement.record_workday_confirmation(
+			placement=plc_b,
+			check_date=chk_d,
+			confirmed_days=7,
+			employment_status="working",
+			source_type="coordinator_confirm",
+			basis_note="Đi làm được 7 ngày công rồi xin nghỉ",
+			actor="staff.a@crm.vn",
+		)
+		self.assertFalse(r_b7["milestone_achieved"])
+		r_b_res = marketing_placement.record_resignation(
+			placement=plc_b,
+			resigned_date=chk_d,
+			reason="Nghỉ việc sau đúng 7 ngày công",
+			conclusive_early_resignation=True,
+			close_cycle=True,
+			actor="staff.a@crm.vn",
+		)
+		self.assertEqual(r_b_res["closure_type"], "resigned_before_milestone")
+
+		# 3. Worker C: v6 reached 8 confirmed workdays (ACHIEVED, active `working_monitoring`, `has_gt7d_milestone=1`)
+		_, wi_c, plc_c = _make_placed("+84905100003", "NLĐ Đạt Mốc 8 Công", "staff.a@crm.vn")
+		r_c8 = marketing_placement.record_workday_confirmation(
+			placement=plc_c,
+			check_date=chk_d,
+			confirmed_days=8,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Bảng công nhà máy xác nhận đủ 8 ngày công thực tế",
+			actor="staff.a@crm.vn",
+		)
+		self.assertTrue(r_c8["milestone_achieved"])
+
+		# 4. Worker C2: v6 reached 8 confirmed workdays THEN resigned (`resigned_after_milestone` -> keeps milestone, NOT dropped!)
+		_, wi_c2, plc_c2 = _make_placed("+84905100004", "NLĐ Đạt 8 Công Rồi Nghỉ", "staff.a@crm.vn")
+		r_c2_8 = marketing_placement.record_workday_confirmation(
+			placement=plc_c2,
+			check_date=chk_d,
+			confirmed_days=8,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Đã đạt 8 ngày công trước khi nghỉ",
+			actor="staff.a@crm.vn",
+		)
+		self.assertTrue(r_c2_8["milestone_achieved"])
+		r_c2_res = marketing_placement.record_resignation(
+			placement=plc_c2,
+			resigned_date=chk_d,
+			reason="Chuyển công việc sau khi đạt mốc 8 công",
+			conclusive_early_resignation=True,
+			close_cycle=True,
+			actor="staff.a@crm.vn",
+		)
+		self.assertEqual(r_c2_res["closure_type"], "resigned_after_milestone")
+
+		# 5. Worker D: non-legacy `stopped` at 7 workdays (no Placement row -> still counted as `< 8` dropped_early)
+		ld_d = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"lead_name": "NLĐ Stopped 7 Công",
+				"first_name": "NLĐ Stopped 7 Công",
+				"mobile_no": "+84905100005",
+				"source": "Facebook Ads",
+			}
+		).insert()
+		wi_d = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"lead": ld_d.name,
+				"status": "closed",
+				"assigned_to": None,
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": now_ref,
+				"worker_stage": "stopped",
+				"workdays_completed": 7,
+				"has_gt7d_milestone": 0,
+				"legacy_7d_rule": 0,
+			}
+		).insert()
+
+		# 6. Worker E: historical legacy 7-day record (`legacy_7d_rule=1`, `worker_stage='completed_7_days'`, `workdays_completed=7`)
+		ld_e = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"lead_name": "NLĐ Legacy 7 Công",
+				"first_name": "NLĐ Legacy 7 Công",
+				"mobile_no": "+84905100006",
+				"source": "Facebook Ads",
+			}
+		).insert()
+		wi_e = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"lead": ld_e.name,
+				"status": "closed",
+				"assigned_to": None,
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": now_ref,
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"target_workdays": 7,
+				"completed_7d_at": now_ref,
+				"has_gt7d_milestone": 0,
+				"legacy_7d_rule": 1,
+			}
+		).insert()
+
+		# 7. Worker F: non-legacy closed with empty `worker_stage`, `workdays_completed=7`, `legacy_7d_rule=0`
+		ld_f = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"lead_name": "NLĐ Fallback 7 Công Mới",
+				"first_name": "NLĐ Fallback 7 Công Mới",
+				"mobile_no": "+84905100007",
+				"source": "Facebook Ads",
+			}
+		).insert()
+		wi_f = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"lead": ld_f.name,
+				"status": "closed",
+				"assigned_to": None,
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": now_ref,
+				"worker_stage": "",
+				"workdays_completed": 7,
+				"has_gt7d_milestone": 0,
+				"legacy_7d_rule": 0,
+			}
+		).insert()
+
+		# 8. Worker G: non-legacy errant `worker_stage='completed_7_days'` with `workdays_completed=7`, `legacy_7d_rule=0`, `has_gt7d_milestone=0`
+		ld_g = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"lead_name": "NLĐ Sai Stage 7 Công",
+				"first_name": "NLĐ Sai Stage 7 Công",
+				"mobile_no": "+84905100008",
+				"source": "Facebook Ads",
+			}
+		).insert()
+		wi_g = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"lead": ld_g.name,
+				"status": "closed",
+				"assigned_to": None,
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": now_ref,
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"completed_7d_at": now_ref,
+				"has_gt7d_milestone": 0,
+				"legacy_7d_rule": 0,
+			}
+		).insert()
+
+		# 9. Worker H: legacy closed with empty `worker_stage`, `workdays_completed=7`, `legacy_7d_rule=1`
+		ld_h = self.h.make_doc(
+			{
+				"doctype": "CRM Lead",
+				"lead_name": "NLĐ Legacy Fallback 7 Công",
+				"first_name": "NLĐ Legacy Fallback 7 Công",
+				"mobile_no": "+84905100009",
+				"source": "Facebook Ads",
+			}
+		).insert()
+		wi_h = self.h.make_doc(
+			{
+				"doctype": "CSKH Work Item",
+				"lead": ld_h.name,
+				"status": "closed",
+				"assigned_to": None,
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": now_ref,
+				"worker_stage": "",
+				"workdays_completed": 7,
+				"target_workdays": None,
+				"has_gt7d_milestone": 0,
+				"legacy_7d_rule": 1,
+			}
+		).insert()
+
+		# --- Verify `worker_lifecycle.get_daily_acceptance_board` & `export_acceptance_csv` ---
+		# Expected achieved (3): Worker C (8d active), Worker C2 (8d resigned_after_milestone), Worker E (legacy_7d_rule=1)
+		# Excluded from achieved: Worker A (7d working), Worker B (7d resigned), Worker D (7d stopped), Worker F (7d empty), Worker G (non-legacy 7d errant)
+		# Expected working_1_to_6 (1): ONLY Worker A (7d working_monitoring; Worker C already achieved >=8d -> NOT double-counted!)
+		# Expected dropped_early (2): Worker B (v6 resigned at day 7) + Worker D (stopped at day 7)
+		#   (Worker C2 resigned AFTER milestone -> NOT dropped_early!)
+		with (
+			mock.patch("frappe.utils.get_system_timezone", return_value="Asia/Ho_Chi_Minh"),
+			mock.patch("crm_cskh.services.worker_lifecycle.now_datetime", return_value=now_ref),
+		):
+			self._as_user("admin@crm.vn")
+			board_adm = worker_intake_api.acceptance_board(
+				target_date=chk_d, date_from=start_d, date_to=chk_d
+			)
+			self.assertEqual(board_adm["summary"]["working_1_to_6"], 1)
+			self.assertEqual(board_adm["summary"]["completed_7_days_today"], 3)
+			self.assertEqual(board_adm["summary"]["completed_7_days_period"], 3)
+			self.assertEqual(board_adm["summary"]["dropped_early"], 2)
+
+			self.assertEqual([x["work_item"] for x in board_adm["pending_workdays"]], [wi_a])
+			self.assertEqual(board_adm["pending_workdays"][0]["workdays_completed"], 7)
+			self.assertEqual(board_adm["pending_workdays"][0]["target_workdays"], 8)
+			self.assertFalse(board_adm["pending_workdays"][0]["legacy_7d_rule"])
+
+			comp_by_wi = {x["work_item"]: x for x in board_adm["completed_7d_items"]}
+			self.assertEqual(set(comp_by_wi), {wi_c, wi_c2, wi_e.name})
+			self.assertEqual(comp_by_wi[wi_c]["workdays_completed"], 8)
+			self.assertFalse(comp_by_wi[wi_c]["legacy_7d_rule"])
+			self.assertEqual(comp_by_wi[wi_c2]["workdays_completed"], 8)
+			self.assertFalse(comp_by_wi[wi_c2]["legacy_7d_rule"])
+			self.assertEqual(comp_by_wi[wi_e.name]["workdays_completed"], 7)
+			self.assertTrue(comp_by_wi[wi_e.name]["legacy_7d_rule"])
+			self.assertNotIn(wi_a, comp_by_wi)
+			self.assertNotIn(wi_b, comp_by_wi)
+			self.assertNotIn(wi_d.name, comp_by_wi)
+			self.assertNotIn(wi_f.name, comp_by_wi)
+			self.assertNotIn(wi_g.name, comp_by_wi)
+
+			# Per-staff 1:1 parity with summary
+			self.assertEqual(len(board_adm["per_staff"]), 1)
+			ps = board_adm["per_staff"][0]
+			self.assertEqual(ps["user"], "staff.a@crm.vn")
+			self.assertEqual(ps["working_1_to_6"], 1)
+			self.assertEqual(ps["completed_7_days_today"], 3)
+			self.assertEqual(ps["completed_7_days_period"], 3)
+			self.assertEqual(ps["dropped_period"], 2)
+
+			# Admin CSV export includes 8d v6 milestones + legacy 7d row, excludes non-legacy 7d
+			csv_adm = worker_intake_api.export_acceptance_csv(date_from=start_d, date_to=chk_d)
+			adm_rows = list(_csv.reader(_io.StringIO(csv_adm["csv_content"].lstrip("\ufeff"))))
+			self.assertEqual(adm_rows[0][8], "Thời điểm đạt mốc > 7 ngày (≥ 8 công)")
+			adm_csv_by_wi = {r[0]: r for r in adm_rows[1:]}
+			self.assertEqual(set(adm_csv_by_wi), {wi_c, wi_c2, wi_e.name})
+			self.assertEqual(adm_csv_by_wi[wi_c][7], "8")
+			self.assertEqual(adm_csv_by_wi[wi_c2][7], "8")
+			self.assertEqual(adm_csv_by_wi[wi_e.name][7], "7")
+
+			# Staff self-scope sees active 8d v6 milestone, day-7 working_monitoring, and day-7 dropout!
+			self._as_user("staff.a@crm.vn")
+			board_stf = worker_intake_api.acceptance_board(
+				target_date=chk_d, date_from=start_d, date_to=chk_d
+			)
+			self.assertEqual(board_stf["scope"], "self")
+			self.assertEqual(board_stf["summary"]["working_1_to_6"], 1)
+			self.assertEqual(board_stf["summary"]["completed_7_days_period"], 3)
+			self.assertEqual(board_stf["summary"]["dropped_early"], 2)
+			self.assertEqual(
+				{x["work_item"] for x in board_stf["completed_7d_items"]}, {wi_c, wi_c2, wi_e.name}
+			)
+
+			# BOD 0-PII board & CSV reconcile 1:1 with Admin totals without leaking PII
+			self._as_user("bod@crm.vn")
+			board_bod = worker_intake_api.acceptance_board(
+				target_date=chk_d, date_from=start_d, date_to=chk_d
+			)
+			csv_bod = worker_intake_api.export_acceptance_csv(date_from=start_d, date_to=chk_d)
+			self.assertFalse(board_bod["allow_pii"])
+			self.assertEqual(board_bod["summary"]["working_1_to_6"], 1)
+			self.assertEqual(board_bod["summary"]["completed_7_days_period"], 3)
+			self.assertEqual(board_bod["summary"]["dropped_early"], 2)
+			bod_rows = list(_csv.reader(_io.StringIO(csv_bod["csv_content"].lstrip("\ufeff"))))
+			self.assertEqual(bod_rows[0][5], "Đang đi làm (1-7 công)")
+			self.assertEqual(bod_rows[0][7], "Đạt mốc > 7 ngày (≥ 8 công) trong kỳ")
+			self.assertEqual(bod_rows[0][8], "Nghỉ trước mốc > 7 ngày (< 8 công)")
+			self.assertEqual(len(bod_rows), 2)
+			expected_code, _ = bod_anonymizer.anonymize_staff_identity("staff.a@crm.vn")
+			self.assertEqual(bod_rows[1][0], expected_code)
+			self.assertEqual(int(bod_rows[1][5]), 1)  # working 1-7
+			self.assertEqual(int(bod_rows[1][7]), 3)  # achieved >=8d + legacy_7d_rule
+			self.assertEqual(int(bod_rows[1][8]), 2)  # resigned/dropped <8d (Worker B + Worker D)
+			for tok in ("staff.a@crm.vn", "0905100001", "NLĐ Đạt Mốc 8 Công", wi_c, "@"):
+				self.assertNotIn(tok, csv_bod["csv_content"])
+
+		# --- Verify `read_model.get_work_item_detail` & `list_work_items` v6 + legacy parity ---
+		self._as_user("admin@crm.vn")
+		det_a = read_model.get_work_item_detail(wi_a, actor="admin@crm.vn")
+		self.assertEqual(det_a["work_item"]["worker_stage"], "working_monitoring")
+		self.assertFalse(det_a["work_item"]["has_gt7d_milestone"])
+		self.assertEqual(det_a["work_item"]["target_workdays"], 8)
+
+		det_c = read_model.get_work_item_detail(wi_c, actor="admin@crm.vn")
+		self.assertEqual(det_c["work_item"]["worker_stage"], "completed_7_days")
+		self.assertTrue(det_c["work_item"]["has_gt7d_milestone"])
+		self.assertFalse(det_c["work_item"]["legacy_7d_rule"])
+
+		det_f = read_model.get_work_item_detail(wi_f.name, actor="admin@crm.vn")
+		self.assertEqual(det_f["work_item"]["worker_stage"], "stopped")
+		self.assertEqual(det_f["work_item"]["target_workdays"], 8)
+		self.assertFalse(det_f["work_item"]["legacy_7d_rule"])
+
+		det_g = read_model.get_work_item_detail(wi_g.name, actor="admin@crm.vn")
+		self.assertEqual(det_g["work_item"]["worker_stage"], "stopped")
+		self.assertFalse(det_g["work_item"]["has_gt7d_milestone"])
+
+		det_h = read_model.get_work_item_detail(wi_h.name, actor="admin@crm.vn")
+		self.assertEqual(det_h["work_item"]["worker_stage"], "completed_7_days")
+		self.assertEqual(det_h["work_item"]["target_workdays"], 7)
+		self.assertTrue(det_h["work_item"]["legacy_7d_rule"])
+
+		# `list_work_items` `care_state` filters align with v6 + legacy_7d_rule
+		q_working = read_model.list_work_items(care_state="working_care", page_size=50, actor="admin@crm.vn")
+		self.assertEqual({x["work_item"] for x in q_working["items"]}, {wi_a})
+
+		q_completed = read_model.list_work_items(
+			care_state="completed_7_days", page_size=50, actor="admin@crm.vn"
+		)
+		self.assertEqual({x["work_item"] for x in q_completed["items"]}, {wi_c, wi_c2, wi_e.name})
+
+		q_dropped = read_model.list_work_items(care_state="dropped_early", page_size=50, actor="admin@crm.vn")
+		dropped_ids = {x["work_item"] for x in q_dropped["items"]}
+		self.assertIn(wi_b, dropped_ids)
+		self.assertIn(wi_d.name, dropped_ids)
+		self.assertNotIn(wi_c2, dropped_ids)
+		self.assertNotIn(wi_e.name, dropped_ids)
 
 
 def test_phone_cell_parser_unit_cases() -> None:
