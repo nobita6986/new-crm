@@ -9728,6 +9728,258 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		):
 			self.assertNotIn(forbidden_str, bod_agg_dump)
 
+	def test_bod_filter_options_teams_anonymizes_hierarchy_full_name_from_user_and_preserves_team_filtering(
+		self,
+	) -> None:
+		"""Regression: Frappe auto-fetches `CRM Sales Hierarchy.full_name` from `User.full_name`.
+
+		For pure BOD:
+		  * `filter_options.teams` must sanitize both `label` and filter value `team` using the P3 rule
+		    whenever either contains a staff email or `User.full_name`, falling back to a safe team code.
+		  * Safe non-PII organizational labels (e.g. `Đội Miền Nam`) stay intact.
+		  * Filtering Overview / Cohort / Drilldown / Excel by each safe team code returns exact per-team
+		    metrics matching Admin, while raw email/name probes fail closed (`InvalidRequest`).
+		  * Admin and Sales Manager preserve their existing scope and display labels.
+		"""
+		# Simulate real Frappe `User.full_name` + auto-fetched `CRM Sales Hierarchy.full_name`
+		from crm_cskh.services import bod_anonymizer
+
+		self.h.roles_by_user["mgr.mock@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.roles_by_user["leader.email@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.roles_by_user["staff.emailteam@crm.vn"] = {"Sales User"}
+		self.h.roles_by_user["mgr.org@crm.vn"] = {"Sales Manager", "Sales User"}
+		for u_id, full_nm, roles in (
+			("mgr.mock@crm.vn", "[DỮ LIỆU GIẢ LẬP] Trưởng nhóm Marketing A", ("Sales Manager", "Sales User")),
+			("leader.email@crm.vn", "Đội trưởng Lê Thị Bình", ("Sales Manager", "Sales User")),
+			("staff.emailteam@crm.vn", "Nhân viên Email Team", ("Sales User",)),
+			("mgr.org@crm.vn", "Trần Quản Lý Miền Nam", ("Sales Manager", "Sales User")),
+		):
+			self.h.make_doc({"doctype": "User", "name": u_id, "full_name": full_nm, "enabled": 1}).insert()
+			for rname in roles:
+				self.h.make_doc(
+					{"doctype": "Has Role", "parent": u_id, "parenttype": "User", "role": rname}
+				).insert()
+
+		# 1) Update existing `mgr.north@crm.vn` & `NODE-MGR-N` to simulate Frappe `fetch_from: user.full_name`
+		self.h.conn.execute(
+			"update `tabUser` set `full_name` = ? where `name` = ?",
+			("Trưởng nhóm Nguyễn Văn An", "mgr.north@crm.vn"),
+		)
+		self.h.conn.execute(
+			"update `tabCRM Sales Hierarchy` set `is_group` = 1, `full_name` = ? where `name` = ?",
+			("Trưởng nhóm Nguyễn Văn An", "NODE-MGR-N"),
+		)
+		# 2) Group node with bracketed real Frappe mock name
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MOCK-A",
+				"user": "mgr.mock@crm.vn",
+				"is_group": 1,
+				"full_name": "[DỮ LIỆU GIẢ LẬP] Trưởng nhóm Marketing A",
+				"lft": 11,
+				"rgt": 12,
+				"enabled": 1,
+			}
+		).insert()
+		# 3) Group node whose OWN primary key `name` is an email AND `full_name` is a personal name
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "leader.email@crm.vn",
+				"user": "leader.email@crm.vn",
+				"is_group": 1,
+				"full_name": "Đội trưởng Lê Thị Bình",
+				"lft": 13,
+				"rgt": 16,
+				"enabled": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-STAFF-EMAILTEAM",
+				"user": "staff.emailteam@crm.vn",
+				"is_group": 0,
+				"full_name": "Nhân viên Email Team",
+				"lft": 14,
+				"rgt": 15,
+				"enabled": 1,
+			}
+		).insert()
+		# 4) Group node with safe non-PII organizational label (`Đội Miền Nam`)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-ORG-SAFE",
+				"user": "mgr.org@crm.vn",
+				"is_group": 1,
+				"full_name": "Đội Miền Nam",
+				"lft": 17,
+				"rgt": 18,
+				"enabled": 1,
+			}
+		).insert()
+
+		# Seed 2 active work items in Team North (`staff.a@crm.vn`) and 1 in Email Team (`staff.emailteam@crm.vn`)
+		self._as_user("admin@crm.vn")
+		for idx, (phone, assignee) in enumerate(
+			(
+				("0914111001", "staff.a@crm.vn"),
+				("0914111002", "staff.a@crm.vn"),
+				("0914111003", "staff.emailteam@crm.vn"),
+			),
+			start=1,
+		):
+			lead_doc = self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"lead_name": f"NLĐ Kiểm Thử Team {idx}",
+					"first_name": f"NLĐ {idx}",
+					"mobile_no": phone,
+					"lead_owner": assignee,
+					"cskh_initial_source_group": "facebook_ads",
+					"cskh_initial_source_detail": "Facebook Ads",
+					"cskh_worker_code": f"WKR-TM-{idx:03d}",
+				}
+			).insert()
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"lead": lead_doc.name,
+					"campaign": "CAMP-KCN-01",
+					"cycle_number": 1,
+					"status": "assigned",
+					"worker_stage": "new_contact",
+					"assigned_to": assignee,
+					"assigned_at": self.h.now,
+					"source_type": "company_data",
+					"cycle_source_group": "facebook_ads",
+					"acquisition_channel": "Facebook Ads",
+				}
+			).insert()
+
+		d_from = self.h.now.date().isoformat()
+		d_to = d_from
+
+		# 1. Pure BOD overview: verify `filter_options.teams` sanitizes both values & labels
+		self._as_user("bod@crm.vn")
+		bod_ov = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to)
+		self.assertFalse(bod_ov["allow_pii"])
+		bod_teams = bod_ov["filter_options"]["teams"]
+		bod_teams_map = {t["team"]: t["label"] for t in bod_teams}
+
+		expected_email_team_code = bod_anonymizer.anonymize_team_id("leader.email@crm.vn")
+		self.assertTrue(bod_anonymizer.is_anonymous_team_code(expected_email_team_code))
+		# Opaque safe node IDs keep their safe code and replace personal-name labels with safe team code
+		self.assertEqual(bod_teams_map.get("NODE-MGR-N"), "NODE-MGR-N")
+		self.assertEqual(bod_teams_map.get("NODE-MOCK-A"), "NODE-MOCK-A")
+		# Email-named node anonymizes BOTH filter value `team` AND `label` to `TEAM-XXXXXXXX`
+		self.assertEqual(bod_teams_map.get(expected_email_team_code), expected_email_team_code)
+		self.assertNotIn("leader.email@crm.vn", bod_teams_map)
+		# Non-PII organizational label is preserved just like P3
+		self.assertEqual(bod_teams_map.get("NODE-ORG-SAFE"), "Đội Miền Nam")
+
+		bod_dump = json.dumps(bod_ov, ensure_ascii=False)
+		self.assertNotIn("@", bod_dump)
+		for bad_identity in (
+			"Trưởng nhóm Nguyễn Văn An",
+			"Trưởng nhóm Marketing A",
+			"Đội trưởng Lê Thị Bình",
+			"Trần Quản Lý Miền Nam",
+			"mgr.north@crm.vn",
+			"mgr.mock@crm.vn",
+			"leader.email@crm.vn",
+			"mgr.org@crm.vn",
+			"staff.a@crm.vn",
+			"staff.emailteam@crm.vn",
+		):
+			self.assertNotIn(bad_identity, bod_dump)
+
+		# 2. Verify BOD team filtering works accurately on BOTH opaque code & anonymized `TEAM-XXXXXXXX`
+		self._as_user("admin@crm.vn")
+		adm_north = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team="NODE-MGR-N")
+		adm_email_team = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team="leader.email@crm.vn")
+		self.assertEqual(adm_north["summary_cards"]["active_cycles_now"]["value"], 2)
+		self.assertEqual(adm_email_team["summary_cards"]["active_cycles_now"]["value"], 1)
+
+		self._as_user("bod@crm.vn")
+		bod_north = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team="NODE-MGR-N")
+		self.assertEqual(bod_north["filter_echo"]["team"], "NODE-MGR-N")
+		self.assertEqual(bod_north["summary_cards"]["active_cycles_now"]["value"], 2)
+		self.assertEqual(bod_north["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(len(bod_north["per_cskh_rows"]), 1)
+		self.assertEqual(
+			bod_north["per_cskh_rows"][0]["staff"], bod_anonymizer.anonymize_staff_user("staff.a@crm.vn")
+		)
+
+		bod_email_team = mkt_rpc.get_cskh_overview(
+			date_from=d_from, date_to=d_to, team=expected_email_team_code
+		)
+		self.assertEqual(bod_email_team["filter_echo"]["team"], expected_email_team_code)
+		self.assertEqual(bod_email_team["summary_cards"]["active_cycles_now"]["value"], 1)
+		self.assertEqual(bod_email_team["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+		self.assertEqual(len(bod_email_team["per_cskh_rows"]), 1)
+		self.assertEqual(
+			bod_email_team["per_cskh_rows"][0]["staff"],
+			bod_anonymizer.anonymize_staff_user("staff.emailteam@crm.vn"),
+		)
+		self.assertNotIn("@", json.dumps(bod_email_team, ensure_ascii=False))
+		self.assertNotIn("Đội trưởng Lê Thị Bình", json.dumps(bod_email_team, ensure_ascii=False))
+
+		# Cohort, Drilldown & Excel accept the safe anonymized team code and match counts
+		bod_coh_et = mkt_rpc.get_placement_cohort_report(
+			date_from=d_from, date_to=d_to, team=expected_email_team_code
+		)
+		self.assertEqual(bod_coh_et["filter_echo"]["team"], expected_email_team_code)
+		bod_dd_et = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period",
+			date_from=d_from,
+			date_to=d_to,
+			team=expected_email_team_code,
+		)
+		self.assertEqual(bod_dd_et["total"], 1)
+		self.assertEqual(bod_dd_et["filter_echo"]["team"], expected_email_team_code)
+		bod_xl_et = marketing_reporting.export_marketing_excel(
+			export_target="overview_per_cskh",
+			date_from=d_from,
+			date_to=d_to,
+			team=expected_email_team_code,
+			actor="bod@crm.vn",
+		)
+		xl_job = self.h.get_doc("CSKH Export Job", bod_xl_et["job_id"])
+		self.assertEqual(xl_job.scope_id, expected_email_team_code)
+		xl_payload = json.loads(xl_job.filter_payload_json)
+		self.assertEqual(xl_payload["team"], expected_email_team_code)
+		self.assertNotIn("leader.email@crm.vn", xl_job.filter_payload_json)
+		self.assertNotIn("Đội trưởng Lê Thị Bình", xl_job.filter_payload_json)
+		xl_dl = marketing_reporting.download_marketing_export(job_id=bod_xl_et["job_id"], actor="bod@crm.vn")
+		self.assertTrue(xl_dl["content"].startswith(b"PK\x03\x04"))
+
+		# Raw email / personal-name team filter probes by BOD fail closed
+		for bad_team_probe in (
+			"leader.email@crm.vn",
+			"Trưởng nhóm Nguyễn Văn An",
+			"Đội trưởng Lê Thị Bình",
+		):
+			with self.assertRaises(InvalidRequest):
+				mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team=bad_team_probe)
+
+		# 3. Admin and Sales Manager preserve existing permissions & display labels
+		self._as_user("admin@crm.vn")
+		adm_ov = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to)
+		adm_teams_map = {t["team"]: t["label"] for t in adm_ov["filter_options"]["teams"]}
+		self.assertEqual(adm_teams_map.get("NODE-MGR-N"), "Trưởng nhóm Nguyễn Văn An")
+		self.assertEqual(adm_teams_map.get("NODE-MOCK-A"), "[DỮ LIỆU GIẢ LẬP] Trưởng nhóm Marketing A")
+		self.assertEqual(adm_teams_map.get("leader.email@crm.vn"), "Đội trưởng Lê Thị Bình")
+		self.assertEqual(adm_teams_map.get("NODE-ORG-SAFE"), "Đội Miền Nam")
+
+		self._as_user("mgr.north@crm.vn")
+		mgr_ov = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to)
+		mgr_teams_map = {t["team"]: t["label"] for t in mgr_ov["filter_options"]["teams"]}
+		self.assertEqual(mgr_teams_map, {"NODE-MGR-N": "Trưởng nhóm Nguyễn Văn An"})
+		self.assertEqual(mgr_ov["summary_cards"]["active_cycles_now"]["value"], 2)
+
 
 def test_phone_cell_parser_unit_cases() -> None:
 	p = parse_marketing_phone_cell("912345678", accept_missing_zero=False)
