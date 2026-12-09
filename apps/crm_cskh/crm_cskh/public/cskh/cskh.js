@@ -1019,16 +1019,157 @@ window.cskh = (function () {
 		QA_CONFLICT: true,
 		RECOMPUTE_IN_PROGRESS: true,
 		EXPORT_EXPIRED: true,
+		RECARE_CONFIRMATION_REQUIRED: true,
+	}
+
+	const SAFE_BUSINESS_MESSAGE_CODES = {
+		INVALID_PHONE: true,
+		DUPLICATE: true,
+		ALREADY_ASSIGNED: true,
+		RULE_CHANGED: true,
+		CAPACITY_EXCEEDED: true,
+		CAPACITY_FULL: true,
+		CONFLICT: true,
+		PARTIAL_SUCCESS: true,
+		UNSUPPORTED_FORMAT: true,
+		FILE_TOO_LARGE: true,
+		TOO_MANY_ROWS: true,
+		INVALID_REQUEST: true,
+		PREVIEW_EXPIRED: true,
+		NO_ELIGIBLE_LEADS: true,
+		OWNERSHIP_CHANGED: true,
+		WORK_ITEM_NOT_ACTIVE: true,
+		STALE_WORK_ITEM: true,
+		POLICY_CHANGED: true,
+		IDEMPOTENCY_CONFLICT: true,
+		ALREADY_LINKED: true,
+		DO_NOT_CONTACT: true,
+		INVALID_CHANNEL: true,
+		INVALID_OUTCOME: true,
+		NOTE_REQUIRED: true,
+		FOLLOWUP_REQUIRED: true,
+		INVALID_FOLLOWUP_TIME: true,
+		OUTCOME_NOT_COMPATIBLE: true,
+		INVALID_PERIOD: true,
+		INVALID_METRIC: true,
+		SNAPSHOT_STALE: true,
+		POLICY_CONFLICT: true,
+		DATA_RECONCILIATION_FAILED: true,
+		INSUFFICIENT_DATA: true,
+		QA_CONFLICT: true,
+		QA_DISABLED: true,
+		RECOMPUTE_IN_PROGRESS: true,
+		EXPORT_EXPIRED: true,
+		RECARE_CONFIRMATION_REQUIRED: true,
+		DUPLICATE_LEAD_SOURCE: true,
+		DUPLICATE_SOURCE: true,
+	}
+
+	const UNSAFE_EXC_TYPES = {
+		OperationalError: true,
+		IntegrityError: true,
+		ProgrammingError: true,
+		InternalError: true,
+		DataError: true,
+		InterfaceError: true,
+		DatabaseError: true,
+		QueryDeadlockError: true,
+		AttributeError: true,
+		TypeError: true,
+		KeyError: true,
+		ValueError: true,
+		IndexError: true,
+		NameError: true,
+		RuntimeError: true,
+		ZeroDivisionError: true,
+		ImportError: true,
+		SyntaxError: true,
+		OSError: true,
+		IOError: true,
+		MemoryError: true,
+		Exception: true,
+		PermissionError: true,
+		DoesNotExistError: true,
+		CSRFTokenError: true,
+	}
+
+	const INTERNAL_ERROR_LEAK_PATTERNS = [
+		/[\r\n\t\x00-\x1f\x7f]/,
+		/<[a-z/!?]/i,
+		/\b(?:traceback|most recent call last|stack trace|nonetype|object has no attribute|keyerror|typeerror|valueerror|attributeerror|indexerror|nameerror|runtimeerror|importerror|syntaxerror|zerodivisionerror|oserror|ioerror|assertionerror|permissionerror|doesnotexisterror)\b/i,
+		/\bfile\s+"[^"]+"/i,
+		/\bline\s+\d+\b/i,
+		/<class\s+'/i,
+		/\b(?:pymysql|mariadb|mysql|sqlite|postgres|psycopg|operationalerror|integrityerror|programmingerror|querydeadlockerror|deadlock|unknown column|doesn't exist|syntax error near)\b/i,
+		/`tab[A-Za-z0-9 _-]+`/,
+		/\btab[A-Z][A-Za-z0-9_]*\b/,
+		/\b(?:select\b[\s\S]*\bfrom|insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+table|alter\s+table|truncate\s+table|create\s+table|union\s+select)\b/i,
+		/\b(?:1020|1054|1062|1146|1213|2006|2013)\b[\s\S]*(?:record|duplicate|table|column|deadlock|server|sql|mysql|mariadb)/i,
+		/\b(?:frappe|crm_cskh|werkzeug|gunicorn|jinja2|sqlalchemy)\.[a-z_][a-z0-9_.]*/i,
+		/(?:^|[\s('"`])\/(?:workspace|home|var|etc|usr|tmp|opt|app|srv|root)\/\S+/i,
+		/[A-Za-z]:\\[^\s]+/,
+		/\b[a-z0-9_.-]+\.(?:py|js|mjs|cjs|sql|env|conf|ini|json|yaml|yml)\b/i,
+		/\b(?:127\.0\.0\.1|0\.0\.0\.0|localhost(?::\d+)?)\b/i,
+		/\b(?:api_key|api_secret|password|passwd|secret_key|csrf_token|encryption_key|authorization|bearer\s+[a-z0-9._-]+)\b/i,
+		/\{[^}]*"[^"]+"\s*:/,
+		/\b(?:CRM-LEAD|CSKH-WI|CSKH-PLC|CSKH-ATT|CSKH-BAT|CSKH-IMP|CSKH-CMP|CSKH-RUN|CSKH-FUP|CSKH-COR|CSKH-MLS)-[A-Z0-9-]+\b/,
+		/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/,
+	]
+
+	const BOD_PII_ERROR_PATTERNS = [
+		/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
+		/(?:\+?84|0)\s*\d(?:[\s.-]*\d){7,10}/,
+		/\b\d{9,12}\b/,
+	]
+
+	function filterSafeBusinessMessage(rawMessage, error) {
+		const cleaned = String(rawMessage || '').trim()
+		if (!cleaned) return ''
+		if (hasTranslation(cleaned)) {
+			return t(cleaned)
+		}
+		const status = error && typeof error.status === 'number' ? error.status : null
+		if (status !== null && (status < 400 || status >= 500)) {
+			return ''
+		}
+		const code = error && error.code ? String(error.code) : 'ERROR'
+		if (!SAFE_BUSINESS_MESSAGE_CODES[code]) {
+			return ''
+		}
+		const body = error && error.body && typeof error.body === 'object' ? error.body : null
+		if (body && body.exc_type && UNSAFE_EXC_TYPES[String(body.exc_type)]) {
+			return ''
+		}
+		if (cleaned.length < 4 || cleaned.length > 280) {
+			return ''
+		}
+		if (!/[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝàáâãèéêìíòóôõùúýĂăĐđĨĩŨũƠơƯư\u1EA0-\u1EF9]/.test(cleaned)) {
+			return ''
+		}
+		for (let i = 0; i < INTERNAL_ERROR_LEAK_PATTERNS.length; i += 1) {
+			if (INTERNAL_ERROR_LEAK_PATTERNS[i].test(cleaned)) {
+				return ''
+			}
+		}
+		const capsObj = capabilities()
+		if (capsObj && capsObj.pii === false) {
+			for (let j = 0; j < BOD_PII_ERROR_PATTERNS.length; j += 1) {
+				if (BOD_PII_ERROR_PATTERNS[j].test(cleaned)) {
+					return ''
+				}
+			}
+		}
+		return cleaned
 	}
 
 	function renderError(container, error, recoveryActions) {
 		const code = error && error.code ? error.code : 'ERROR'
 		const rawMessage = error && error.message ? String(error.message) : ''
-		const translated = rawMessage && hasTranslation(rawMessage) ? t(rawMessage) : ''
+		const safeMessage = filterSafeBusinessMessage(rawMessage, error)
 		const explanation = errorText(code)
-		const message = translated || explanation || t('An error occurred while processing the request.')
+		const message = safeMessage || explanation || t('An error occurred while processing the request.')
 		const label =
-			translated && explanation && translated !== explanation
+			safeMessage && explanation && safeMessage !== explanation
 				? explanation + ' [' + code + ']'
 				: '[' + code + ']'
 
@@ -1310,6 +1451,7 @@ window.cskh = (function () {
 		savePersistedFilters: savePersistedFilters,
 		alert: alert,
 		toast: toast,
+		filterSafeBusinessMessage: filterSafeBusinessMessage,
 		renderError: renderError,
 		sequencer: sequencer,
 		pager: pager,

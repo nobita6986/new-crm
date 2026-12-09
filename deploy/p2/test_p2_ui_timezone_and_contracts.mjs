@@ -387,6 +387,179 @@ function loadCskhSandbox(timezoneConfig) {
 			`F-P2-01 anti-workaround guard: ${name} must not strip [H:<16hex>] on the client`
 		)
 	}
+
+	// DEF-UI-04: my-customers.js must never grant scope reads via caps.bod
+	assert(
+		!myCustomersSrc.includes('caps.admin || caps.bod'),
+		'DEF-UI-04 regression: my-customers.js must not include caps.bod in canReadScope'
+	)
+}
+
+// ---------------------------------------------------------------------------
+// 7. DEF-UI-01: Safe filtered business error display & internal-leak blocking
+// ---------------------------------------------------------------------------
+{
+	const sb = loadCskhSandbox({
+		site: 'Asia/Ho_Chi_Minh',
+		user: '',
+		effective: 'Asia/Ho_Chi_Minh',
+		server_now_iso: '2026-12-09T10:00:00+07:00',
+	})
+	sb.window.cskhI18n = {
+		'An error occurred while processing the request.': 'Đã xảy ra lỗi khi xử lý yêu cầu.',
+		'A phone number is required.': 'Bắt buộc nhập số điện thoại.',
+	}
+	sb.window.cskhErrorTexts = {
+		INVALID_REQUEST: 'Yêu cầu không hợp lệ.',
+		CONFLICT: 'Thao tác xung đột với trạng thái hiện tại của dữ liệu.',
+		FORBIDDEN: 'Bạn không có quyền thực hiện thao tác này.',
+		NOT_FOUND: 'Không tìm thấy dữ liệu yêu cầu.',
+	}
+
+	function collectText(node) {
+		if (!node) return ''
+		if (typeof node.textContent === 'string' && (!node.children || !node.children.length)) {
+			return node.textContent
+		}
+		return (node.children || []).map(collectText).join('')
+	}
+
+	function renderAndRead(err) {
+		const box = sb.document.createElement('div')
+		box.firstChild = null
+		box.removeChild = function () {
+			this.children = []
+			this.childNodes = []
+			this.firstChild = null
+		}
+		const origAppend = box.appendChild.bind(box)
+		box.appendChild = function (ch) {
+			origAppend(ch)
+			this.firstChild = this.children[0] || null
+			return ch
+		}
+		sb.cskh.renderError(box, err)
+		return collectText(box)
+	}
+
+	// 1. Clean Vietnamese business error (future actual_start_date) MUST be displayed
+	const futureMsg =
+		'Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại. Nếu là ngày dự kiến trong tương lai, vui lòng chọn bước Hẹn nhận việc.'
+	const renderedFuture = renderAndRead({
+		status: 400,
+		code: 'INVALID_REQUEST',
+		message: futureMsg,
+		body: { exc_type: 'INVALID_REQUEST', code: 'INVALID_REQUEST' },
+	})
+	assert(
+		renderedFuture.includes(futureMsg),
+		`DEF-UI-01: expected future start date message, got: ${renderedFuture}`
+	)
+
+	// 2. Catalogued English message translates cleanly
+	const renderedCat = renderAndRead({
+		status: 400,
+		code: 'INVALID_REQUEST',
+		message: 'A phone number is required.',
+	})
+	assert(renderedCat.includes('Bắt buộc nhập số điện thoại.'), renderedCat)
+
+	// 3. Adversarial internal-leak payloads MUST be blocked (fail-closed)
+	const leakPayloads = [
+		{
+			name: 'sql_500',
+			err: {
+				status: 500,
+				code: 'HTTP_500',
+				message: "pymysql.err.OperationalError: (1062, \"Duplicate entry 'WI-001' for key 'tabCSKH Work Item'\")",
+				body: { exc_type: 'OperationalError' },
+			},
+			forbidden: ['OperationalError', '1062', 'tabCSKH', 'WI-001'],
+		},
+		{
+			name: 'traceback_400',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: 'Traceback (most recent call last): File "/workspace/apps/crm_cskh/api.py", line 42',
+				body: { exc_type: 'INVALID_REQUEST' },
+			},
+			forbidden: ['Traceback', '/workspace/', 'api.py'],
+		},
+		{
+			name: 'vi_mixed_table',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: 'Lỗi truy vấn bảng `tabCSKH Placement` khi cập nhật dữ liệu.',
+				body: { exc_type: 'INVALID_REQUEST' },
+			},
+			forbidden: ['tabCSKH', 'Placement'],
+		},
+		{
+			name: 'internal_param_snake_case',
+			err: {
+				status: 400,
+				code: 'CONFLICT',
+				message: 'Người lao động từng đi làm; cần bật open_recare_for_resigned=true để mở lại.',
+				body: { exc_type: 'CONFLICT' },
+			},
+			forbidden: ['open_recare_for_resigned'],
+		},
+		{
+			name: 'forbidden_echo',
+			err: {
+				status: 403,
+				code: 'FORBIDDEN',
+				message: 'Người dùng không có quyền trên hồ sơ CRM-LEAD-00001 của staff.b@crm.vn',
+				body: { exc_type: 'PermissionError' },
+			},
+			forbidden: ['CRM-LEAD-00001', 'staff.b@crm.vn'],
+		},
+		{
+			name: 'raw_english_exception',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: "KeyError: 'assigned_to' in crm_cskh.services.ownership",
+				body: { exc_type: 'KeyError' },
+			},
+			forbidden: ['KeyError', 'assigned_to', 'crm_cskh'],
+		},
+		{
+			name: 'html_injection',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: 'Ngày không hợp lệ <script>alert(1)</script>',
+				body: { exc_type: 'INVALID_REQUEST' },
+			},
+			forbidden: ['<script>', 'alert(1)'],
+		},
+	]
+	for (const tc of leakPayloads) {
+		const out = renderAndRead(tc.err)
+		for (const bad of tc.forbidden) {
+			assert(
+				!out.includes(bad),
+				`DEF-UI-01 security failure (${tc.name}): leaked "${bad}" in "${out}"`
+			)
+		}
+	}
+
+	// 4. BOD mode (!pii) MUST additionally block phone numbers and emails
+	sb.window.cskhCapabilities = Object.assign({}, sb.window.cskhCapabilities, {
+		pii: false,
+		bod: true,
+	})
+	const renderedBodPii = renderAndRead({
+		status: 400,
+		code: 'CONFLICT',
+		message: 'Số điện thoại 0912345678 đang thuộc quyền phụ trách của staff.a@hrpartner.local.',
+		body: { exc_type: 'CONFLICT' },
+	})
+	assert(!renderedBodPii.includes('0912345678'), `BOD leaked phone: ${renderedBodPii}`)
+	assert(!renderedBodPii.includes('staff.a@hrpartner.local'), `BOD leaked email: ${renderedBodPii}`)
 }
 
 console.log('ALL P2 UI TIMEZONE (23:59 / 00:00) & CONTRACT NORMALIZER TESTS PASSED')

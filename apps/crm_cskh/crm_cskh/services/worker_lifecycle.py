@@ -855,10 +855,10 @@ def export_acceptance_csv(
 				"Tự khai thác trong kỳ",
 				"Đang bảo hộ chăm sóc",
 				"Hẹn phỏng vấn KCN",
-				"Đang đi làm (1-6 công)",
-				"Đạt đủ 7 công hôm nay",
-				"Đạt đủ 7 công trong kỳ",
-				"Nghỉ sớm trước 7 công",
+				"Đang đi làm (1-7 công)",
+				"Đạt mốc > 7 ngày (≥ 8 công) hôm nay",
+				"Đạt mốc > 7 ngày (≥ 8 công) trong kỳ",
+				"Nghỉ trước mốc > 7 ngày (< 8 công)",
 			]
 		)
 		for row in board["per_staff"]:
@@ -886,7 +886,7 @@ def export_acceptance_csv(
 				"Khu công nghiệp",
 				"Ngày vào xưởng",
 				"Số ngày công",
-				"Thời điểm chốt 7 ngày công",
+				"Thời điểm đạt mốc > 7 ngày (≥ 8 công)",
 			]
 		)
 		for item in board["completed_7d_items"]:
