@@ -1905,9 +1905,10 @@ def run() -> int:
     check(
         "p1-http-rules-bod",
         rules_bod,
-        rules_bod["status"] == 200
-        and len(body_payload(rules_bod).get("eligible") or []) >= 1,
-        "GET campaigns.rules returns HTTP 200 with >= 1 eligible assignee for BOD Viewer",
+        rules_bod["status"] == 403
+        and error_envelope(rules_bod).get("code") == "FORBIDDEN"
+        and "staff.a@dev.local" not in rules_bod["text"],
+        "M4-03-RESIDUAL-B4: GET campaigns.rules denies BOD Viewer with HTTP 403 FORBIDDEN (0 staff identity leak)",
         actor="bod.viewer@dev.local",
     )
 
