@@ -59,7 +59,7 @@
 		const rows = document.getElementById('pool-rows')
 		const caps = cskh.capabilities() || {}
 		const allowPii = !!caps.pii
-		const isAdmin = !!caps.admin
+		const canAssign = !!(caps.can_assign_records || caps.admin || caps.leader)
 		const canOpenCrm = !!caps.can_open_crm_app
 
 		cskh.clear(rows)
@@ -70,13 +70,17 @@
 			return
 		}
 		empty.hidden = true
-		list.forEach(function (item) {
+		list.forEach(function (item, idx) {
 			const actions = []
-			if (isAdmin && item.state === 'eligible') {
+			if (canAssign && allowPii && (item.state === 'eligible' || item.state === 'queued')) {
+				const qParts = []
+				if (item.lead) qParts.push('lead=' + encodeURIComponent(item.lead))
+				if (item.source) qParts.push('source=' + encodeURIComponent(item.source))
+				if (item.batch) qParts.push('batch=' + encodeURIComponent(item.batch))
 				actions.push(
 					cskh.el('a', {
 						class: 'cskh-btn is-small is-primary',
-						href: '/cskh/campaigns',
+						href: '/cskh/phan-cong' + (qParts.length ? '?' + qParts.join('&') : ''),
 						text: cskh.t('Assign'),
 					})
 				)
@@ -101,26 +105,29 @@
 			}
 			rows.appendChild(
 				cskh.el('tr', {}, [
-					cskh.el('td', { text: (allowPii && item.display_name) || item.lead }),
+					cskh.el('td', {
+						text: allowPii
+							? item.display_name || item.lead || '—'
+							: '#' + String((pager.page() - 1) * PAGE_SIZE + idx + 1),
+					}),
 					cskh.el('td', {
 						class: 'cskh-mono',
 						text: allowPii && item.phone ? cskh.maskPhone(item.phone) : '—',
 					}),
 					cskh.el('td', { text: item.source || '—' }),
-					cskh.el('td', {
-						text:
-							item.campaign_title ||
-							item.campaign_code ||
-							item.campaign ||
-							cskh.t('No data'),
-					}),
 					cskh.el('td', {}, [
 						cskh.el('span', {
 							class: stateBadgeClass(item.state),
 							text: stateLabel(item.state),
 						}),
 					]),
-					cskh.el('td', { text: item.owner || cskh.t('No data') }),
+					cskh.el('td', {
+						text: allowPii
+							? item.owner || cskh.t('No data')
+							: item.is_assigned || item.state === 'assigned' || item.owner
+								? cskh.t('Assigned')
+								: cskh.t('No data'),
+					}),
 					cskh.el('td', { text: cskh.formatDate(item.created_at) }),
 					cskh.el('td', {}, [cskh.el('div', { class: 'cskh-row-actions' }, actions)]),
 				])
@@ -141,7 +148,6 @@
 		empty.hidden = true
 		cskh.clear(alertBox)
 
-		const campaign = document.getElementById('pool-campaign').value
 		const state = document.getElementById('pool-state').value
 		const source = document.getElementById('pool-source').value.trim()
 		const batchEl = document.getElementById('pool-batch')
@@ -154,7 +160,6 @@
 			const data = await cskh.get(API, {
 				page: pager.page(),
 				page_size: PAGE_SIZE,
-				campaign: campaign,
 				state: state,
 				source: source,
 				batch: batch,
@@ -207,21 +212,18 @@
 		])
 	}
 
-	async function loadCampaigns() {
-		const select = document.getElementById('pool-campaign')
+	async function loadSourceSuggestions() {
+		const dl = document.getElementById('pool-sources-datalist')
+		if (!dl || !window.cskhP2Api || !cskhP2Api.loadSourceCatalogSafe) return
 		try {
-			const data = await cskh.get('crm_cskh.api.dashboard.campaigns')
-			const list = (data && data.campaigns) || []
-			list.forEach(function (campaign) {
-				select.appendChild(
-					cskh.el('option', {
-						value: campaign.campaign,
-						text: campaign.title || campaign.code,
-					})
-				)
+			const cat = await cskhP2Api.loadSourceCatalogSafe()
+			cskh.clear(dl)
+			;((cat && cat.items) || []).forEach(function (src) {
+				if (!src || !src.source_name) return
+				dl.appendChild(cskh.el('option', { value: src.source_name }))
 			})
-		} catch (error) {
-			/* The campaign filter is optional: a failure must not block the list. */
+		} catch (_err) {
+			/* optional */
 		}
 	}
 
@@ -231,10 +233,6 @@
 	}
 
 	document.getElementById('pool-refresh').addEventListener('click', function () {
-		pager.goto(1)
-		load()
-	})
-	document.getElementById('pool-campaign').addEventListener('change', function () {
 		pager.goto(1)
 		load()
 	})
@@ -272,6 +270,6 @@
 		document.getElementById('pool-state').value = initialState
 	}
 
-	loadCampaigns()
+	loadSourceSuggestions()
 	load()
 })()

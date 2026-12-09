@@ -20,12 +20,13 @@
 	const seq = cskh.sequencer()
 	let currentPage = 1
 	const pageSize = 20
+	const canViewDetail = api.canViewDrilldown()
 
 	const filterBar = w.mountFilterBar(filterHost, {
 		showCampaign: true,
 		showTeam: true,
-		showEmployee: true,
-		showSlaFilters: true,
+		showEmployee: canViewDetail,
+		showSlaFilters: canViewDetail,
 		onChange: function () {
 			currentPage = 1
 			loadPage()
@@ -56,8 +57,20 @@
 
 		const canWaive = !!cskh.capabilities().can_waive_sla
 		const canOpenPii = !!cskh.capabilities().pii
+		const detailAllowed =
+			canViewDetail && api.canViewDrilldown(data.meta) && !data.detail_restricted
 
-		if (!canOpenPii && !canWaive) {
+		if (!detailAllowed) {
+			mainHost.appendChild(
+				el('div', { class: 'cskh-alert is-info', 'data-banner': 'bod-sla-detail-restricted' }, [
+					el('span', {
+						text: t(
+							'BOD aggregate-only mode: per-record SLA obligation details, metric drill-down, and detail CSV export are restricted by authorization policy. Use aggregate reports to view metrics and download aggregate CSV.'
+						),
+					}),
+				])
+			)
+		} else if (!canOpenPii && !canWaive) {
 			mainHost.appendChild(
 				el('div', { class: 'cskh-alert is-info', 'data-banner': 'bod-sla-readonly' }, [
 					el('span', {
@@ -70,11 +83,22 @@
 		}
 
 		if (data.summaryMetrics && data.summaryMetrics.length) {
-			w.renderThreePillars(mainHost, data.summaryMetrics, {
-				onDrilldown: function (metric) {
-					w.openDrilldownModal(metric, filterBar.getState())
-				},
-			})
+			w.renderThreePillars(
+				mainHost,
+				data.summaryMetrics,
+				detailAllowed
+					? {
+							meta: data.meta,
+							onDrilldown: function (metric) {
+								w.openDrilldownModal(metric, filterBar.getState())
+							},
+						}
+					: { meta: data.meta }
+			)
+		}
+
+		if (!detailAllowed) {
+			return
 		}
 
 		const card = el('div', { class: 'cskh-card' }, [el('h2', { text: t('Top overdue obligations') })])

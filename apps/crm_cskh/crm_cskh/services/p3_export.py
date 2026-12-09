@@ -24,8 +24,8 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from crm_cskh.api._params import parse_bool, parse_optional_str
 from crm_cskh.p3_models import authorized_export_write
-from crm_cskh.p3_permissions import is_export_job_currently_authorized
-from crm_cskh.services import report_query
+from crm_cskh.p3_permissions import BOD_ALLOWED_EXPORT_REPORT_TYPES, is_export_job_currently_authorized
+from crm_cskh.services import bod_anonymizer, report_query
 from crm_cskh.services.calendar import format_calendar_iso
 from crm_cskh.services.errors import (
 	Conflict,
@@ -108,30 +108,36 @@ def request_export(
 ) -> dict:
 	"""Stage 1: Validate permissions & parameters synchronously, persist `CSKH Export Job`, and enqueue background worker."""
 	act = report_query.resolve_report_actor(actor)
-	from crm_cskh.services.p3_flags import is_p3_export_enabled
-
-	if not is_p3_export_enabled():
-		raise P3DisabledError("Chức năng báo cáo và xuất dữ liệu P3 hiện đang tạm tắt theo cờ cấu hình.")
-
 	rtype = (parse_optional_str(report_type, "Tham số report_type không hợp lệ.") or "").lower()
-	if rtype not in VALID_EXPORT_REPORT_TYPES:
-		raise InvalidRequest(
-			"Tham số report_type phải thuộc ('executive_overview', 'team_comparison', 'employee_quality', "
-			"'campaign_quality', 'my_scorecard', 'metric_drilldown')."
-		)
-
-	fmt = (parse_optional_str(export_format, "Tham số format không hợp lệ.") or "csv").lower()
-	if fmt != "csv":
-		raise InvalidRequest("Định dạng xuất dữ liệu hiện chỉ hỗ trợ 'csv'.")
-
 	wants_pii = parse_bool(include_pii, default=False) if include_pii is not None else False
 	if act.role_profile == "bod":
 		if wants_pii:
 			raise ForbiddenScope(
 				"BOD Viewer không được phép xuất báo cáo chứa dữ liệu định danh khách hàng (PII)."
 			)
+		if rtype == "metric_drilldown":
+			raise ForbiddenScope(
+				"Vai trò Ban Giám đốc (BOD) không được phép xuất CSV chi tiết (metric_drilldown)."
+			)
 		if rtype == "my_scorecard":
 			raise ForbiddenScope("BOD Viewer không có bảng điểm cá nhân để xuất.")
+
+	from crm_cskh.services.p3_flags import is_p3_export_enabled
+
+	if not is_p3_export_enabled():
+		raise P3DisabledError("Chức năng báo cáo và xuất dữ liệu P3 hiện đang tạm tắt theo cờ cấu hình.")
+
+	if rtype not in VALID_EXPORT_REPORT_TYPES:
+		raise InvalidRequest(
+			"Tham số report_type phải thuộc ('executive_overview', 'team_comparison', 'employee_quality', "
+			"'campaign_quality', 'my_scorecard', 'metric_drilldown')."
+		)
+	if act.role_profile == "bod" and rtype not in BOD_ALLOWED_EXPORT_REPORT_TYPES:
+		raise ForbiddenScope("Vai trò Ban Giám đốc (BOD) chỉ được xuất các báo cáo tổng hợp được phép.")
+
+	fmt = (parse_optional_str(export_format, "Tham số format không hợp lệ.") or "csv").lower()
+	if fmt != "csv":
+		raise InvalidRequest("Định dạng xuất dữ liệu hiện chỉ hỗ trợ 'csv'.")
 
 	if act.role_profile == "staff":
 		if wants_pii:
@@ -188,6 +194,8 @@ def request_export(
 			sid = COMPANY_SCOPE_ID
 		elif not sid:
 			raise InvalidRequest(f"Bắt buộc truyền scope_id khi scope_type='{stype}'.")
+		elif act.role_profile == "bod" and stype == "employee":
+			sid = bod_anonymizer.normalize_anonymous_staff_code(sid)
 
 	mcode = (parse_optional_str(metric_code, "Tham số metric_code không hợp lệ.") or "").upper()
 	if mcode == "BREACH_COUNT":
@@ -213,23 +221,23 @@ def request_export(
 	now_dt = now_datetime()
 	bounded_ttl = min(max(int(ttl_seconds or EXPORT_TTL_SECONDS), 5), 86400)
 	exp_dt = add_to_date(now_dt, seconds=bounded_ttl)
-	payload_json = json.dumps(
-		{
-			"report_type": rtype,
-			"period_type": period.period_type,
-			"period_key": period.period_key,
-			"from_date": period.from_date.isoformat(),
-			"to_date": period.to_date.isoformat(),
-			"scope_type": stype,
-			"scope_id": sid,
-			"campaign": camp_filter,
-			"metric_code": mcode,
-			"filter_bucket": bucket,
-			"include_pii": effective_includes_pii,
-		},
-		ensure_ascii=False,
-		sort_keys=True,
-	)
+	payload_obj = {
+		"report_type": rtype,
+		"period_type": period.period_type,
+		"period_key": period.period_key,
+		"from_date": period.from_date.isoformat(),
+		"to_date": period.to_date.isoformat(),
+		"scope_type": stype,
+		"scope_id": sid,
+		"campaign": camp_filter,
+		"metric_code": mcode,
+		"filter_bucket": bucket,
+		"include_pii": effective_includes_pii,
+	}
+	if act.role_profile == "bod":
+		payload_obj["bod_staff_anonymized"] = True
+		payload_obj["bod_export_policy_version"] = 2
+	payload_json = json.dumps(payload_obj, ensure_ascii=False, sort_keys=True)
 
 	with authorized_export_write():
 		job_doc = frappe.get_doc(
@@ -567,9 +575,9 @@ def _build_export_table(job_doc, payload: dict) -> tuple[list[str], list[list[ob
 
 def execute_export_job_now(export_id: str) -> dict:
 	"""Stage 2 Worker: revalidate live roles/subtree, build sanitized CSV, attach private `File` owned by `Administrator`."""
-	from crm_cskh.services.p3_flags import is_p3_reporting_enabled
+	from crm_cskh.services.p3_flags import is_p3_export_enabled
 
-	if not is_p3_reporting_enabled():
+	if not is_p3_export_enabled():
 		return {
 			"ok": True,
 			"skipped": True,
@@ -673,6 +681,7 @@ def get_export_status(export_id: str, *, actor: str | None = None) -> dict:
 		[
 			"name",
 			"report_type",
+			"export_format",
 			"period_type",
 			"period_key",
 			"scope_type",
@@ -684,6 +693,7 @@ def get_export_status(export_id: str, *, actor: str | None = None) -> dict:
 			"requested_at",
 			"completed_at",
 			"expires_at",
+			"filter_payload_json",
 		],
 		as_dict=True,
 	)
@@ -691,6 +701,12 @@ def get_export_status(export_id: str, *, actor: str | None = None) -> dict:
 		if act.role_profile == "crm_admin":
 			raise NotFound("Không tìm thấy tiến trình xuất báo cáo.")
 		raise ForbiddenScope("Bạn không có quyền truy cập tiến trình xuất báo cáo này.")
+
+	if (
+		str(job_row.get("report_type") or "").strip().lower() not in VALID_EXPORT_REPORT_TYPES
+		or str(job_row.get("export_format") or "csv").strip().lower() != "csv"
+	):
+		raise ForbiddenScope("API này chỉ phục vụ tiến trình xuất báo cáo P3 định dạng CSV.")
 
 	if act.role_profile != "crm_admin" and job_row.requested_by != act.user:
 		raise ForbiddenScope("Bạn không có quyền xem tiến trình xuất báo cáo của người khác.")
@@ -740,6 +756,7 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 		[
 			"name",
 			"report_type",
+			"export_format",
 			"scope_type",
 			"scope_id",
 			"includes_pii",
@@ -749,6 +766,7 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 			"expires_at",
 			"file_doc",
 			"file_url",
+			"filter_payload_json",
 		],
 		as_dict=True,
 	)
@@ -756,6 +774,12 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 		if act.role_profile == "crm_admin":
 			raise NotFound("Không tìm thấy tiến trình xuất báo cáo.")
 		raise ForbiddenScope("Bạn không có quyền tải tệp xuất báo cáo này.")
+
+	if (
+		str(job_row.get("report_type") or "").strip().lower() not in VALID_EXPORT_REPORT_TYPES
+		or str(job_row.get("export_format") or "csv").strip().lower() != "csv"
+	):
+		raise ForbiddenScope("API này chỉ phục vụ tải báo cáo P3 định dạng CSV.")
 
 	if act.role_profile != "crm_admin" and job_row.requested_by != act.user:
 		raise ForbiddenScope("Bạn không có quyền tải tệp xuất báo cáo của người khác.")
@@ -779,6 +803,12 @@ def download_export(export_id: str, *, actor: str | None = None) -> dict:
 		raise Conflict("Tiến trình xuất báo cáo chưa hoàn tất hoặc đã gặp lỗi.")
 
 	file_doc = frappe.get_doc("File", job_row.file_doc)
+	if getattr(file_doc, "is_private", None) is not None and not cint(file_doc.get("is_private")):
+		raise ForbiddenScope("Tệp xuất báo cáo P3 bắt buộc phải ở chế độ riêng tư.")
+	att_dt = str(getattr(file_doc, "attached_to_doctype", None) or "").strip()
+	att_dn = str(getattr(file_doc, "attached_to_name", None) or "").strip()
+	if (att_dt or att_dn) and (att_dt != "CSKH Export Job" or att_dn != job_row.name):
+		raise ForbiddenScope("Tệp xuất báo cáo P3 không gắn với đúng tiến trình xuất.")
 	content = file_doc.get_content()
 	if isinstance(content, str):
 		content_bytes = content.encode("utf-8")

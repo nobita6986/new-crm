@@ -233,60 +233,48 @@ class TestP2T1cRegressions(P2TestCase):
 
 		# 1C. Verify `BOD` (`0` System Manager) across all 5 planes + filter/search/sort/aggregate oracles
 		self.assertNotIn("System Manager", frappe.get_roles(self.bod_user))
-		forbidden_markers = (
-			"Nguyễn Văn Mật",
-			"0987654321",
-			"Trần Thị Kín",
-			"0912345678",
-			"khiếu nại phí",
-			"xử lý hoàn phí",
-		)
 
 		frappe.set_user(self.bod_user)
+		# S2 & Desk/REST direct DocType alignment: BOD Viewer is completely denied
+		# `ownership.history` (403 Forbidden) and direct Desk/REST reads on
+		# `CSKH Assignment History` and `CSKH Work Item` (`frappe.PermissionError`).
 		# Plane 1: `ownership.history`
 		for target_wi in (wi_dnc, wi_cr):
-			bod_hist = ownership_api.history(work_item=target_wi)
-			serialized = json.dumps(bod_hist, ensure_ascii=False, default=str)
-			for marker in forbidden_markers:
-				self.assertNotIn(marker, serialized)
-			self.assertIsNone(PHONE_RE.search(serialized))
-			self.assertIsNone(HASH_TAG_RE.search(serialized))
-			for ev in bod_hist["items"]:
-				self.assertNotIn("private_reason", ev)
-				self.assertNotIn("payload_hash", ev)
-				self.assertTrue(bool(ev["reason"]))
+			with self.assertRaises(Forbidden):
+				ownership_api.history(work_item=target_wi)
 
-		# Plane 2: REST / `frappe.get_list` with explicit restricted `fields`
-		bod_list = frappe.get_list(
-			"CSKH Assignment History",
-			filters={"work_item": ["in", [wi_dnc, wi_cr]]},
-			fields=["name", "action", "reason", "private_reason", "payload_hash"],
-		)
-		self.assertGreaterEqual(len(bod_list), 3)
-		bod_list_json = json.dumps(bod_list, ensure_ascii=False, default=str)
-		for marker in forbidden_markers:
-			self.assertNotIn(marker, bod_list_json)
-		for row in bod_list:
-			self.assertNotIn("private_reason", row)
-			self.assertNotIn("payload_hash", row)
+		# Plane 2: REST / `frappe.get_list` on `CSKH Assignment History` & `CSKH Work Item`
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list(
+				"CSKH Assignment History",
+				filters={"work_item": ["in", [wi_dnc, wi_cr]]},
+				fields=["name", "action", "reason", "private_reason", "payload_hash"],
+			)
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list(
+				"CSKH Work Item",
+				filters={"name": ["in", [wi_dnc, wi_cr]]},
+				fields=["name", "status"],
+			)
 
 		# Plane 3: `frappe.client.get` & `frappe.client.get_list`
 		for h_name in (dnc_hist.name, hist_close_name, hist_reopen_name):
-			doc_dict = frappe.client.get("CSKH Assignment History", h_name)
-			self.assertIsNone(doc_dict.get("private_reason"))
-			self.assertIsNone(doc_dict.get("payload_hash"))
-			doc_json = json.dumps(doc_dict, ensure_ascii=False, default=str)
-			for marker in forbidden_markers:
-				self.assertNotIn(marker, doc_json)
-		client_rows = frappe.client.get_list(
-			"CSKH Assignment History",
-			filters={"work_item": wi_cr},
-			fields=["name", "reason", "private_reason"],
-		)
-		for row in client_rows:
-			self.assertNotIn("private_reason", row)
-			for marker in forbidden_markers:
-				self.assertNotIn(marker, json.dumps(row, ensure_ascii=False, default=str))
+			with self.assertRaises(frappe.PermissionError):
+				frappe.client.get("CSKH Assignment History", h_name)
+		with self.assertRaises(frappe.PermissionError):
+			frappe.client.get("CSKH Work Item", wi_cr)
+		with self.assertRaises(frappe.PermissionError):
+			frappe.client.get_list(
+				"CSKH Assignment History",
+				filters={"work_item": wi_cr},
+				fields=["name", "reason", "private_reason"],
+			)
+		with self.assertRaises(frappe.PermissionError):
+			frappe.client.get_list(
+				"CSKH Work Item",
+				filters={"name": wi_cr},
+				fields=["name", "status"],
+			)
 
 		# Plane 4: `reportview` (`guarded_reporting.reportview_get_list`)
 		with _simulated_json_request(
@@ -298,23 +286,22 @@ class TestP2T1cRegressions(P2TestCase):
 				"filters": [["CSKH Assignment History", "work_item", "=", wi_cr]],
 			},
 		):
-			rv_rows = guarded_reporting.reportview_get_list()
-		rv_json = json.dumps(rv_rows, ensure_ascii=False, default=str)
-		for marker in forbidden_markers:
-			self.assertNotIn(marker, rv_json)
+			with self.assertRaises(frappe.PermissionError):
+				guarded_reporting.reportview_get_list()
 
 		# Plane 5: Desk `getdoc`
-		frappe.response.pop("docs", None)
-		getdoc("CSKH Assignment History", hist_close_name)
-		loaded_docs = frappe.response.get("docs") or []
-		self.assertEqual(len(loaded_docs), 1)
-		self.assertIsNone(loaded_docs[0].get("private_reason"))
-		self.assertIsNone(loaded_docs[0].get("payload_hash"))
-		getdoc_json = json.dumps(loaded_docs, ensure_ascii=False, default=str)
-		for marker in forbidden_markers:
-			self.assertNotIn(marker, getdoc_json)
+		frappe.response["docs"] = []
+		with self.assertRaises(frappe.PermissionError):
+			getdoc("CSKH Assignment History", hist_close_name)
+		with self.assertRaises(frappe.PermissionError):
+			getdoc("CSKH Work Item", wi_cr)
+		self.assertEqual(frappe.response.get("docs"), [])
+		self.assertFalse(
+			frappe.has_permission("CSKH Assignment History", "read", doc=hist_close_name, user=self.bod_user)
+		)
+		self.assertFalse(frappe.has_permission("CSKH Work Item", "read", doc=wi_cr, user=self.bod_user))
 
-		# Oracle blocks for `BOD` across `filters`, `or_filters`, `searchfield`, `order_by`, `fields` aggregate, `get_value`, `get_count`
+		# Oracle blocks for `BOD` across `filters`, `or_filters`, `order_by`, `fields` aggregate, `get_value`
 		with self.assertRaises(frappe.PermissionError):
 			frappe.get_list(
 				"CSKH Assignment History",
@@ -355,15 +342,12 @@ class TestP2T1cRegressions(P2TestCase):
 			),
 			{},
 		)
-		mixed_gv = guarded_crm.client_get_value(
-			"CSKH Assignment History",
-			fieldname=["name", "reason", "private_reason", "payload_hash"],
-			filters={"name": hist_close_name},
-		)
-		self.assertEqual(mixed_gv.get("name"), hist_close_name)
-		self.assertNotIn("private_reason", mixed_gv)
-		self.assertNotIn("payload_hash", mixed_gv)
-		self.assertNotIn("Hoàng Thị Khiếu Nại", json.dumps(mixed_gv, ensure_ascii=False, default=str))
+		with self.assertRaises(frappe.PermissionError):
+			guarded_crm.client_get_value(
+				"CSKH Assignment History",
+				fieldname=["name", "reason", "private_reason", "payload_hash"],
+				filters={"name": hist_close_name},
+			)
 		with self.assertRaises(frappe.PermissionError):
 			guarded_crm.client_get_value(
 				"CSKH Assignment History",
@@ -487,16 +471,11 @@ class TestP2T1cRegressions(P2TestCase):
 		migrate_p2_assignment_history_privacy()
 		migrate_p2_assignment_history_privacy()
 
-		# Verify `BOD` sees 0 PII / 0 customer note / 0 `[H:` on migrated rows
+		# Verify `BOD` is denied `ownership.history` (S2) even on migrated rows
 		frappe.set_user(self.bod_user)
 		for migrated_wi in (wi_leg, wi_leg_manual):
-			mig_bod = ownership_api.history(work_item=migrated_wi)
-			mig_json = json.dumps(mig_bod, ensure_ascii=False, default=str)
-			self.assertNotIn("Lê Cũ", mig_json)
-			self.assertNotIn("0933444555", mig_json)
-			self.assertNotIn("Đỗ Văn Riêng", mig_json)
-			self.assertNotIn("0944555666", mig_json)
-			self.assertIsNone(HASH_TAG_RE.search(mig_json))
+			with self.assertRaises(Forbidden):
+				ownership_api.history(work_item=migrated_wi)
 
 		# Verify copied DNC note was scrubbed from `CRM Lead.cskh_dnc_reason` and `CSKH Work Item.completion_reason`
 		frappe.set_user("Administrator")
@@ -594,6 +573,7 @@ class TestP2T1cRegressions(P2TestCase):
 		frappe.set_user(self.staff_a)
 		desk_tampered = frappe.get_doc("CRM Lead", lead_a).as_dict()
 		desk_tampered["cskh_do_not_contact"] = 1
+		frappe.response["docs"] = []
 		with self.assertRaises(frappe.PermissionError):
 			savedocs(json.dumps(desk_tampered, default=str), "Save")
 
@@ -654,6 +634,7 @@ class TestP2T1cRegressions(P2TestCase):
 		roundtrip_doc["first_name"] = "Khách Hợp Lệ Qua Desk"
 		with _simulated_json_request("PUT", f"/api/resource/CRM Lead/{lead_a}", roundtrip_doc):
 			enforce_lead_dnc_request_guard()
+		frappe.response["docs"] = []
 		savedocs(json.dumps(roundtrip_doc, default=str), "Save")
 		self.assertEqual(frappe.db.get_value("CRM Lead", lead_a, "first_name"), "Khách Hợp Lệ Qua Desk")
 
@@ -888,15 +869,27 @@ class TestP2T1cRegressions(P2TestCase):
 		self.assertNotIn(self.staff_a, json.dumps(ldr_b_item, ensure_ascii=False, default=str))
 		self.assertNotIn(self.staff_b, json.dumps(ldr_b_item, ensure_ascii=False, default=str))
 
-		# Verify `CRM Admin` & `BOD` see full historical allocation `{staff_a: 3, staff_c: 1}` AND live `active_owned == {staff_b: 1, staff_c: 1}` (`active_owned_total == 2`)
-		for global_reader in (self.admin_user, self.bod_user):
-			frappe.set_user(global_reader)
-			glob_item = run_history.runs(run_id=run_doc.name)["items"][0]
-			self.assertEqual(glob_item["allocation_semantics"], "historical_run_allocation")
-			self.assertEqual(glob_item["assigned"], {self.staff_a: 3, self.staff_c: 1})
-			self.assertEqual(glob_item["created"], 4)
-			self.assertEqual(glob_item["active_owned"], {self.staff_b: 1, self.staff_c: 1})
-			self.assertEqual(glob_item["active_owned_total"], 2)
+		# Verify `CRM Admin` sees full historical allocation `{staff_a: 3, staff_c: 1}` AND live `active_owned == {staff_b: 1, staff_c: 1}` (`active_owned_total == 2`)
+		frappe.set_user(self.admin_user)
+		glob_item = run_history.runs(run_id=run_doc.name)["items"][0]
+		self.assertEqual(glob_item["allocation_semantics"], "historical_run_allocation")
+		self.assertEqual(glob_item["assigned"], {self.staff_a: 3, self.staff_c: 1})
+		self.assertEqual(glob_item["created"], 4)
+		self.assertEqual(glob_item["active_owned"], {self.staff_b: 1, self.staff_c: 1})
+		self.assertEqual(glob_item["active_owned_total"], 2)
+
+		# Verify `BOD` receives identical global aggregate totals (`created == 4`, `active_owned_total == 2`) with staff emails & identifiers redacted (`M4-01`)
+		frappe.set_user(self.bod_user)
+		bod_item = run_history.runs(run_id=run_doc.name)["items"][0]
+		self.assertEqual(bod_item["allocation_semantics"], "historical_run_allocation")
+		self.assertEqual(bod_item["created"], 4)
+		self.assertEqual(bod_item["active_owned_total"], 2)
+		self.assertEqual(bod_item["assigned"], {})
+		self.assertEqual(bod_item["active_owned"], {})
+		self.assertIsNone(bod_item["run_id"])
+		self.assertNotIn(self.staff_a, json.dumps(bod_item, ensure_ascii=False, default=str))
+		self.assertNotIn(self.staff_b, json.dumps(bod_item, ensure_ascii=False, default=str))
+		self.assertNotIn(self.staff_c, json.dumps(bod_item, ensure_ascii=False, default=str))
 
 	# ------------------------------------------------------------------
 	# 4. `F-P2-04A` & `F-P2-04B` — MEDIUM: SQL `care_state` before
@@ -1378,10 +1371,18 @@ class TestP2T1cRegressions(P2TestCase):
 
 		frappe.set_user(self.bod_user)
 		bod_sh = workflow_api.progress_summary(campaign=self.camp_shared)
+		self.assertFalse(bod_sh["allow_pii"])
+		self.assertTrue(bod_sh["pii_redacted"])
 		self.assertEqual(bod_sh["cards"]["cohort_work_items"], 2)
 		self.assertEqual(bod_sh["cards"]["attempted_work_items"], 2)
 		self.assertEqual(bod_sh["cards"]["connected_work_items"], 1)
+		for row in bod_sh["per_user"]:
+			self.assertTrue(row["is_anonymized"])
+			self.assertIsNone(row["team"])
 		bod_sh_json = json.dumps(bod_sh, ensure_ascii=False, default=str)
 		self.assertIsNone(PHONE_RE.search(bod_sh_json))
 		self.assertNotIn(lead_sh_a, bod_sh_json)
+		self.assertNotIn(self.staff_a, bod_sh_json)
+		self.assertNotIn(self.staff_c, bod_sh_json)
+		self.assertNotIn("@", bod_sh_json)
 		self.assertNotIn("Ghi chú riêng Team A", bod_sh_json)

@@ -1,0 +1,347 @@
+<div class="cskh-banner-notice" id="assign-workflow-banner">
+	{{ _("Assignment flow: 1. Filter pending records or choose an import batch by source -> 2. Select Marketing staff -> 3. Assign work items. Use the Lead sources tab to browse or add sources.") }}
+</div>
+
+<div class="cskh-assign-tabs" role="tablist" aria-label="{{ _('Assignment') }}">
+	<button
+		type="button"
+		role="tab"
+		id="assign-tab-records"
+		class="cskh-assign-tab is-active"
+		aria-selected="true"
+		aria-controls="assign-pane-records"
+		data-tab="records"
+	>
+		<span>{{ _("Assign records") }}</span>
+		<span class="cskh-tab-badge" id="assign-tab-records-count">0</span>
+	</button>
+	<button
+		type="button"
+		role="tab"
+		id="assign-tab-sources"
+		class="cskh-assign-tab"
+		aria-selected="false"
+		aria-controls="assign-pane-sources"
+		data-tab="sources"
+	>
+		<span>{{ _("Sourcing channel") }}</span>
+		<span class="cskh-tab-badge" id="assign-tab-sources-count">0</span>
+	</button>
+</div>
+
+<!-- ====================================================================== -->
+<!-- TAB 1: Phân công hồ sơ                                                 -->
+<!-- ====================================================================== -->
+<section id="assign-pane-records" class="cskh-assign-pane" role="tabpanel" aria-labelledby="assign-tab-records">
+	<div id="assign-records-alert" aria-live="polite"></div>
+
+	<div id="assign-readonly-banner" class="cskh-alert is-empty" hidden>
+		{{ _("Your current role has read-only access on Assignment. Only authorized CRM Admin or scoped Sales Managers can assign records.") }}
+	</div>
+
+	<div class="cskh-card">
+		<div class="cskh-assign-filter-head">
+			<div>
+				<h2 style="margin: 0 0 2px;">{{ _("Select records or batch by source") }}</h2>
+				<p class="cskh-muted" style="margin: 0;">{{ _("Filter pending records by sourcing channel or import batch, then choose staff to assign.") }}</p>
+			</div>
+			<div class="cskh-actions">
+				<button type="button" class="cskh-btn is-small" id="assign-reset-filters">{{ _("Reset filters") }}</button>
+				<button type="button" class="cskh-btn is-primary is-small" id="assign-refresh-records">{{ _("Apply filters") }}</button>
+			</div>
+		</div>
+
+		<div class="cskh-form-grid" style="margin-top: 12px;">
+			<label class="cskh-field">
+				<span>{{ _("Sourcing channel") }}</span>
+				<select id="assign-filter-source" class="cskh-select">
+					<option value="">{{ _("All sources") }}</option>
+				</select>
+			</label>
+			<label class="cskh-field" id="assign-batch-wrap">
+				<span>{{ _("Import batch") }}</span>
+				<select id="assign-filter-batch" class="cskh-select">
+					<option value="">{{ _("All import batches") }}</option>
+				</select>
+			</label>
+			<label class="cskh-field" id="assign-state-wrap">
+				<span>{{ _("Distribution state") }}</span>
+				<select id="assign-filter-state" class="cskh-select">
+					<option value="all_unassigned" selected>{{ _("All unassigned") }}</option>
+					<option value="queued">{{ _("Queued") }}</option>
+					<option value="idle_leads">{{ _("Not distributed") }}</option>
+					<option value="assigned">{{ _("Assigned") }}</option>
+				</select>
+			</label>
+			<label class="cskh-field" id="assign-search-wrap">
+				<span>{{ _("Search") }}</span>
+				<input id="assign-filter-search" class="cskh-input" type="search" placeholder="{{ _('Name or phone number') }}">
+			</label>
+		</div>
+
+		<div class="cskh-grid" id="assign-summary-metrics" style="margin-top: 14px;">
+			<div class="cskh-metric">
+				<div class="label">{{ _("Matching records") }}</div>
+				<div class="value" id="assign-metric-total">0</div>
+			</div>
+			<div class="cskh-metric">
+				<div class="label">{{ _("Selected records") }}</div>
+				<div class="value" id="assign-metric-selected">0</div>
+			</div>
+			<div class="cskh-metric">
+				<div class="label">{{ _("Available staff") }}</div>
+				<div class="value" id="assign-metric-staff">0</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="cskh-assign-layout" id="assign-layout">
+		<div class="cskh-assign-main">
+			<div class="cskh-card" id="assign-records-card">
+				<div class="cskh-assign-table-head">
+					<h2 style="margin: 0;">{{ _("Pending contact records") }}</h2>
+					<div class="cskh-actions">
+						<button type="button" class="cskh-btn is-small" id="assign-select-page">{{ _("Select visible") }}</button>
+						<button type="button" class="cskh-btn is-small" id="assign-clear-selection">{{ _("Clear selection") }}</button>
+					</div>
+				</div>
+				<div id="assign-records-loading" class="cskh-loading">{{ _("Loading...") }}</div>
+				<div id="assign-records-empty" class="cskh-alert is-empty" hidden>
+					{{ _("No customers match the current filters.") }}
+				</div>
+				<div class="cskh-table-scroll">
+					<table id="assign-records-table" class="cskh-table" hidden>
+						<thead>
+							<tr>
+								<th style="width: 36px;">
+									<input type="checkbox" id="assign-check-all" aria-label="{{ _('Select visible') }}">
+								</th>
+								<th>{{ _("Contact record") }}</th>
+								<th>{{ _("Phone number") }}</th>
+								<th>{{ _("Sourcing channel") }}</th>
+								<th>{{ _("Batch") }}</th>
+								<th>{{ _("Distribution state") }}</th>
+								<th>{{ _("Owner") }}</th>
+								<th>{{ _("Created at") }}</th>
+							</tr>
+						</thead>
+						<tbody id="assign-records-rows"></tbody>
+					</table>
+				</div>
+				<div class="cskh-pager">
+					<button id="assign-records-prev" class="cskh-btn" type="button">{{ _("Previous") }}</button>
+					<span id="assign-records-range"></span>
+					<button id="assign-records-next" class="cskh-btn" type="button">{{ _("Next") }}</button>
+				</div>
+			</div>
+
+			<div class="cskh-card" id="assign-batches-card">
+				<div class="cskh-assign-table-head">
+					<div>
+						<h2 style="margin: 0 0 2px;">{{ _("Recent import batches by source") }}</h2>
+						<p class="cskh-muted" style="margin: 0;">{{ _("Pick a batch to filter its records or assign the whole batch directly.") }}</p>
+					</div>
+				</div>
+				<div id="assign-batches-loading" class="cskh-loading">{{ _("Loading...") }}</div>
+				<div id="assign-batches-empty" class="cskh-alert is-empty" hidden>{{ _("No data in the current scope.") }}</div>
+				<div class="cskh-table-scroll">
+					<table id="assign-batches-table" class="cskh-table" hidden>
+						<thead>
+							<tr>
+								<th>{{ _("Batch") }}</th>
+								<th>{{ _("File") }}</th>
+								<th>{{ _("Sourcing channel") }}</th>
+								<th class="num">{{ _("New") }}</th>
+								<th class="num">{{ _("Pending") }}</th>
+								<th>{{ _("Actions") }}</th>
+							</tr>
+						</thead>
+						<tbody id="assign-batches-rows"></tbody>
+					</table>
+				</div>
+			</div>
+		</div>
+
+		<aside class="cskh-assign-panel" id="assign-action-card">
+			<div class="cskh-card cskh-assign-sticky">
+				<h2 style="margin-top: 0;">{{ _("Assign to Marketing staff") }}</h2>
+
+				<div class="cskh-form-stack">
+					<label class="cskh-field">
+						<span>{{ _("Assignment target scope") }}</span>
+						<select id="assign-scope-mode" class="cskh-select">
+							<option value="selected">{{ _("Selected records") }}</option>
+							<option value="batch_or_source">{{ _("All matching records in selected batch / source") }}</option>
+						</select>
+					</label>
+
+					<label class="cskh-field" id="assign-limit-wrap" hidden>
+						<span>{{ _("Maximum records to assign (optional)") }}</span>
+						<input id="assign-batch-limit" class="cskh-input" type="number" min="1" max="500" placeholder="{{ _('Leave blank for all matching') }}">
+					</label>
+
+					<label class="cskh-field">
+						<span>{{ _("Distribution mode") }}</span>
+						<select id="assign-dist-mode" class="cskh-select">
+							<option value="explicit_user">{{ _("Assign to 1 staff member") }}</option>
+							<option value="round_robin">{{ _("Distribute evenly (round-robin)") }}</option>
+						</select>
+					</label>
+
+					<div class="cskh-field">
+						<span>{{ _("Select Marketing staff") }} *</span>
+						<div id="assign-staff-loading" class="cskh-muted" style="font-size: 12.5px;">{{ _("Loading...") }}</div>
+						<div id="assign-staff-list" class="cskh-staff-picker" role="group" aria-label="{{ _('Select Marketing staff') }}"></div>
+					</div>
+
+					<label class="cskh-field">
+						<span>{{ _("Assignment note (optional)") }}</span>
+						<input id="assign-reason" class="cskh-input" type="text" placeholder="{{ _('E.g. Assign Zalo OA batch for morning shift') }}">
+					</label>
+
+					<div id="assign-submit-summary" class="cskh-assign-summary"></div>
+
+					<button type="button" id="assign-submit-btn" class="cskh-btn is-primary" style="width: 100%; justify-content: center;">
+						{{ _("Assign records now") }}
+					</button>
+				</div>
+
+				<div id="assign-result-box" style="margin-top: 12px;" aria-live="polite"></div>
+			</div>
+		</aside>
+	</div>
+
+	<div class="cskh-card" id="assign-runs-card">
+		<div class="cskh-assign-table-head">
+			<div>
+				<h2 style="margin: 0 0 2px;">{{ _("Source assignment history") }}</h2>
+				<p class="cskh-muted" style="margin: 0;">{{ _("Audit history of source-based assignment runs in your scope.") }}</p>
+			</div>
+			<div class="cskh-actions">
+				<button type="button" class="cskh-btn is-small" id="assign-runs-refresh">{{ _("Refresh") }}</button>
+			</div>
+		</div>
+		<div id="assign-runs-alert" aria-live="polite"></div>
+		<div id="assign-runs-loading" class="cskh-loading">{{ _("Loading...") }}</div>
+		<div id="assign-runs-empty" class="cskh-alert is-empty" hidden>{{ _("No data in the current scope.") }}</div>
+		<div class="cskh-table-scroll">
+			<table id="assign-runs-table" class="cskh-table" hidden>
+				<thead>
+					<tr>
+						<th>{{ _("Run ID") }}</th>
+						<th>{{ _("Sourcing channel") }}</th>
+						<th>{{ _("Batch") }}</th>
+						<th>{{ _("Distribution mode") }}</th>
+						<th class="num">{{ _("Matched") }}</th>
+						<th class="num">{{ _("Assigned") }}</th>
+						<th class="num">{{ _("Skipped") }}</th>
+						<th>{{ _("Status") }}</th>
+						<th id="assign-runs-actor-th">{{ _("Requested by") }}</th>
+						<th>{{ _("Time") }}</th>
+					</tr>
+				</thead>
+				<tbody id="assign-runs-rows"></tbody>
+			</table>
+		</div>
+		<div class="cskh-pager">
+			<button id="assign-runs-prev" class="cskh-btn" type="button">{{ _("Previous") }}</button>
+			<span id="assign-runs-range"></span>
+			<button id="assign-runs-next" class="cskh-btn" type="button">{{ _("Next") }}</button>
+		</div>
+	</div>
+</section>
+
+<!-- ====================================================================== -->
+<!-- TAB 2: Nguồn khai thác                                                 -->
+<!-- ====================================================================== -->
+<section id="assign-pane-sources" class="cskh-assign-pane" role="tabpanel" aria-labelledby="assign-tab-sources" hidden>
+	<div id="sources-alert" aria-live="polite"></div>
+
+	<div class="cskh-card">
+		<div class="cskh-assign-filter-head">
+			<div>
+				<h2 style="margin: 0 0 2px;">{{ _("Lead source catalog") }}</h2>
+				<p class="cskh-muted" style="margin: 0;">{{ _("Sources created here appear in Assignment, Intake, Import list, and Care cycle selectors. Reports remain in Overview & Reporting.") }}</p>
+			</div>
+			<div class="cskh-actions">
+				<button type="button" id="sources-open-create-btn" class="cskh-btn is-primary is-small" hidden>
+					+ {{ _("Add source") }}
+				</button>
+			</div>
+		</div>
+
+		<div id="sources-readonly-note" class="cskh-muted" style="margin-top: 8px; font-size: 12.5px;" hidden>
+			{{ _("Your current account has read-only access to the source catalog. Contact a catalog manager to add new sources.") }}
+		</div>
+
+		<div id="sources-create-panel" class="cskh-panel cskh-source-create-panel" style="margin-top: 14px;" hidden>
+			<div class="cskh-assign-table-head" style="margin-bottom: 10px;">
+				<h3 style="margin: 0;">{{ _("Add sourcing channel manually") }}</h3>
+				<button type="button" id="sources-close-create-btn" class="cskh-btn is-small">{{ _("Close") }}</button>
+			</div>
+			<div id="source-create-error" aria-live="assertive"></div>
+			<form id="sources-create-form" novalidate>
+				<div class="cskh-form-grid">
+					<label class="cskh-field">
+						<span>{{ _("Source name") }} *</span>
+						<input id="source-create-name" class="cskh-input" type="text" maxlength="140" placeholder="VD: Zalo OA" autocomplete="off" required>
+					</label>
+					<label class="cskh-field">
+						<span>{{ _("Report source group") }} *</span>
+						<select id="source-create-group" class="cskh-select" required>
+							<option value="">{{ _("Select report group...") }}</option>
+							<option value="facebook_ads">Quảng cáo Facebook</option>
+							<option value="tiktok_ads">Quảng cáo TikTok</option>
+							<option value="ctv_referral">Cộng tác viên (CTV)</option>
+							<option value="resigned_recare">Lao động đã nghỉ chăm lại</option>
+							<option value="self_sourced">CSKH tự khai thác</option>
+							<option value="other">Nguồn khác</option>
+						</select>
+					</label>
+				</div>
+				<div class="cskh-actions" style="margin-top: 12px;">
+					<button type="submit" id="source-create-submit" class="cskh-btn is-primary">{{ _("Save source") }}</button>
+					<button type="button" id="source-create-cancel" class="cskh-btn">{{ _("Cancel") }}</button>
+				</div>
+			</form>
+		</div>
+
+		<div class="cskh-actions" style="margin-top: 14px; align-items: flex-end;">
+			<label class="cskh-field" style="flex: 1; min-width: 220px;">
+				<span>{{ _("Search source") }}</span>
+				<input id="sources-search" class="cskh-input" type="search" placeholder="{{ _('Search by source name or group...') }}">
+			</label>
+			<label class="cskh-field" style="min-width: 200px;">
+				<span>{{ _("Report source group") }}</span>
+				<select id="sources-filter-group" class="cskh-select">
+					<option value="">{{ _("All groups") }}</option>
+					<option value="facebook_ads">Quảng cáo Facebook</option>
+					<option value="tiktok_ads">Quảng cáo TikTok</option>
+					<option value="ctv_referral">Cộng tác viên (CTV)</option>
+					<option value="resigned_recare">Lao động đã nghỉ chăm lại</option>
+					<option value="self_sourced">CSKH tự khai thác</option>
+					<option value="other">Nguồn khác</option>
+				</select>
+			</label>
+			<button type="button" id="sources-refresh-btn" class="cskh-btn">{{ _("Refresh") }}</button>
+		</div>
+
+		<div id="sources-loading" class="cskh-loading" style="margin-top: 10px;">{{ _("Loading...") }}</div>
+		<div id="sources-empty" class="cskh-alert is-empty" style="margin-top: 10px;" hidden>
+			{{ _("No sourcing channels match the current search.") }}
+		</div>
+		<div class="cskh-table-scroll" style="margin-top: 10px;">
+			<table id="sources-table" class="cskh-table" hidden>
+				<thead>
+					<tr>
+						<th>{{ _("Source name") }}</th>
+						<th>{{ _("Report source group") }}</th>
+						<th>{{ _("Status") }}</th>
+						<th>{{ _("Actions") }}</th>
+					</tr>
+				</thead>
+				<tbody id="sources-rows"></tbody>
+			</table>
+		</div>
+	</div>
+</section>

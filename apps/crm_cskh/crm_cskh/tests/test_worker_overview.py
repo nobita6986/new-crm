@@ -145,7 +145,7 @@ def assert_f_pilot_s1_01_worker_intake_orm_regression(tc: P2TestCase) -> None:
 		)[0]
 		tc.assertEqual(sql_lead["cskh_lifecycle_state"], "active_care")
 		tc.assertEqual(sql_lead["lead_owner"], tc.staff_a)
-		tc.assertEqual(sql_lead["cskh_initial_source_group"], "self_sourced")
+		tc.assertEqual(sql_lead["cskh_initial_source_group"], "facebook_ads")
 		tc.assertEqual(sql_lead["cskh_initial_source_detail"], "Facebook KCN")
 		tc.assertEqual(sql_lead["cskh_worker_code"], f"WKR-{lead_1}")
 		tc.assertEqual(sql_lead["cskh_gender"], "Nam")
@@ -158,6 +158,8 @@ def assert_f_pilot_s1_01_worker_intake_orm_regression(tc: P2TestCase) -> None:
 		tc.assertEqual(wi_doc.campaign, camp_id)
 		tc.assertEqual(wi_doc.lead, lead_1)
 		tc.assertEqual(wi_doc.source_type, "self_sourced")
+		if frappe.db.has_column("CSKH Work Item", "cycle_source_group"):
+			tc.assertEqual(wi_doc.cycle_source_group, "facebook_ads")
 		tc.assertEqual(int(wi_doc.target_workdays or 0), 8)
 		tc.assertEqual(wi_doc.worker_stage, "new_contact")
 
@@ -790,3 +792,117 @@ class TestWorkerCareOverview(P2TestCase):
 	def test_f_pilot_s1_01_sales_user_add_worker_orm_validates_active_care_lifecycle(self):
 		"""F-PILOT-S1-01: Sales User add_worker persists valid `active_care` lifecycle via live MariaDB ORM."""
 		assert_f_pilot_s1_01_worker_intake_orm_regression(self)
+
+	def test_r4_cskh_referrer_desk_and_rest_denies_bod_and_allows_operational_roles(self):
+		"""R4: Real Frappe Desk/REST checks on `CSKH Referrer` deny pure BOD and preserve operational reads."""
+		from frappe import client as frappe_client
+		from frappe.desk.form.load import getdoc
+		from werkzeug.test import EnvironBuilder
+		from werkzeug.wrappers import Request
+
+		from crm_cskh.api import guarded_crm, guarded_reporting
+		from crm_cskh.v6_models import authorized_v6_write
+
+		frappe.set_user("Administrator")
+		ref_code = self.unique_key("REF-R4").upper()[:32]
+		ref_full_name = "[DỮ LIỆU GIẢ LẬP] CTV R4 Kiểm Thử"
+		ref_phone = "0918777666"
+		with authorized_v6_write():
+			ref_doc = frappe.get_doc(
+				{
+					"doctype": "CSKH Referrer",
+					"referrer_code": ref_code,
+					"full_name": ref_full_name,
+					"phone": ref_phone,
+					"normalized_phone": normalize_vn_phone(ref_phone),
+					"status": "Active",
+				}
+			).insert(ignore_permissions=True)
+		frappe.db.commit()
+		ref_name = str(ref_doc.name)
+
+		def _call_reportview_for_referrer():
+			prev_req = getattr(frappe.local, "request", None)
+			prev_fd = dict(getattr(frappe.local, "form_dict", None) or {})
+			payload = {
+				"doctype": "CSKH Referrer",
+				"fields": ["name", "referrer_code", "full_name", "phone"],
+				"filters": [["CSKH Referrer", "name", "=", ref_name]],
+			}
+			builder = EnvironBuilder(
+				method="POST",
+				path="/api/method/frappe.desk.reportview.get_list",
+				data=json.dumps(payload),
+				content_type="application/json",
+			)
+			frappe.local.request = Request(builder.get_environ())
+			frappe.local.form_dict = frappe._dict(payload)
+			try:
+				return guarded_reporting.reportview_get_list()
+			finally:
+				frappe.local.request = prev_req
+				frappe.local.form_dict = frappe._dict(prev_fd)
+
+		try:
+			# Pure BOD account verification: must have `CSKH BOD Viewer` without `CSKH CRM Admin` / `System Manager`
+			bod_roles = set(frappe.get_roles(self.bod_user))
+			self.assertIn("CSKH BOD Viewer", bod_roles)
+			self.assertNotIn("CSKH CRM Admin", bod_roles)
+			self.assertNotIn("System Manager", bod_roles)
+
+			# 1. Pure BOD is strictly denied across DocType/doc permissions, REST/client, reportview & Desk getdoc
+			frappe.set_user(self.bod_user)
+			self.assertFalse(frappe.has_permission("CSKH Referrer", "read", user=self.bod_user))
+			self.assertFalse(frappe.has_permission("CSKH Referrer", "read", doc=ref_name, user=self.bod_user))
+			with self.assertRaises(frappe.PermissionError):
+				frappe.get_list("CSKH Referrer", filters={"name": ref_name}, fields=["name", "full_name"])
+			with self.assertRaises(frappe.PermissionError):
+				frappe_client.get_list(
+					"CSKH Referrer", filters={"name": ref_name}, fields=["name", "full_name"]
+				)
+			with self.assertRaises(frappe.PermissionError):
+				frappe_client.get("CSKH Referrer", name=ref_name)
+			with self.assertRaises(frappe.PermissionError):
+				guarded_crm.client_get_value(
+					"CSKH Referrer",
+					fieldname=["name", "full_name", "phone"],
+					filters={"name": ref_name},
+				)
+			with self.assertRaises(frappe.PermissionError):
+				_call_reportview_for_referrer()
+			frappe.response["docs"] = []
+			with self.assertRaises(frappe.PermissionError):
+				getdoc("CSKH Referrer", ref_name)
+			self.assertEqual(frappe.response.get("docs"), [])
+
+			# 2. Authorized operational roles (`CSKH CRM Admin`, `Sales Manager`, `Sales User`) retain Desk/REST reads
+			for allowed_actor in (self.admin_user, self.leader_a, self.staff_a):
+				frappe.set_user(allowed_actor)
+				self.assertTrue(frappe.has_permission("CSKH Referrer", "read", user=allowed_actor))
+				self.assertTrue(
+					frappe.has_permission("CSKH Referrer", "read", doc=ref_name, user=allowed_actor)
+				)
+				self.assertFalse(
+					frappe.has_permission("CSKH Referrer", "write", doc=ref_name, user=allowed_actor)
+				)
+				listed = frappe.get_list("CSKH Referrer", filters={"name": ref_name}, pluck="name")
+				self.assertIn(ref_name, listed)
+				cli_listed = frappe_client.get_list(
+					"CSKH Referrer", filters={"name": ref_name}, fields=["name", "full_name"]
+				)
+				self.assertEqual(len(cli_listed), 1)
+				self.assertEqual(cli_listed[0]["name"], ref_name)
+				cli_doc = frappe_client.get("CSKH Referrer", name=ref_name)
+				self.assertEqual(cli_doc["full_name"], ref_full_name)
+				rv_rows = _call_reportview_for_referrer()
+				self.assertTrue(rv_rows)
+				frappe.response["docs"] = []
+				getdoc("CSKH Referrer", ref_name)
+				loaded = frappe.response.get("docs") or []
+				self.assertEqual(len(loaded), 1)
+				self.assertEqual(loaded[0].get("name"), ref_name)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.response["docs"] = []
+			frappe.db.delete("CSKH Referrer", {"name": ref_name})
+			frappe.db.commit()

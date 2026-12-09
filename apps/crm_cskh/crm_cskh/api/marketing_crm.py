@@ -30,10 +30,12 @@ from crm_cskh.api.workflow import _reject_spoofed_identity_fields, _require_post
 from crm_cskh.p1_permissions import ROLE_ADMIN, _is_leader, _is_staff, _is_system, _roles, _team_bounds
 from crm_cskh.p2_permissions import ROLE_BOD
 from crm_cskh.services import (
+	lead_sources,
 	marketing_import,
 	marketing_placement,
 	marketing_reporting,
 	read_model,
+	source_assignment,
 )
 from crm_cskh.services.errors import Forbidden, InvalidRequest
 
@@ -105,6 +107,7 @@ def get_status_catalog(**kwargs):
 			"can_adjust_milestone": bool(is_mgr),
 			"can_reopen_dnc": bool(is_admin),
 			"can_manage_catalog": bool(is_admin),
+			"can_assign_by_source": bool(is_mgr),
 			"can_export": True,
 			"allow_pii": role_profile != "bod",
 		},
@@ -116,6 +119,8 @@ def get_status_catalog(**kwargs):
 			{"code": "self_sourced", "label_vi": "CSKH tự khai thác"},
 			{"code": "other", "label_vi": "Nguồn khác"},
 		],
+		"lead_sources": lead_sources.list_lead_sources_summary(actor=user),
+		"source_assignment_modes": list(source_assignment.VALID_ASSIGNMENT_MODES),
 		"worker_stages": [
 			{"code": "new_contact", "label_vi": "Mới tiếp nhận"},
 			{"code": "consulting", "label_vi": "Đang chăm sóc"},
@@ -138,6 +143,33 @@ def get_status_catalog(**kwargs):
 		],
 		"min_milestone_confirmed_workdays": marketing_placement.MIN_MILESTONE_CONFIRMED_WORKDAYS,
 	}
+
+
+@frappe.whitelist(methods=["GET"])
+def list_lead_sources(source_group=None, search=None, page=1, page_size=100, **kwargs):
+	"""List Sourcing Channels from `CRM Lead Source` (0-PII safe for BOD)."""
+	_reject_spoofed_identity_fields(kwargs)
+	return lead_sources.list_lead_sources(
+		source_group=source_group,
+		search=search,
+		page=parse_int(page, minimum=1, field="page"),
+		page_size=parse_int(page_size, minimum=1, maximum=200, field="page_size"),
+		actor=frappe.session.user,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def create_lead_source(source_name=None, source_group=None, **kwargs):
+	"""Create a manual Sourcing Channel in `CRM Lead Source` (server-gated by `can_manage_catalog`)."""
+	_require_post()
+	_reject_spoofed_identity_fields(kwargs)
+	return _run_with_tx_retry(
+		lambda: lead_sources.create_lead_source(
+			source_name=source_name,
+			source_group=source_group,
+			actor=frappe.session.user,
+		)
+	)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -280,6 +312,9 @@ def lifecycle_action(
 	next_action_due=None,
 	next_action_text=None,
 	cycle_source=None,
+	source_group=None,
+	source_detail=None,
+	lead_source=None,
 	campaign=None,
 	referrer=None,
 	target_assignee=None,
@@ -327,6 +362,9 @@ def lifecycle_action(
 			next_action_due=next_action_due,
 			next_action_text=next_action_text,
 			cycle_source=cycle_source,
+			source_group=source_group,
+			source_detail=source_detail,
+			lead_source=lead_source,
 			campaign=campaign,
 			referrer=referrer,
 			target_assignee=target_assignee,
@@ -409,6 +447,8 @@ def preview_marketing_import(
 	csv_encoding=None,
 	accept_missing_zero_suggestion=False,
 	source_group=None,
+	source_detail=None,
+	lead_source=None,
 	campaign=None,
 	referrer=None,
 	assignment_mode=None,
@@ -440,6 +480,8 @@ def preview_marketing_import(
 				accept_missing_zero_suggestion, default=False, field="accept_missing_zero_suggestion"
 			),
 			source_group=source_group,
+			source_detail=source_detail,
+			lead_source=lead_source,
 			campaign=campaign,
 			referrer=referrer,
 			assignment_mode=assignment_mode,
@@ -576,6 +618,10 @@ def list_care_queue(
 	status=None,
 	campaign=None,
 	assignee=None,
+	source=None,
+	source_group=None,
+	source_detail=None,
+	source_mode=None,
 	search=None,
 	sort="priority",
 	page=1,
@@ -590,8 +636,113 @@ def list_care_queue(
 		care_state=queue_key,
 		campaign=campaign,
 		assignee=assignee,
+		source=source,
+		source_group=source_group,
+		source_detail=source_detail,
+		source_mode=source_mode,
 		search=search,
 		sort=sort,
+		actor=frappe.session.user,
+	)
+
+
+@frappe.whitelist(methods=["GET"])
+def list_assignable_records(
+	source=None,
+	source_mode="cycle",
+	source_group=None,
+	source_detail=None,
+	import_batch=None,
+	campaign=None,
+	record_type="queued",
+	search=None,
+	page=1,
+	page_size=50,
+	**kwargs,
+):
+	"""List unassigned or team-owned records filterable by Sourcing Channel / import batch (campaign-free supported)."""
+	_reject_spoofed_identity_fields(kwargs)
+	return source_assignment.list_assignable_records(
+		source=source,
+		source_mode=source_mode,
+		source_group=source_group,
+		source_detail=source_detail,
+		import_batch=import_batch,
+		campaign=campaign,
+		record_type=record_type,
+		search=search,
+		page=parse_int(page, minimum=1, field="page"),
+		page_size=parse_int(page_size, minimum=1, maximum=200, field="page_size"),
+		actor=frappe.session.user,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def assign_by_source(
+	assignment_mode=None,
+	target_user=None,
+	assignment_targets=None,
+	work_items=None,
+	leads=None,
+	import_batch=None,
+	source=None,
+	source_mode="cycle",
+	source_group=None,
+	source_detail=None,
+	campaign=None,
+	record_type=None,
+	cycle_source=None,
+	cycle_source_group=None,
+	cycle_source_detail=None,
+	open_recare_for_resigned=False,
+	reason=None,
+	max_records=500,
+	dry_run=False,
+	idempotency_key=None,
+	**kwargs,
+):
+	"""Assign selected records or a source/batch pool via `explicit_user` or `round_robin` without requiring `campaign`."""
+	_require_post()
+	_reject_spoofed_identity_fields(kwargs)
+	parsed_targets = _parse_json_list_or_none(assignment_targets, "assignment_targets")
+	parsed_wis = _parse_json_list_or_none(work_items, "work_items")
+	parsed_leads = _parse_json_list_or_none(leads, "leads")
+	return _run_with_tx_retry(
+		lambda: source_assignment.assign_by_source(
+			assignment_mode=assignment_mode,
+			target_user=target_user,
+			assignment_targets=parsed_targets,
+			work_items=parsed_wis,
+			leads=parsed_leads,
+			import_batch=import_batch,
+			source=source,
+			source_mode=source_mode,
+			source_group=source_group,
+			source_detail=source_detail,
+			campaign=campaign,
+			record_type=record_type,
+			cycle_source=cycle_source,
+			cycle_source_group=cycle_source_group,
+			cycle_source_detail=cycle_source_detail,
+			open_recare_for_resigned=open_recare_for_resigned,
+			reason=reason,
+			max_records=max_records,
+			dry_run=dry_run,
+			idempotency_key=idempotency_key,
+			actor=frappe.session.user,
+		)
+	)
+
+
+@frappe.whitelist(methods=["GET"])
+def list_source_assignment_runs(source=None, import_batch=None, page=1, page_size=20, **kwargs):
+	"""List source-based assignment audit runs (`Admin`: global, `Sales Manager`: own team, `BOD`: 0-PII aggregate only)."""
+	_reject_spoofed_identity_fields(kwargs)
+	return source_assignment.list_source_assignment_runs(
+		source=source,
+		import_batch=import_batch,
+		page=parse_int(page, minimum=1, field="page"),
+		page_size=parse_int(page_size, minimum=1, maximum=100, field="page_size"),
 		actor=frappe.session.user,
 	)
 
@@ -671,6 +822,8 @@ def reopen_dnc_worker(
 	open_new_cycle=False,
 	campaign=None,
 	source_group=None,
+	source_detail=None,
+	lead_source=None,
 	assigned_to=None,
 	request_id=None,
 	**kwargs,
@@ -685,6 +838,8 @@ def reopen_dnc_worker(
 			open_new_cycle=open_new_cycle,
 			campaign=campaign,
 			source_group=source_group,
+			source_detail=source_detail,
+			lead_source=lead_source,
 			assigned_to=assigned_to,
 			request_id=request_id,
 			actor=frappe.session.user,
@@ -947,6 +1102,7 @@ def open_new_care_cycle(
 	campaign=None,
 	source_group=None,
 	source_detail=None,
+	lead_source=None,
 	referrer=None,
 	assigned_to=None,
 	transfer_date=None,
@@ -965,6 +1121,7 @@ def open_new_care_cycle(
 			campaign=campaign,
 			source_group=source_group,
 			source_detail=source_detail,
+			lead_source=lead_source,
 			referrer=referrer,
 			assigned_to=assigned_to,
 			transfer_date=transfer_date,
@@ -991,8 +1148,11 @@ def get_cskh_overview(
 	source=None,
 	source_mode=None,
 	cycle_source_group=None,
+	cycle_source_detail=None,
 	source_group=None,
+	source_detail=None,
 	initial_source_group=None,
+	initial_source_detail=None,
 	campaign=None,
 	referrer=None,
 	receiving_unit=None,
@@ -1010,8 +1170,11 @@ def get_cskh_overview(
 		source=source,
 		source_mode=source_mode,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1031,8 +1194,11 @@ def get_placement_cohort_report(
 	source=None,
 	source_mode=None,
 	cycle_source_group=None,
+	cycle_source_detail=None,
 	source_group=None,
+	source_detail=None,
 	initial_source_group=None,
+	initial_source_detail=None,
 	campaign=None,
 	referrer=None,
 	receiving_unit=None,
@@ -1050,8 +1216,11 @@ def get_placement_cohort_report(
 		source=source,
 		source_mode=source_mode,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1076,8 +1245,11 @@ def get_marketing_drilldown(
 	source=None,
 	source_mode=None,
 	cycle_source_group=None,
+	cycle_source_detail=None,
 	source_group=None,
+	source_detail=None,
 	initial_source_group=None,
+	initial_source_detail=None,
 	campaign=None,
 	referrer=None,
 	receiving_unit=None,
@@ -1100,8 +1272,11 @@ def get_marketing_drilldown(
 		source=source,
 		source_mode=source_mode,
 		cycle_source_group=cycle_source_group,
+		cycle_source_detail=cycle_source_detail,
 		source_group=source_group,
+		source_detail=source_detail,
 		initial_source_group=initial_source_group,
+		initial_source_detail=initial_source_detail,
 		campaign=campaign,
 		referrer=referrer,
 		receiving_unit=receiving_unit,
@@ -1125,8 +1300,11 @@ def export_marketing_excel(
 	source=None,
 	source_mode=None,
 	cycle_source_group=None,
+	cycle_source_detail=None,
 	source_group=None,
+	source_detail=None,
 	initial_source_group=None,
+	initial_source_detail=None,
 	campaign=None,
 	referrer=None,
 	receiving_unit=None,
@@ -1156,8 +1334,11 @@ def export_marketing_excel(
 			source=source,
 			source_mode=source_mode,
 			cycle_source_group=cycle_source_group,
+			cycle_source_detail=cycle_source_detail,
 			source_group=source_group,
+			source_detail=source_detail,
 			initial_source_group=initial_source_group,
+			initial_source_detail=initial_source_detail,
 			campaign=campaign,
 			referrer=referrer,
 			receiving_unit=receiving_unit,

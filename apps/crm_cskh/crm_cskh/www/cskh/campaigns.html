@@ -1,172 +1,22 @@
 {% extends "templates/cskh/_shell.html" %}
 
-{% block cskh_title %}{{ _("Campaigns and distribution rules") }}{% endblock %}
-{% block cskh_subtitle %}{{ _("Set up the target set and the weights, then preview before distributing.") }}{% endblock %}
+{% block cskh_title %}{{ _("Assignment") }}{% endblock %}
+{% block cskh_subtitle %}{{ _("Assign contact records or batches by source to Marketing staff and manage the lead source catalog.") }}{% endblock %}
 {% block cskh_actions %}
 <a class="cskh-btn is-small" href="/cskh/pool">{{ _("Customer pool") }}</a>
+{% if not (cskh_capabilities and cskh_capabilities.bod) %}
+<a class="cskh-btn is-small" href="/cskh/import">{{ _("Import list") }}</a>
 <a class="cskh-btn is-small" href="/cskh/my-customers">{{ _("My customers") }}</a>
+{% else %}
+<a class="cskh-btn is-small" href="/cskh/dashboard">{{ _("Distribution dashboard") }}</a>
+{% endif %}
 {% endblock %}
 
 {% block cskh_body %}
-<div class="cskh-banner-notice">
-	{{ _("Assignment step: 1. Create or select an Active campaign -> 2. Configure eligible staff and weights -> 3. Preview distribution, then Confirm distribution to hand over contact records.") }}
-</div>
-
-<div id="campaign-alert" aria-live="polite"></div>
-
-<div class="cskh-card">
-	<h2>{{ _("Campaigns") }}</h2>
-	<div id="campaign-list-loading" class="cskh-loading">{{ _("Loading...") }}</div>
-	<div id="campaign-list"></div>
-</div>
-
-<div class="cskh-card" id="campaign-form-card">
-	<h2 id="campaign-form-heading">{{ _("New campaign") }}</h2>
-	<div class="cskh-actions">
-		<label class="cskh-field">
-			{{ _("Code") }}
-			<input id="campaign-code" class="cskh-input" type="text">
-		</label>
-		<label class="cskh-field">
-			{{ _("Title") }}
-			<input id="campaign-title" class="cskh-input" type="text">
-		</label>
-		<label class="cskh-field">
-			{{ _("Description") }}
-			<input id="campaign-description" class="cskh-input" type="text">
-		</label>
-		<label class="cskh-field">
-			{{ _("Status") }}
-			<select id="campaign-status" class="cskh-select">
-				<option value="Draft">{{ _("Campaign draft") }}</option>
-				<option value="Active">{{ _("Campaign active") }}</option>
-				<option value="Paused">{{ _("Campaign paused") }}</option>
-				<option value="Closed">{{ _("Campaign closed") }}</option>
-			</select>
-		</label>
-		<label class="cskh-field">
-			{{ _("Team scope") }}
-			<input id="campaign-team" class="cskh-input" type="text">
-		</label>
-		<label class="cskh-field">
-			{{ _("Factory name") }}
-			<input id="campaign-factory" class="cskh-input" type="text" placeholder="{{ _('Factory name') }}">
-		</label>
-		<label class="cskh-field">
-			{{ _("Industrial zone") }}
-			<input id="campaign-iz" class="cskh-input" type="text" placeholder="{{ _('Industrial zone') }}">
-		</label>
-		<label class="cskh-field">
-			{{ _("Target workdays") }}
-			<input id="campaign-target-workdays" class="cskh-input" type="number" min="8" max="60" value="8" style="width: 90px;" aria-describedby="campaign-target-workdays-hint">
-			<span id="campaign-target-workdays-hint" class="cskh-muted" style="display: block; font-size: 11.5px; margin-top: 2px;">
-				{{ _("Over 7 days = from 8 confirmed workdays") }}
-			</span>
-			<span id="campaign-legacy-target-notice" class="cskh-muted" hidden style="display: none; font-size: 11.5px; margin-top: 4px;">
-				<span id="campaign-legacy-target-text">{{ _("Legacy campaign (< 8 workdays): keep unchanged to edit other fields, or upgrade to >= 8 to open new cycles.") }}</span>
-				<button id="campaign-upgrade-target-btn" class="cskh-btn is-small" type="button" style="margin-left: 6px;">{{ _("Upgrade to 8 workdays") }}</button>
-			</span>
-		</label>
-		<label class="cskh-field" style="min-width: 240px;">
-			{{ _("Recruitment criteria") }}
-			<input id="campaign-criteria" class="cskh-input" type="text" placeholder="{{ _('Age, gender, shift, salary...') }}">
-		</label>
-		<label class="cskh-checkbox-row" style="align-self: center; margin-top: 14px;">
-			<input id="campaign-allow-self-sourced" type="checkbox" checked>
-			<span>{{ _("Allow self-sourced intake") }}</span>
-		</label>
-		<button id="campaign-create" class="cskh-btn is-primary" type="button">
-			{{ _("Create campaign") }}
-		</button>
-		<button id="campaign-cancel-edit" class="cskh-btn" type="button" hidden>
-			{{ _("Cancel") }}
-		</button>
-	</div>
-</div>
-
-<div class="cskh-card">
-	<h2>{{ _("Assignment rules") }}</h2>
-	<div class="cskh-actions">
-		<label class="cskh-field">
-			{{ _("Campaign") }}
-			<select id="rule-campaign" class="cskh-select"></select>
-		</label>
-	</div>
-	<div id="rule-list-loading" class="cskh-loading">{{ _("Loading...") }}</div>
-	<div id="rule-list"></div>
-</div>
-
-<div class="cskh-card" id="dist-card">
-	<h2>{{ _("Distribution") }}</h2>
-	<p class="cskh-muted">
-		{{ _("Preview first. Executing is a separate, explicitly confirmed action.") }}
-	</p>
-	<div class="cskh-actions">
-		<button id="dist-preview" class="cskh-btn is-primary" type="button">
-			{{ _("Preview distribution") }}
-		</button>
-		<button id="dist-execute" class="cskh-btn" type="button" disabled>
-			{{ _("Confirm distribution") }}
-		</button>
-	</div>
-	<div id="dist-summary"></div>
-	<div id="dist-targets"></div>
-	<div id="dist-results"></div>
-</div>
-
-<div class="cskh-card">
-	<h2>{{ _("Distribution runs") }}</h2>
-	<div class="cskh-actions">
-		<label class="cskh-field" id="dist-run-id-wrap">
-			{{ _("Run ID") }}
-			<input id="dist-run-id" class="cskh-input" type="text"
-				placeholder="{{ _('Run ID') }}">
-		</label>
-		<label class="cskh-field">
-			{{ _("Status") }}
-			<select id="dist-runs-status" class="cskh-select">
-				<option value="">{{ _("All") }}</option>
-				<option value="planned">{{ _("Preview") }}</option>
-				<option value="queued">{{ _("Queued") }}</option>
-				<option value="running">{{ _("Running") }}</option>
-				<option value="completed">{{ _("Completed") }}</option>
-				<option value="completed_with_errors">{{ _("Completed with errors") }}</option>
-				<option value="failed">{{ _("Failed") }}</option>
-			</select>
-		</label>
-		<button id="dist-run-lookup" class="cskh-btn" type="button">
-			{{ _("Look up run") }}
-		</button>
-	</div>
-	<div id="dist-run-lookup-result"></div>
-	<div id="dist-runs-loading" class="cskh-loading">{{ _("Loading...") }}</div>
-	<div id="dist-runs-empty" class="cskh-alert is-empty" hidden>
-		{{ _("No data in the current scope.") }}
-	</div>
-	<div class="cskh-table-scroll">
-		<table id="dist-runs-table" class="cskh-table" hidden>
-			<thead>
-				<tr>
-					<th>{{ _("Run ID") }}</th>
-					<th>{{ _("Campaign") }}</th>
-					<th>{{ _("Status") }}</th>
-					<th class="num">{{ _("Assigned in this run") }}</th>
-					<th class="num">{{ _("Failed") }}</th>
-					<th>{{ _("Created") }}</th>
-					<th></th>
-				</tr>
-			</thead>
-			<tbody id="dist-runs-rows"></tbody>
-		</table>
-	</div>
-	<div class="cskh-pager">
-		<button id="dist-runs-prev" class="cskh-btn" type="button">{{ _("Previous") }}</button>
-		<span id="dist-runs-range"></span>
-		<button id="dist-runs-next" class="cskh-btn" type="button">{{ _("Next") }}</button>
-	</div>
-</div>
+{% include "templates/cskh/_assignments_body.html" %}
 {% endblock %}
 
 {% block cskh_script %}
-<script src="/assets/crm_cskh/cskh/campaigns.js?v={{ cskh_asset_version | default('') }}"></script>
+<script src="/assets/crm_cskh/cskh/p2-api.js?v={{ cskh_asset_version | default('') }}"></script>
+<script src="/assets/crm_cskh/cskh/assignments.js?v={{ cskh_asset_version | default('') }}"></script>
 {% endblock %}

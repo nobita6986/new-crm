@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
@@ -496,6 +496,60 @@ def _lead_source_column() -> str | None:
 	if frappe.db.has_column("CRM Lead", "lead_source"):
 		return "lead_source"
 	return None
+
+
+def _fast_dt(val) -> datetime:
+	if isinstance(val, datetime):
+		return val
+	if isinstance(val, str):
+		try:
+			return datetime.fromisoformat(val)
+		except ValueError:
+			return get_datetime(val)
+	return get_datetime(val)
+
+
+def _fast_int(val) -> int:
+	if val is None:
+		return 0
+	if isinstance(val, int):
+		return val
+	return cint(val)
+
+
+def _parse_corr_patch_dict(raw) -> dict:
+	if isinstance(raw, dict):
+		return raw
+	if not raw:
+		return {}
+	try:
+		parsed = json.loads(raw)
+		return parsed if isinstance(parsed, dict) else {}
+	except Exception:
+		return {}
+
+
+def _build_period_trend_lookup(period: PeriodSpec) -> tuple[bool, list[str], dict[date, str]]:
+	use_monthly = (period.to_date - period.from_date).days > 62
+	date_to_bkey: dict[date, str] = {}
+	if use_monthly:
+		keys: list[str] = []
+		cur_y, cur_m = period.from_date.year, period.from_date.month
+		while (cur_y, cur_m) <= (period.to_date.year, period.to_date.month):
+			keys.append(f"{cur_y:04d}-{cur_m:02d}")
+			if cur_m == 12:
+				cur_y, cur_m = cur_y + 1, 1
+			else:
+				cur_m += 1
+		for d in iter_days(period.from_date, period.to_date):
+			date_to_bkey[d] = f"{d.year:04d}-{d.month:02d}"
+	else:
+		keys = []
+		for d in iter_days(period.from_date, period.to_date):
+			iso = d.isoformat()
+			keys.append(iso)
+			date_to_bkey[d] = iso
+	return use_monthly, keys, date_to_bkey
 
 
 def _in_half_open_window(
@@ -1133,6 +1187,21 @@ def load_period_raw_dataset(
 		)
 		needed_iv_set = set(needed_iv_ids)
 		if needed_iv_ids:
+			has_out_of_window_attempts = bool(
+				frappe.db.sql(
+					f"""
+					select 1
+					from `tabCSKH Contact Attempt`
+					where recorded_at <= %s
+					  and (occurred_at < %s or occurred_at >= %s or occurred_at > %s){camp_clause}{att_src_clause}
+					limit 1
+					""",
+					(as_of_dt, start_dt, end_dt_excl, as_of_dt, *camp_params, *att_src_params),
+				)
+			)
+		else:
+			has_out_of_window_attempts = False
+		if has_out_of_window_attempts:
 			for idx in range(0, len(needed_iv_ids), 2000):
 				chunk = needed_iv_ids[idx : idx + 2000]
 				ph = ", ".join(["%s"] * len(chunk))
@@ -1349,7 +1418,6 @@ def load_period_raw_dataset(
 			eff_attempts_by_iv_cutoff[oe_key].sort(key=lambda x: (x["eff_occ_dt"], x["attempt_id"]))
 
 	# 4. Bulk query `CSKH QA Review` when `qa_enabled` (or `QA_PASS_RATE` drilldown)
-	qa_by_attempt: dict[str, dict] = {}
 	qa_reviews: list[dict] = []
 	if (
 		(qa_enabled or dd_mcode == "QA_PASS_RATE")
@@ -1382,21 +1450,6 @@ def load_period_raw_dataset(
 			(start_dt, end_dt_excl, as_of_dt, *camp_params, *qa_src_params, *qa_emp_params),
 			as_dict=True,
 		)
-		if not is_drilldown and projected_by_id:
-			att_list = sorted(projected_by_id.keys())
-			for idx in range(0, len(att_list), 2000):
-				chunk = att_list[idx : idx + 2000]
-				ph = ", ".join(["%s"] * len(chunk))
-				for qr in frappe.db.sql(
-					f"""
-					select contact_attempt, status, passed, reviewed_at
-					from `tabCSKH QA Review`
-					where contact_attempt in ({ph}) and reviewed_at <= %s
-					""",
-					(*chunk, as_of_dt),
-					as_dict=True,
-				):
-					qa_by_attempt[qr.contact_attempt] = qr
 
 	# Evaluate `obligations` strictly on `deadline_cohort` (`effective_due_at in [start_dt, end_dt_excl)`) and as-of `as_of_dt`!
 	obligations: list[dict] = []
@@ -2091,10 +2144,13 @@ def _build_trend_series(
 	by_bucket_fu_num: dict[str, int] = defaultdict(int)
 	by_bucket_fu_den: dict[str, int] = defaultdict(int)
 
-	use_monthly = (period.to_date - period.from_date).days > 62
+	use_monthly, keys, date_to_bkey = _build_period_trend_lookup(period)
 
 	def _bkey(dt_val: datetime) -> str:
 		d = dt_val.date()
+		hit = date_to_bkey.get(d)
+		if hit is not None:
+			return hit
 		return f"{d.year:04d}-{d.month:02d}" if use_monthly else d.isoformat()
 
 	for a in attempts:
@@ -2128,18 +2184,6 @@ def _build_trend_series(
 			if ob["as_of_status"] == "fulfilled_on_time":
 				by_bucket_fu_num[k] += 1
 
-	if use_monthly:
-		keys: list[str] = []
-		cur_y, cur_m = period.from_date.year, period.from_date.month
-		while (cur_y, cur_m) <= (period.to_date.year, period.to_date.month):
-			keys.append(f"{cur_y:04d}-{cur_m:02d}")
-			if cur_m == 12:
-				cur_y, cur_m = cur_y + 1, 1
-			else:
-				cur_m += 1
-	else:
-		keys = [d.isoformat() for d in iter_days(period.from_date, period.to_date)]
-
 	series: list[dict] = []
 	for k in keys:
 		fa_d = by_bucket_fa_den[k]
@@ -2170,6 +2214,714 @@ def _build_trend_series(
 	return series
 
 
+class _ScopeAccumulator:
+	"""Single-pass streaming KPI accumulator matching `_aggregate_bucket` + `_build_trend_series` bit-for-bit."""
+
+	__slots__ = (
+		"assigned_iv_cnt",
+		"assigned_iv_ids",
+		"attempted_cnt",
+		"biz_latencies",
+		"breach_cnt",
+		"canceled_validly_cnt",
+		"cb_completed_num",
+		"complete_cnt",
+		"conn_iv_cnt",
+		"connected_cnt",
+		"connected_wis",
+		"converted_wis_cand",
+		"corrected_or_voided_cnt",
+		"cov_elig_cnt",
+		"cov_ok_cnt",
+		"disputed_cnt",
+		"distinct_fu_tasks",
+		"dnc_ivs_cnt",
+		"fa_den",
+		"fa_num",
+		"fallback_ob_ivs",
+		"fallback_ob_wis",
+		"fc_den",
+		"fc_num",
+		"fu_den",
+		"fu_num",
+		"inv_ivs_cnt",
+		"invalid_phone_wis",
+		"min_den",
+		"min_num",
+		"open_fu_overdue_cnt",
+		"overdue_backlog_wis",
+		"qa_rand_cnt",
+		"qa_rand_pass",
+		"qa_rand_pts_den",
+		"qa_rand_pts_num",
+		"qa_targ_cnt",
+		"qa_targ_pass",
+		"raw_cnt",
+		"resched_tasks",
+		"touched_intervals",
+		"touched_wis",
+		"tr_att",
+		"tr_conn_att",
+		"tr_conn_iv",
+		"tr_fa_den",
+		"tr_fa_num",
+		"tr_fu_den",
+		"tr_fu_num",
+		"tr_tried_iv",
+		"track_trend",
+		"tried_iv_cnt",
+		"unique_assigned_wis",
+		"unknown_ob_cnt",
+		"verified_cnt",
+		"violated_intervals",
+		"voided_cnt",
+		"waived_cnt",
+		"wall_latencies",
+		"wi_fa_flags",
+	)
+
+	def __init__(self, track_trend: bool = False) -> None:
+		self.track_trend = track_trend
+		self.assigned_iv_cnt = 0
+		self.unique_assigned_wis: set[str] = set()
+		self.assigned_iv_ids: set[str] = set()
+		self.cov_elig_cnt = 0
+		self.cov_ok_cnt = 0
+		self.tried_iv_cnt = 0
+		self.conn_iv_cnt = 0
+		self.dnc_ivs_cnt = 0
+		self.inv_ivs_cnt = 0
+		self.biz_latencies: list[float] = []
+		self.wall_latencies: list[float] = []
+		self.invalid_phone_wis: set[str] = set()
+		self.converted_wis_cand: set[str] = set()
+		self.fa_num = 0
+		self.fa_den = 0
+		self.wi_fa_flags: dict[str, int] = {}
+		self.fu_num = 0
+		self.fu_den = 0
+		self.cb_completed_num = 0
+		self.distinct_fu_tasks: set[str] = set()
+		self.resched_tasks: set[str] = set()
+		self.fc_num = 0
+		self.fc_den = 0
+		self.min_num = 0
+		self.min_den = 0
+		self.overdue_backlog_wis: set[str] = set()
+		self.open_fu_overdue_cnt = 0
+		self.breach_cnt = 0
+		self.waived_cnt = 0
+		self.canceled_validly_cnt = 0
+		self.unknown_ob_cnt = 0
+		self.fallback_ob_wis: set[str] = set()
+		self.fallback_ob_ivs: set[str] = set()
+		self.attempted_cnt = 0
+		self.connected_cnt = 0
+		self.verified_cnt = 0
+		self.disputed_cnt = 0
+		self.complete_cnt = 0
+		self.connected_wis: set[str] = set()
+		self.touched_wis: set[str] = set()
+		self.touched_intervals: set[str] = set()
+		self.raw_cnt = 0
+		self.voided_cnt = 0
+		self.corrected_or_voided_cnt = 0
+		self.violated_intervals: set[str] = set()
+		self.qa_rand_cnt = 0
+		self.qa_rand_pass = 0
+		self.qa_rand_pts_num = 0.0
+		self.qa_rand_pts_den = 0.0
+		self.qa_targ_cnt = 0
+		self.qa_targ_pass = 0
+		if track_trend:
+			self.tr_att: dict[str, int] | None = defaultdict(int)
+			self.tr_conn_att: dict[str, int] | None = defaultdict(int)
+			self.tr_tried_iv: dict[str, int] | None = defaultdict(int)
+			self.tr_conn_iv: dict[str, int] | None = defaultdict(int)
+			self.tr_fa_num: dict[str, int] | None = defaultdict(int)
+			self.tr_fa_den: dict[str, int] | None = defaultdict(int)
+			self.tr_fu_num: dict[str, int] | None = defaultdict(int)
+			self.tr_fu_den: dict[str, int] | None = defaultdict(int)
+		else:
+			self.tr_att = None
+			self.tr_conn_att = None
+			self.tr_tried_iv = None
+			self.tr_conn_iv = None
+			self.tr_fa_num = None
+			self.tr_fa_den = None
+			self.tr_fu_num = None
+			self.tr_fu_den = None
+
+	def add_assigned_iv_header(self, iv_name: str, work_item: str | None) -> None:
+		self.assigned_iv_cnt += 1
+		self.assigned_iv_ids.add(iv_name)
+		if work_item:
+			self.unique_assigned_wis.add(work_item)
+
+	def add_assigned_iv_metrics(
+		self,
+		work_item: str | None,
+		cov_eligible: bool,
+		has_att: bool,
+		has_conn: bool,
+		has_inv: bool,
+		has_dnc: bool,
+		biz_min: float | None,
+		wall_min: float | None,
+		bkey: str | None,
+	) -> None:
+		if cov_eligible:
+			self.cov_elig_cnt += 1
+			if has_att:
+				self.cov_ok_cnt += 1
+		if has_att and not has_inv:
+			self.tried_iv_cnt += 1
+			if has_conn:
+				self.conn_iv_cnt += 1
+			if self.track_trend and bkey is not None:
+				self.tr_tried_iv[bkey] += 1  # type: ignore[index]
+				if has_conn:
+					self.tr_conn_iv[bkey] += 1  # type: ignore[index]
+		if has_dnc:
+			self.dnc_ivs_cnt += 1
+		if has_inv:
+			self.inv_ivs_cnt += 1
+			if work_item:
+				self.invalid_phone_wis.add(work_item)
+		if biz_min is not None:
+			self.biz_latencies.append(biz_min)
+		if wall_min is not None:
+			self.wall_latencies.append(wall_min)
+
+	def add_attempt(
+		self,
+		work_item: str | None,
+		oe: str | None,
+		in_eff_window: bool,
+		in_raw_window: bool,
+		in_cutoff_window: bool,
+		is_voided: bool,
+		has_approved_corr: bool,
+		is_contact_attempt: bool,
+		is_connected: bool,
+		is_verified: bool,
+		is_disputed: bool,
+		complete_ok: bool,
+		is_conv: bool,
+		is_inv: bool,
+		is_dnc_violation: bool,
+		bkey: str | None,
+	) -> None:
+		if in_raw_window:
+			self.raw_cnt += 1
+			if is_voided:
+				self.voided_cnt += 1
+			if has_approved_corr:
+				self.corrected_or_voided_cnt += 1
+		if not is_voided and is_contact_attempt:
+			if in_cutoff_window and work_item:
+				if is_inv:
+					self.invalid_phone_wis.add(work_item)
+				if is_conv:
+					self.converted_wis_cand.add(work_item)
+			if in_eff_window:
+				self.attempted_cnt += 1
+				if is_connected:
+					self.connected_cnt += 1
+					if work_item:
+						self.connected_wis.add(work_item)
+				if is_verified:
+					self.verified_cnt += 1
+				if is_disputed:
+					self.disputed_cnt += 1
+				if complete_ok:
+					self.complete_cnt += 1
+				if work_item:
+					self.touched_wis.add(work_item)
+				if oe:
+					self.touched_intervals.add(oe)
+					if is_dnc_violation:
+						self.violated_intervals.add(oe)
+				if self.track_trend and bkey is not None:
+					self.tr_att[bkey] += 1  # type: ignore[index]
+					if is_connected:
+						self.tr_conn_att[bkey] += 1  # type: ignore[index]
+
+	def add_obligation(
+		self,
+		ob_type: str,
+		work_item: str | None,
+		iv_evt: str | None,
+		followup_task: str | None,
+		resched_seq: int,
+		info_only: bool,
+		as_of_status: str,
+		in_deadline_cohort: bool,
+		in_started_window: bool,
+		is_open_overdue: bool,
+		is_unknown_attr: bool,
+		bkey: str | None,
+	) -> None:
+		if is_open_overdue:
+			if work_item:
+				self.overdue_backlog_wis.add(work_item)
+			if ob_type == "FOLLOWUP":
+				self.open_fu_overdue_cnt += 1
+
+		if ob_type == "FOLLOWUP" and (in_started_window or in_deadline_cohort) and followup_task:
+			self.distinct_fu_tasks.add(followup_task)
+			if in_started_window and resched_seq > 0:
+				self.resched_tasks.add(followup_task)
+
+		if not in_deadline_cohort:
+			return
+
+		if self.assigned_iv_cnt == 0:
+			if work_item:
+				self.fallback_ob_wis.add(work_item)
+			if iv_evt:
+				self.fallback_ob_ivs.add(iv_evt)
+
+		if is_unknown_attr:
+			self.unknown_ob_cnt += 1
+
+		if not info_only and as_of_status in BREACH_SLA_STATUSES:
+			self.breach_cnt += 1
+		if as_of_status == "waived":
+			self.waived_cnt += 1
+		elif as_of_status == "canceled_validly":
+			self.canceled_validly_cnt += 1
+
+		if ob_type == "FIRST_ATTEMPT":
+			if as_of_status in ELIGIBLE_SLA_STATUSES:
+				self.fa_den += 1
+				is_ok = as_of_status == "fulfilled_on_time"
+				if is_ok:
+					self.fa_num += 1
+				self.wi_fa_flags[work_item] = self.wi_fa_flags.get(work_item, 0) | (1 if is_ok else 2)  # type: ignore[index]
+				if self.track_trend and bkey is not None:
+					self.tr_fa_den[bkey] += 1  # type: ignore[index]
+					if is_ok:
+						self.tr_fa_num[bkey] += 1  # type: ignore[index]
+		elif ob_type == "FOLLOWUP":
+			if as_of_status in ELIGIBLE_SLA_STATUSES:
+				self.fu_den += 1
+				is_ok = as_of_status == "fulfilled_on_time"
+				if is_ok:
+					self.fu_num += 1
+					self.cb_completed_num += 1
+				elif as_of_status == "fulfilled_late":
+					self.cb_completed_num += 1
+				if self.track_trend and bkey is not None:
+					self.tr_fu_den[bkey] += 1  # type: ignore[index]
+					if is_ok:
+						self.tr_fu_num[bkey] += 1  # type: ignore[index]
+		elif ob_type == "FIRST_CONNECTED":
+			if as_of_status in ("fulfilled_on_time", "fulfilled_late", "breached_open"):
+				self.fc_den += 1
+				if as_of_status == "fulfilled_on_time":
+					self.fc_num += 1
+		elif ob_type == "MIN_ATTEMPTS":
+			if as_of_status in ELIGIBLE_SLA_STATUSES:
+				self.min_den += 1
+				if as_of_status == "fulfilled_on_time":
+					self.min_num += 1
+
+	def add_qa(self, status: str, cohort_type: str | None, passed: int, pts_ach, max_pts) -> None:
+		if status not in ("published", "approved"):
+			return
+		cohort = cohort_type or "random_sample"
+		if cohort == "random_sample":
+			self.qa_rand_cnt += 1
+			if passed:
+				self.qa_rand_pass += 1
+			self.qa_rand_pts_num += flt(pts_ach)
+			self.qa_rand_pts_den += flt(max_pts)
+		elif cohort == "risk_targeted":
+			self.qa_targ_cnt += 1
+			if passed:
+				self.qa_targ_pass += 1
+
+	def merge_from(self, other: _ScopeAccumulator) -> None:
+		"""Exact additive/set-union merge of a disjoint partition accumulator into `self`."""
+		self.assigned_iv_cnt += other.assigned_iv_cnt
+		if other.unique_assigned_wis:
+			self.unique_assigned_wis |= other.unique_assigned_wis
+		if other.assigned_iv_ids:
+			self.assigned_iv_ids |= other.assigned_iv_ids
+		self.cov_elig_cnt += other.cov_elig_cnt
+		self.cov_ok_cnt += other.cov_ok_cnt
+		self.tried_iv_cnt += other.tried_iv_cnt
+		self.conn_iv_cnt += other.conn_iv_cnt
+		self.dnc_ivs_cnt += other.dnc_ivs_cnt
+		self.inv_ivs_cnt += other.inv_ivs_cnt
+		if other.biz_latencies:
+			self.biz_latencies.extend(other.biz_latencies)
+		if other.wall_latencies:
+			self.wall_latencies.extend(other.wall_latencies)
+		if other.invalid_phone_wis:
+			self.invalid_phone_wis |= other.invalid_phone_wis
+		if other.converted_wis_cand:
+			self.converted_wis_cand |= other.converted_wis_cand
+		self.fa_num += other.fa_num
+		self.fa_den += other.fa_den
+		if other.wi_fa_flags:
+			dst_flags = self.wi_fa_flags
+			for wi_k, flag_v in other.wi_fa_flags.items():
+				dst_flags[wi_k] = dst_flags.get(wi_k, 0) | flag_v
+		self.fu_num += other.fu_num
+		self.fu_den += other.fu_den
+		self.cb_completed_num += other.cb_completed_num
+		if other.distinct_fu_tasks:
+			self.distinct_fu_tasks |= other.distinct_fu_tasks
+		if other.resched_tasks:
+			self.resched_tasks |= other.resched_tasks
+		self.fc_num += other.fc_num
+		self.fc_den += other.fc_den
+		self.min_num += other.min_num
+		self.min_den += other.min_den
+		if other.overdue_backlog_wis:
+			self.overdue_backlog_wis |= other.overdue_backlog_wis
+		self.open_fu_overdue_cnt += other.open_fu_overdue_cnt
+		self.breach_cnt += other.breach_cnt
+		self.waived_cnt += other.waived_cnt
+		self.canceled_validly_cnt += other.canceled_validly_cnt
+		self.unknown_ob_cnt += other.unknown_ob_cnt
+		if other.fallback_ob_wis:
+			self.fallback_ob_wis |= other.fallback_ob_wis
+		if other.fallback_ob_ivs:
+			self.fallback_ob_ivs |= other.fallback_ob_ivs
+		self.attempted_cnt += other.attempted_cnt
+		self.connected_cnt += other.connected_cnt
+		self.verified_cnt += other.verified_cnt
+		self.disputed_cnt += other.disputed_cnt
+		self.complete_cnt += other.complete_cnt
+		if other.connected_wis:
+			self.connected_wis |= other.connected_wis
+		if other.touched_wis:
+			self.touched_wis |= other.touched_wis
+		if other.touched_intervals:
+			self.touched_intervals |= other.touched_intervals
+		self.raw_cnt += other.raw_cnt
+		self.voided_cnt += other.voided_cnt
+		self.corrected_or_voided_cnt += other.corrected_or_voided_cnt
+		if other.violated_intervals:
+			self.violated_intervals |= other.violated_intervals
+		self.qa_rand_cnt += other.qa_rand_cnt
+		self.qa_rand_pass += other.qa_rand_pass
+		self.qa_rand_pts_num += other.qa_rand_pts_num
+		self.qa_rand_pts_den += other.qa_rand_pts_den
+		self.qa_targ_cnt += other.qa_targ_cnt
+		self.qa_targ_pass += other.qa_targ_pass
+		if self.track_trend and other.track_trend:
+			for dst_map, src_map in (
+				(self.tr_att, other.tr_att),
+				(self.tr_conn_att, other.tr_conn_att),
+				(self.tr_tried_iv, other.tr_tried_iv),
+				(self.tr_conn_iv, other.tr_conn_iv),
+				(self.tr_fa_num, other.tr_fa_num),
+				(self.tr_fa_den, other.tr_fa_den),
+				(self.tr_fu_num, other.tr_fu_num),
+				(self.tr_fu_den, other.tr_fu_den),
+			):
+				if src_map:
+					for k, v in src_map.items():
+						dst_map[k] += v  # type: ignore[index]
+
+	def build_trend(self, trend_keys: list[str]) -> list[dict]:
+		if not self.track_trend:
+			return []
+		tr_att = self.tr_att
+		tr_conn_att = self.tr_conn_att
+		tr_tried_iv = self.tr_tried_iv
+		tr_conn_iv = self.tr_conn_iv
+		tr_fa_num = self.tr_fa_num
+		tr_fa_den = self.tr_fa_den
+		tr_fu_num = self.tr_fu_num
+		tr_fu_den = self.tr_fu_den
+		series: list[dict] = []
+		for k in trend_keys:
+			fa_d = tr_fa_den[k]  # type: ignore[index]
+			fu_d = tr_fu_den[k]  # type: ignore[index]
+			att_c = tr_att[k]  # type: ignore[index]
+			conn_att_c = tr_conn_att[k]  # type: ignore[index]
+			tried_iv_c = tr_tried_iv[k]  # type: ignore[index]
+			conn_iv_c = tr_conn_iv[k]  # type: ignore[index]
+			fa_rate = (
+				round_half_up_2(Decimal(tr_fa_num[k] * 100) / Decimal(fa_d))  # type: ignore[index]
+				if fa_d > 0
+				else None
+			)
+			fu_rate = (
+				round_half_up_2(Decimal(tr_fu_num[k] * 100) / Decimal(fu_d))  # type: ignore[index]
+				if fu_d > 0
+				else None
+			)
+			conn_rate = (
+				round_half_up_2(Decimal(conn_iv_c * 100) / Decimal(tried_iv_c)) if tried_iv_c > 0 else None
+			)
+			series.append(
+				{
+					"bucket": k,
+					"contact_attempts": att_c,
+					"connected_attempts": conn_att_c,
+					"tried_intervals": tried_iv_c,
+					"connected_intervals": conn_iv_c,
+					"connected_rate": conn_rate,
+					"first_attempt_sla_rate": fa_rate,
+					"first_touch_on_time_rate": fa_rate,
+					"followup_sla_rate": fu_rate,
+					"followup_on_time_rate": fu_rate,
+				}
+			)
+		return series
+
+	def finalize(
+		self,
+		*,
+		scope_type: str,
+		scope_id: str,
+		scope_label: str,
+		policy_cfg: dict,
+		qa_enabled: bool,
+		min_attempts_enabled: bool,
+		unknown_team_exclusions: int = 0,
+		parent_team_id: str = "",
+		parent_team_label: str = "",
+		team_filter: str = "",
+		active_staff_count: int = 0,
+		lead_source_label: str = "",
+		trend_keys: list[str] | None = None,
+	) -> dict:
+		assigned_intervals_metric = make_count_metric("ASSIGNED_INTERVALS", self.assigned_iv_cnt)
+		unique_assigned_items_metric = make_count_metric(
+			"UNIQUE_ASSIGNED_ITEMS", len(self.unique_assigned_wis)
+		)
+		eligible_coverage = make_rate_metric("ELIGIBLE_COVERAGE", self.cov_ok_cnt, self.cov_elig_cnt)
+		first_attempt_sla = make_rate_metric("FIRST_ATTEMPT_SLA_RATE", self.fa_num, self.fa_den)
+
+		wi_fa_den = len(self.wi_fa_flags)
+		wi_fa_num = sum(1 for f in self.wi_fa_flags.values() if f == 1)
+		wi_first_attempt_sla = make_rate_metric("WORK_ITEM_FIRST_ATTEMPT_SLA_RATE", wi_fa_num, wi_fa_den)
+
+		followup_sla = make_rate_metric("FOLLOWUP_SLA_RATE", self.fu_num, self.fu_den)
+		callback_completion = make_rate_metric("CALLBACK_COMPLETION_RATE", self.cb_completed_num, self.fu_den)
+		reschedule_rate = make_rate_metric(
+			"RESCHEDULE_RATE", len(self.resched_tasks), len(self.distinct_fu_tasks)
+		)
+
+		first_connected_rate = make_rate_metric(
+			"FIRST_CONNECTED_TRACKING_RATE",
+			self.fc_num,
+			self.fc_den,
+			informational_only=True,
+		)
+		min_attempts_rate = make_rate_metric(
+			"MIN_ATTEMPTS_COMPLIANCE_RATE",
+			self.min_num,
+			self.min_den,
+			disabled=(not min_attempts_enabled and self.min_den == 0),
+			disabled_reason="policy_disabled_or_no_eligible_records",
+		)
+
+		self_reported_cnt = max(self.attempted_cnt - self.verified_cnt - self.disputed_cnt, 0)
+		attempt_breakdown = {
+			"attempted": self.attempted_cnt,
+			"connected": self.connected_cnt,
+			"self_reported": self_reported_cnt,
+			"verified": self.verified_cnt,
+			"disputed": self.disputed_cnt,
+		}
+		contact_attempt_metric = make_count_metric(
+			"CONTACT_ATTEMPT_COUNT",
+			self.attempted_cnt,
+			attempt_breakdown=attempt_breakdown,
+		)
+		connected_attempt_metric = make_count_metric("CONNECTED_ATTEMPT_COUNT", self.connected_cnt)
+		verification_rate = make_rate_metric("VERIFICATION_RATE", self.verified_cnt, self.attempted_cnt)
+		connected_items_metric = make_count_metric("CONNECTED_ITEMS", len(self.connected_wis))
+		connected_rate = make_rate_metric("CONNECTED_RATE", self.conn_iv_cnt, self.tried_iv_cnt)
+		work_items_touched_metric = make_count_metric(
+			"WORK_ITEMS_TOUCHED",
+			len(self.touched_wis),
+			intervals_touched=len(self.touched_intervals),
+		)
+
+		conv_elig_wis = self.unique_assigned_wis - self.invalid_phone_wis
+		converted_wis_in_scope = self.converted_wis_cand & conv_elig_wis
+		conversion_rate = make_rate_metric("CONVERSION_RATE", len(converted_wis_in_scope), len(conv_elig_wis))
+
+		valid_outcome_logging = make_rate_metric(
+			"VALID_OUTCOME_LOGGING_RATE", self.complete_cnt, self.attempted_cnt
+		)
+		correction_rate = make_rate_metric("CORRECTION_RATE", self.corrected_or_voided_cnt, self.raw_cnt)
+		void_attempt_rate = make_rate_metric("VOID_ATTEMPT_RATE", self.voided_cnt, self.raw_cnt)
+
+		eval_interval_ids = self.assigned_iv_ids | self.touched_intervals
+		dnc_den = len(eval_interval_ids)
+		dnc_num = len(eval_interval_ids - self.violated_intervals) if self.violated_intervals else dnc_den
+		dnc_compliance = make_rate_metric("DNC_COMPLIANCE_RATE", dnc_num, dnc_den)
+
+		overdue_backlog_metric = make_count_metric("OVERDUE_BACKLOG", len(self.overdue_backlog_wis))
+		open_followups_overdue_metric = make_count_metric("OPEN_FOLLOWUPS_OVERDUE", self.open_fu_overdue_cnt)
+		breach_count_metric = make_count_metric("SLA_BREACH_COUNT", self.breach_cnt)
+		sla_waiver_count_metric = make_count_metric("SLA_WAIVER_COUNT", self.waived_cnt)
+
+		self.biz_latencies.sort()
+		self.wall_latencies.sort()
+		lat_sample_cnt = len(self.biz_latencies)
+		lat_untouched_cnt = max(self.assigned_iv_cnt - lat_sample_cnt, 0)
+		biz_p50 = _percentile_sorted(self.biz_latencies, 50.0)
+		biz_p90 = _percentile_sorted(self.biz_latencies, 90.0)
+		wall_p50 = _percentile_sorted(self.wall_latencies, 50.0)
+		wall_p90 = _percentile_sorted(self.wall_latencies, 90.0)
+
+		latency_p50_metric = make_duration_metric(
+			"FIRST_ATTEMPT_LATENCY_P50_MINUTES",
+			biz_p50,
+			lat_sample_cnt,
+			wall_minutes=wall_p50,
+			pending_or_untouched_count=lat_untouched_cnt,
+		)
+		latency_p90_metric = make_duration_metric(
+			"FIRST_ATTEMPT_LATENCY_P90_MINUTES",
+			biz_p90,
+			lat_sample_cnt,
+			wall_minutes=wall_p90,
+			pending_or_untouched_count=lat_untouched_cnt,
+		)
+
+		min_qa_samples = max(cint(policy_cfg.get("min_qa_sample_size", 5)), 1)
+		qa_cohort_breakdown = {
+			"random_sample": {
+				"count": self.qa_rand_cnt,
+				"passed": self.qa_rand_pass,
+			},
+			"risk_targeted": {
+				"count": self.qa_targ_cnt,
+				"passed": self.qa_targ_pass,
+			},
+		}
+
+		if not qa_enabled:
+			qa_pass = make_rate_metric(
+				"QA_PASS_RATE",
+				0,
+				0,
+				disabled=True,
+				disabled_reason="qa_disabled_by_policy",
+			)
+			qa_pass["sample_count"] = 0
+			qa_pass["targeted_sample_count"] = 0
+		elif self.qa_rand_cnt == 0:
+			qa_pass = make_rate_metric("QA_PASS_RATE", 0, 0)
+			qa_pass["sample_count"] = 0
+			qa_pass["targeted_sample_count"] = self.qa_targ_cnt
+		else:
+			pts_num = round(self.qa_rand_pts_num, 2)
+			pts_den = round(self.qa_rand_pts_den, 2)
+			qa_pass = make_rate_metric("QA_PASS_RATE", self.qa_rand_pass, self.qa_rand_cnt)
+			qa_pass["sample_count"] = self.qa_rand_cnt
+			qa_pass["targeted_sample_count"] = self.qa_targ_cnt
+			qa_pass["targeted_passed_count"] = self.qa_targ_pass
+			qa_pass["below_min_sample_for_score"] = self.qa_rand_cnt < min_qa_samples
+			qa_pass["qa_points_numerator"] = pts_num
+			qa_pass["qa_points_denominator"] = pts_den
+			qa_pass["qa_points_rate"] = (
+				round_half_up_2((Decimal(str(pts_num)) * Decimal("100")) / Decimal(str(pts_den)))
+				if pts_den > 0
+				else None
+			)
+
+		eligible_events_total = self.fa_den + self.cov_elig_cnt + self.attempted_cnt + self.fu_den
+		process_score, score_components = compute_process_score_from_components(
+			first_attempt_sla=first_attempt_sla,
+			eligible_coverage=eligible_coverage,
+			data_hygiene=valid_outcome_logging,
+			followup_sla=followup_sla,
+			qa_pass_rate=qa_pass,
+			qa_enabled=qa_enabled,
+			qa_sample_count=self.qa_rand_cnt,
+			eligible_events_total=eligible_events_total,
+			policy_cfg=policy_cfg,
+		)
+
+		exclusion_counts = {
+			"historical_attribution_unknown": int(unknown_team_exclusions),
+			"waived_obligations": int(self.waived_cnt),
+			"canceled_validly_obligations": int(self.canceled_validly_cnt),
+			"canceled_validly_dnc": int(self.dnc_ivs_cnt),
+			"do_not_contact": int(self.dnc_ivs_cnt),
+			"invalid_phone": int(self.inv_ivs_cnt),
+			"voided_attempts": int(self.voided_cnt),
+		}
+
+		metrics_map = {
+			"ASSIGNED_INTERVALS": assigned_intervals_metric,
+			"UNIQUE_ASSIGNED_ITEMS": unique_assigned_items_metric,
+			"ELIGIBLE_COVERAGE": eligible_coverage,
+			"WORK_ITEM_FIRST_ATTEMPT_SLA_RATE": wi_first_attempt_sla,
+			"FIRST_ATTEMPT_SLA_RATE": first_attempt_sla,
+			"FOLLOWUP_SLA_RATE": followup_sla,
+			"FIRST_CONNECTED_TRACKING_RATE": first_connected_rate,
+			"MIN_ATTEMPTS_COMPLIANCE_RATE": min_attempts_rate,
+			"CONTACT_ATTEMPT_COUNT": contact_attempt_metric,
+			"CONNECTED_ATTEMPT_COUNT": connected_attempt_metric,
+			"CONNECTED_ITEMS": connected_items_metric,
+			"CONNECTED_RATE": connected_rate,
+			"WORK_ITEMS_TOUCHED": work_items_touched_metric,
+			"VALID_OUTCOME_LOGGING_RATE": valid_outcome_logging,
+			"VERIFICATION_RATE": verification_rate,
+			"CONVERSION_RATE": conversion_rate,
+			"CORRECTION_RATE": correction_rate,
+			"VOID_ATTEMPT_RATE": void_attempt_rate,
+			"CALLBACK_COMPLETION_RATE": callback_completion,
+			"RESCHEDULE_RATE": reschedule_rate,
+			"DNC_COMPLIANCE_RATE": dnc_compliance,
+			"OVERDUE_BACKLOG": overdue_backlog_metric,
+			"OPEN_FOLLOWUPS_OVERDUE": open_followups_overdue_metric,
+			"SLA_BREACH_COUNT": breach_count_metric,
+			"SLA_WAIVER_COUNT": sla_waiver_count_metric,
+			"FIRST_ATTEMPT_LATENCY_P50_MINUTES": latency_p50_metric,
+			"FIRST_ATTEMPT_LATENCY_P90_MINUTES": latency_p90_metric,
+			"QA_PASS_RATE": qa_pass,
+			"PROCESS_SCORE": process_score,
+		}
+
+		if self.assigned_iv_cnt > 0:
+			distinct_wi_count = len(self.unique_assigned_wis)
+			intervals_count = self.assigned_iv_cnt
+		else:
+			distinct_wi_count = len(self.fallback_ob_wis | self.touched_wis)
+			intervals_count = len(self.fallback_ob_ivs | self.touched_intervals)
+
+		return {
+			"scope_type": scope_type,
+			"scope_id": scope_id,
+			"scope_label": scope_label,
+			"team_filter": team_filter,
+			"parent_team_id": parent_team_id,
+			"parent_team_label": parent_team_label,
+			"lead_source": lead_source_label,
+			"active_staff_count": active_staff_count,
+			"distinct_work_items": distinct_wi_count,
+			"ownership_intervals_count": intervals_count,
+			"work_items_touched": len(self.touched_wis),
+			"contact_attempt_count": self.attempted_cnt,
+			"connected_attempt_count": self.connected_cnt,
+			"process_score_status": process_score["status"],
+			"process_score_sort": (
+				float(process_score["value"]) if process_score["value"] is not None else -1.0
+			),
+			"metrics": metrics_map,
+			"score_components": score_components,
+			"attempt_breakdown": attempt_breakdown,
+			"qa_cohort_breakdown": qa_cohort_breakdown,
+			"exclusion_counts": exclusion_counts,
+			"trend_series": self.build_trend(trend_keys or []) if self.track_trend else [],
+		}
+
+
 def compute_period_snapshots(
 	period: PeriodSpec,
 	as_of: datetime | str | None = None,
@@ -2177,326 +2929,1438 @@ def compute_period_snapshots(
 	campaign_filter: str = "",
 	lead_source_filter: str = "",
 ) -> dict:
-	"""Compute all (`company`, `team`, `employee`, `employee_team`, `campaign`) snapshots and verify reconciliation."""
-	ds = load_period_raw_dataset(
-		period,
-		as_of=as_of,
-		campaign_filter=campaign_filter,
-		lead_source_filter=lead_source_filter,
-	)
-	attempts = ds["attempts"]
-	obligations = ds["obligations"]
-	intervals = ds["intervals"]
-	qa_reviews = ds["qa_reviews"]
-	dnc_map = ds["dnc_since_by_lead"]
-	pol_cfg = ds["policy_cfg"]
-	qa_on = ds["qa_enabled"]
-	min_on = ds["min_attempts_enabled"]
-	team_labels = ds["team_labels"]
-	staff_counts = ds["active_staff_by_team"]
-	user_primary_team = ds["user_primary_team"]
-	camp_titles = ds["campaign_titles"]
-	camp_sources = ds["campaign_lead_sources"]
-	user_labels = ds["user_labels"]
-	unattributed_wi_cnt = int(ds.get("unattributed_work_items_count", 0))
+	"""Compute all (`company`, `team`, `employee`, `employee_team`, `campaign`) snapshots and verify reconciliation.
 
-	unknown_ob_cnt = sum(
-		1
-		for ob in obligations
-		if ob["in_deadline_cohort"] and ob["resolved_attribution"] == UNKNOWN_HISTORICAL
+	Streams tuple rows in a single pass across all 5 scope dimensions (`_ScopeAccumulator`) to eliminate
+	intermediate dict explosions and repeated full-dataset passes while preserving exact `cskh-metrics-v2`
+	semantics and P3 §9.5 reconciliation invariants.
+	"""
+	from crm_cskh.services.p3_flags import is_qa_enabled as resolve_is_qa_enabled
+	from crm_cskh.services.policies import resolve_effective_policy
+
+	as_of_dt = _fast_dt(as_of or now_datetime())
+	start_dt = period.start_dt
+	end_dt_excl = period.end_dt_exclusive
+	cutoff_dt = min(end_dt_excl, as_of_dt)
+
+	policy_cfg = _load_effective_global_policy_cfg()
+	qa_on = bool(resolve_is_qa_enabled(policy_cfg=policy_cfg))
+	min_attempts_enabled = bool(cint(policy_cfg.get("min_attempts_enabled", 0)))
+	min_on = min_attempts_enabled or bool(
+		frappe.db.exists("CSKH Policy", {"enabled": 1, "min_attempts_enabled": 1})
+		if frappe.db.has_column("CSKH Policy", "min_attempts_enabled")
+		else False
 	)
-	unknown_iv_cnt = sum(
-		1
-		for iv in intervals
-		if iv.get("in_assigned_window") and iv["resolved_attribution"] == UNKNOWN_HISTORICAL
+
+	use_monthly, trend_keys, date_to_bkey = _build_period_trend_lookup(period)
+
+	def _bkey(dt_val: datetime) -> str:
+		d = dt_val.date()
+		hit = date_to_bkey.get(d)
+		if hit is not None:
+			return hit
+		return f"{d.year:04d}-{d.month:02d}" if use_monthly else d.isoformat()
+
+	# Preload hierarchy team labels & membership history
+	team_labels: dict[str, str] = {}
+	active_staff_by_team: dict[str, set[str]] = defaultdict(set)
+	user_primary_team: dict[str, str] = {}
+	if frappe.db.table_exists("CRM Sales Hierarchy"):
+		h_fields = ["name", "user", "reports_to", "is_group"]
+		if frappe.db.has_column("CRM Sales Hierarchy", "full_name"):
+			h_fields.append("full_name")
+		h_rows = frappe.db.get_all("CRM Sales Hierarchy", fields=h_fields)
+		by_node = {r.name: r for r in h_rows}
+		for r in h_rows:
+			if int(r.is_group or 0) or not r.reports_to:
+				label = (
+					r.get("full_name")
+					or (frappe.db.get_value("User", r.user, "full_name") if r.user else None)
+					or r.user
+					or r.name
+				)
+				team_labels[r.name] = str(label)
+				if r.user:
+					user_primary_team[r.user] = r.name
+			elif r.reports_to:
+				parent = by_node.get(r.reports_to)
+				if parent and r.reports_to not in team_labels:
+					p_label = (
+						parent.get("full_name")
+						or (frappe.db.get_value("User", parent.user, "full_name") if parent.user else None)
+						or parent.user
+						or r.reports_to
+					)
+					team_labels[r.reports_to] = str(p_label)
+				if r.user:
+					active_staff_by_team[r.reports_to].add(r.user)
+					user_primary_team[r.user] = r.reports_to
+	staff_counts = {k: len(v) for k, v in active_staff_by_team.items()}
+
+	membership_by_user: dict[str, list[tuple[datetime, datetime | None, str, str]]] = defaultdict(list)
+	if frappe.db.table_exists("CSKH Team Membership History"):
+		tmh_rows = frappe.db.sql(
+			"""
+			select user, team_node, team_name_snapshot, effective_from, effective_to
+			from `tabCSKH Team Membership History`
+			order by effective_from desc, creation desc
+			""",
+			as_dict=False,
+		)
+		for m_user, m_team_node, m_snap, m_from, m_to in tmh_rows:
+			ef_from = _fast_dt(m_from)
+			ef_to = _fast_dt(m_to) if m_to else None
+			membership_by_user[m_user].append((ef_from, ef_to, m_team_node, m_snap or m_team_node))
+			if m_team_node and m_snap:
+				cur_lbl = team_labels.get(m_team_node, "")
+				if not cur_lbl or cur_lbl == m_team_node or "@" in cur_lbl:
+					team_labels[m_team_node] = str(m_snap)
+
+	def _fast_team_as_of(user: str | None, dt_val: datetime) -> tuple[str | None, str]:
+		if not user:
+			return None, UNKNOWN_HISTORICAL
+		for ef_from, ef_to, tnode, _ in membership_by_user.get(user, ()):
+			if ef_from <= dt_val and (ef_to is None or dt_val < ef_to):
+				return tnode, AUTHORITATIVE
+		return resolve_team_for_user_at(user, dt_val, allow_live_capture_for_current_tx=False)
+
+	# Empty-window fast path (`as_of < start_dt`)
+	if as_of_dt < start_dt:
+		empty_snapshots: list[dict] = []
+		empty_snapshots.append(
+			_ScopeAccumulator(track_trend=True).finalize(
+				scope_type="company",
+				scope_id=COMPANY_SCOPE_ID,
+				scope_label=COMPANY_SCOPE_LABEL,
+				policy_cfg=policy_cfg,
+				qa_enabled=qa_on,
+				min_attempts_enabled=min_on,
+				trend_keys=trend_keys,
+			)
+		)
+		for tid in sorted(team_labels.keys()):
+			empty_snapshots.append(
+				_ScopeAccumulator(track_trend=True).finalize(
+					scope_type="team",
+					scope_id=tid,
+					scope_label=team_labels.get(tid, tid),
+					policy_cfg=policy_cfg,
+					qa_enabled=qa_on,
+					min_attempts_enabled=min_on,
+					active_staff_count=staff_counts.get(tid, 0),
+					trend_keys=trend_keys,
+				)
+			)
+		for uid in sorted(user_primary_team.keys()):
+			emp_team = user_primary_team.get(uid, "")
+			empty_snapshots.append(
+				_ScopeAccumulator(track_trend=False).finalize(
+					scope_type="employee",
+					scope_id=uid,
+					scope_label=uid,
+					policy_cfg=policy_cfg,
+					qa_enabled=qa_on,
+					min_attempts_enabled=min_on,
+					parent_team_id=emp_team,
+					parent_team_label=team_labels.get(emp_team, emp_team) if emp_team else "",
+				)
+			)
+		for uid, tid in sorted((u, t) for u, t in user_primary_team.items() if u and t):
+			empty_snapshots.append(
+				_ScopeAccumulator(track_trend=False).finalize(
+					scope_type="employee_team",
+					scope_id=uid,
+					scope_label=uid,
+					policy_cfg=policy_cfg,
+					qa_enabled=qa_on,
+					min_attempts_enabled=min_on,
+					parent_team_id=tid,
+					parent_team_label=team_labels.get(tid, tid),
+					team_filter=tid,
+				)
+			)
+		if campaign_filter:
+			empty_snapshots.append(
+				_ScopeAccumulator(track_trend=True).finalize(
+					scope_type="campaign",
+					scope_id=campaign_filter,
+					scope_label=campaign_filter,
+					policy_cfg=policy_cfg,
+					qa_enabled=qa_on,
+					min_attempts_enabled=min_on,
+					trend_keys=trend_keys,
+				)
+			)
+		reconciliation = verify_snapshot_reconciliation({"qa_enabled": qa_on}, empty_snapshots)
+		return {
+			"period": period,
+			"as_of": as_of_dt,
+			"source_watermark": None,
+			"metric_version": METRIC_VERSION,
+			"qa_enabled": qa_on,
+			"campaign_filter": campaign_filter or "",
+			"snapshots": empty_snapshots,
+			"reconciliation": reconciliation,
+		}
+
+	lead_src_col = _lead_source_column()
+	src_filter_clean = (lead_source_filter or "").strip()
+
+	def _lead_src_subclause(lead_expr: str) -> tuple[str, tuple]:
+		if not src_filter_clean:
+			return "", ()
+		if not lead_src_col:
+			return " and 1 = 0", ()
+		return (
+			f" and {lead_expr} in (select name from `tabCRM Lead` where `{lead_src_col}` = %s)",
+			(src_filter_clean,),
+		)
+
+	camp_clause = " and campaign = %s" if campaign_filter else ""
+	camp_params = (campaign_filter,) if campaign_filter else ()
+
+	# Preload Outcome Code metadata & Campaign titles/conversion overrides
+	valid_outcome_codes: set[str] = set()
+	requires_note_codes: set[str] = set()
+	conversion_outcome_codes_global: set[str] = {"converted"}
+	invalid_phone_codes_global: set[str] = {"wrong_number"}
+	if frappe.db.table_exists("CSKH Outcome Code"):
+		oc_fields = ["name", "code", "requires_note"]
+		for opt_col in ("is_conversion", "is_invalid_phone"):
+			if frappe.db.has_column("CSKH Outcome Code", opt_col):
+				oc_fields.append(opt_col)
+		for oc in frappe.db.get_all("CSKH Outcome Code", fields=oc_fields):
+			c_key = str(oc.code or oc.name)
+			valid_outcome_codes.add(c_key)
+			if cint(oc.requires_note):
+				requires_note_codes.add(c_key)
+			if cint(oc.get("is_conversion")):
+				conversion_outcome_codes_global.add(c_key.lower())
+			if cint(oc.get("is_invalid_phone")):
+				invalid_phone_codes_global.add(c_key.lower())
+
+	campaign_conversion_map: dict[str, set[str]] = {}
+	all_camp_titles_cache: dict[str, str] = {}
+	campaign_policy_map: dict[str, dict] = {}
+	campaign_calendar_map: dict[str, WorkingCalendarSpec | None] = {}
+	default_calendar: WorkingCalendarSpec | None = None
+	try:
+		default_calendar = resolve_working_calendar(policy_cfg.get("working_calendar"))
+	except Exception:
+		default_calendar = None
+
+	if frappe.db.table_exists("CSKH Campaign"):
+		c_fields = ["name", "title", "code"]
+		if frappe.db.has_column("CSKH Campaign", "conversion_outcome_codes"):
+			c_fields.append("conversion_outcome_codes")
+		for cr in frappe.db.get_all("CSKH Campaign", fields=c_fields):
+			all_camp_titles_cache[cr.name] = str(cr.title or cr.code or cr.name)
+			raw_conv = str(cr.get("conversion_outcome_codes") or "").strip()
+			if raw_conv:
+				campaign_conversion_map[cr.name] = {
+					x.strip().lower() for x in raw_conv.split(",") if x.strip()
+				} | conversion_outcome_codes_global
+
+	def _campaign_cal_and_min_exp(camp_id: str | None) -> tuple[WorkingCalendarSpec | None, int]:
+		key = camp_id or ""
+		if key not in campaign_policy_map:
+			try:
+				cpol = resolve_effective_policy(campaign=camp_id) if camp_id else policy_cfg
+			except Exception:
+				cpol = policy_cfg
+			campaign_policy_map[key] = cpol
+			cal_code = cpol.get("working_calendar") or policy_cfg.get("working_calendar")
+			try:
+				campaign_calendar_map[key] = (
+					resolve_working_calendar(cal_code) if cal_code else default_calendar
+				)
+			except Exception:
+				campaign_calendar_map[key] = default_calendar
+		cpol = campaign_policy_map[key]
+		min_exp = max(cint(cpol.get("min_exposure_business_minutes", 60)), 0)
+		return campaign_calendar_map[key], min_exp
+
+	# Accumulators across disjoint partitions (`team` merges into `company`; `employee_team` + `emp_unattr` merges into `employee`)
+	team_accs: dict[str, _ScopeAccumulator] = {}
+	emp_team_accs: dict[tuple[str, str], _ScopeAccumulator] = {}
+	emp_unattr_accs: dict[str, _ScopeAccumulator] = {}
+	emp_seen_ids: set[str] = set()
+	camp_accs: dict[str, _ScopeAccumulator] = {}
+
+	def _get_team_acc(tid: str) -> _ScopeAccumulator:
+		acc = team_accs.get(tid)
+		if acc is None:
+			acc = _ScopeAccumulator(track_trend=True)
+			team_accs[tid] = acc
+		return acc
+
+	def _get_emp_unattr_acc(uid: str) -> _ScopeAccumulator:
+		acc = emp_unattr_accs.get(uid)
+		if acc is None:
+			acc = _ScopeAccumulator(track_trend=False)
+			emp_unattr_accs[uid] = acc
+		return acc
+
+	def _get_emp_team_acc(pair: tuple[str, str]) -> _ScopeAccumulator:
+		acc = emp_team_accs.get(pair)
+		if acc is None:
+			acc = _ScopeAccumulator(track_trend=False)
+			emp_team_accs[pair] = acc
+		return acc
+
+	def _get_camp_acc(cid: str) -> _ScopeAccumulator:
+		acc = camp_accs.get(cid)
+		if acc is None:
+			acc = _ScopeAccumulator(track_trend=True)
+			camp_accs[cid] = acc
+		return acc
+
+	watermark: datetime | None = None
+	has_unattr_team_row = False
+	unknown_iv_cnt = 0
+	unknown_att_cnt = 0
+	unknown_ob_cnt = 0
+	emp_last_iv_team: dict[str, str] = {}
+	emp_last_ob_team: dict[str, str] = {}
+
+	# Phase 1: Bulk query `CSKH Assignment History` intervals as tuples
+	has_team_col = frappe.db.has_column("CSKH Assignment History", "team_at_assignment")
+	team_sel = (
+		"ah.team_at_assignment, ah.attribution_status"
+		if has_team_col
+		else "null as team_at_assignment, null as attribution_status"
 	)
-	unknown_att_cnt = sum(
-		1
-		for a in attempts
-		if a["in_effective_window"] and not a["is_voided"] and a["resolved_attribution"] == UNKNOWN_HISTORICAL
+	wi_camp_clause = " and wi.campaign = %s" if campaign_filter else ""
+	wi_src_clause, wi_src_params = _lead_src_subclause("wi.lead")
+
+	iv_rows = frappe.db.sql(
+		f"""
+		select ah.name, ah.work_item, ah.to_user, ah.event_at,
+		       ah.ownership_start, ah.ownership_end,
+		       {team_sel}, wi.campaign, wi.lead
+		from `tabCSKH Assignment History` ah
+		inner join `tabCSKH Work Item` wi on wi.name = ah.work_item
+		where ah.action in ('assign', 'reassign', 'reopen')
+		  and coalesce(ah.ownership_start, ah.event_at) <= %s
+		  and (
+		        ah.ownership_end is null
+		     or ah.ownership_end >= %s
+		      ){wi_camp_clause}{wi_src_clause}
+		order by coalesce(ah.ownership_start, ah.event_at) asc, ah.name asc
+		""",
+		(as_of_dt, start_dt, *camp_params, *wi_src_params),
+		as_dict=False,
 	)
+
+	hist_team_map: dict[str, tuple[str | None, str]] = {}
+	# iv_meta_by_id[iv_name] = (iv_end_dt, is_open_as_of, to_user)
+	iv_meta_by_id: dict[str, tuple[datetime | None, bool, str | None]] = {}
+	# assigned_iv_list entries: (iv_name, work_item, to_user, iv_start, iv_end, t_node, a_stat, camp, bkey)
+	assigned_iv_list: list[
+		tuple[str, str | None, str | None, datetime, datetime | None, str | None, str, str | None, str]
+	] = []
+	assigned_iv_id_set: set[str] = set()
+	for (
+		iv_name,
+		iv_wi,
+		iv_to_user,
+		iv_event_at,
+		iv_own_start,
+		iv_own_end,
+		iv_team_raw,
+		iv_attr_raw,
+		iv_camp,
+		_iv_lead,
+	) in iv_rows:
+		iv_start = _fast_dt(iv_own_start or iv_event_at)
+		iv_end = _fast_dt(iv_own_end) if iv_own_end else None
+		if iv_attr_raw:
+			t_node, a_stat = iv_team_raw, str(iv_attr_raw)
+		else:
+			t_node, a_stat = _fast_team_as_of(iv_to_user, iv_start)
+		in_assigned = start_dt <= iv_start < end_dt_excl and iv_start <= as_of_dt
+		is_open_as_of = iv_start <= as_of_dt and (iv_end is None or iv_end > as_of_dt)
+
+		hist_team_map[iv_name] = (t_node, a_stat)
+		iv_meta_by_id[iv_name] = (iv_end, is_open_as_of, iv_to_user)
+
+		if iv_event_at:
+			ev_dt = _fast_dt(iv_event_at)
+			if ev_dt <= as_of_dt and (watermark is None or ev_dt > watermark):
+				watermark = ev_dt
+
+		is_auth_team = bool(t_node and a_stat == AUTHORITATIVE)
+		tk = t_node if is_auth_team else UNATTRIBUTED_TEAM_ID
+		if tk == UNATTRIBUTED_TEAM_ID:
+			has_unattr_team_row = True
+		t_acc = _get_team_acc(tk)
+
+		e_slice_acc = None
+		if iv_to_user:
+			emp_seen_ids.add(iv_to_user)
+			if is_auth_team:
+				emp_last_iv_team[iv_to_user] = t_node  # type: ignore[assignment]
+				e_slice_acc = _get_emp_team_acc((iv_to_user, t_node))  # type: ignore[arg-type]
+			else:
+				e_slice_acc = _get_emp_unattr_acc(iv_to_user)
+		c_acc = _get_camp_acc(iv_camp) if iv_camp else None
+
+		if in_assigned:
+			if a_stat == UNKNOWN_HISTORICAL:
+				unknown_iv_cnt += 1
+			assigned_iv_id_set.add(iv_name)
+			bkey = _bkey(iv_start)
+			assigned_iv_list.append(
+				(iv_name, iv_wi, iv_to_user, iv_start, iv_end, t_node, a_stat, iv_camp, bkey)
+			)
+			t_acc.add_assigned_iv_header(iv_name, iv_wi)
+			if e_slice_acc is not None:
+				e_slice_acc.add_assigned_iv_header(iv_name, iv_wi)
+			if c_acc is not None:
+				c_acc.add_assigned_iv_header(iv_name, iv_wi)
+	iv_rows = []
+
+	unattributed_wi_cnt = 0
+	if frappe.db.table_exists("CSKH Work Item"):
+		unattributed_wi_cnt = int(
+			frappe.db.sql(
+				f"""
+				select count(*)
+				from `tabCSKH Work Item` wi
+				where wi.status != 'queued'
+				  and wi.creation < %s
+				  and wi.creation <= %s
+				  and not exists (
+				      select 1 from `tabCSKH Assignment History` ah
+				      where ah.work_item = wi.name and ah.action in ('assign', 'reassign', 'reopen')
+				  ){wi_camp_clause}{wi_src_clause}
+				""",
+				(end_dt_excl, as_of_dt, *camp_params, *wi_src_params),
+			)[0][0]
+			or 0
+		)
+
+	# Phase 2: Bulk query `CSKH SLA Obligation` as tuples
+	obligations_raw: list[tuple] = []
+	if frappe.db.table_exists("CSKH SLA Obligation"):
+		ob_src_clause, ob_src_params = _lead_src_subclause("lead")
+		obligations_raw = list(
+			frappe.db.sql(
+				f"""
+				select name, obligation_type, work_item, lead, campaign, interval_event, owner_user,
+				       team_at_obligation, attribution_status, followup_task, status, informational_only,
+				       reschedule_seq, started_at, effective_due_at,
+				       is_paused, paused_at, fulfilled_at, fulfilled_by_attempt, closed_at,
+				       waived_at
+				from `tabCSKH SLA Obligation`
+				where started_at <= %s
+				  and (
+				        (effective_due_at >= %s and effective_due_at < %s)
+				     or (started_at >= %s and started_at < %s)
+				     or (
+				           effective_due_at < %s
+				           and (
+				                 status in ('open', 'breached_open')
+				              or (
+				                    status in ('fulfilled_late', 'fulfilled_on_time', 'waived', 'canceled_validly', 'breached_handoff', 'handoff_closed')
+				                and coalesce(fulfilled_at, waived_at, closed_at) > %s
+				                 )
+				               )
+				        )
+				      ){camp_clause}{ob_src_clause}
+				order by effective_due_at asc, name asc
+				""",
+				(
+					as_of_dt,
+					start_dt,
+					end_dt_excl,
+					start_dt,
+					end_dt_excl,
+					as_of_dt,
+					as_of_dt,
+					*camp_params,
+					*ob_src_params,
+				),
+				as_dict=False,
+			)
+		)
+		seen_ob_ids = {r[0] for r in obligations_raw}
+		ob_iv_events = {r[5] for r in obligations_raw if r[5]}
+		missing_cov_ivs = sorted(assigned_iv_id_set - ob_iv_events)
+		if missing_cov_ivs:
+			added_extra_ob = False
+			for idx in range(0, len(missing_cov_ivs), 2000):
+				chunk = missing_cov_ivs[idx : idx + 2000]
+				ph = ", ".join(["%s"] * len(chunk))
+				for extra_ob in frappe.db.sql(
+					f"""
+					select name, obligation_type, work_item, lead, campaign, interval_event, owner_user,
+					       team_at_obligation, attribution_status, followup_task, status, informational_only,
+					       reschedule_seq, started_at, effective_due_at,
+					       is_paused, paused_at, fulfilled_at, fulfilled_by_attempt, closed_at,
+					       waived_at
+					from `tabCSKH SLA Obligation`
+					where interval_event in ({ph}) and started_at <= %s{camp_clause}{ob_src_clause}
+					""",
+					(*chunk, as_of_dt, *camp_params, *ob_src_params),
+					as_dict=False,
+				):
+					if extra_ob[0] not in seen_ob_ids:
+						obligations_raw.append(extra_ob)
+						seen_ob_ids.add(extra_ob[0])
+						if extra_ob[5]:
+							ob_iv_events.add(extra_ob[5])
+						added_extra_ob = True
+			if added_extra_ob:
+				obligations_raw.sort(key=lambda r: (_fast_dt(r[14]), str(r[0])))
+
+	# Ensure `iv_meta_by_id` and `hist_team_map` have metadata for obligations whose interval closed before `start_dt`
+	missing_ob_ivs = sorted({r[5] for r in obligations_raw if r[5] and r[5] not in iv_meta_by_id})
+	if missing_ob_ivs:
+		for idx in range(0, len(missing_ob_ivs), 2000):
+			chunk = missing_ob_ivs[idx : idx + 2000]
+			ph = ", ".join(["%s"] * len(chunk))
+			for (
+				ex_name,
+				ex_to_user,
+				ex_ev_at,
+				ex_own_s,
+				ex_own_e,
+				ex_team_raw,
+				ex_attr_raw,
+			) in frappe.db.sql(
+				f"""
+				select ah.name, ah.to_user, ah.event_at,
+				       ah.ownership_start, ah.ownership_end, {team_sel}
+				from `tabCSKH Assignment History` ah
+				where ah.name in ({ph})
+				""",
+				tuple(chunk),
+				as_dict=False,
+			):
+				iv_s = _fast_dt(ex_own_s or ex_ev_at)
+				iv_e = _fast_dt(ex_own_e) if ex_own_e else None
+				t_node, a_stat = (
+					(ex_team_raw, str(ex_attr_raw)) if ex_attr_raw else _fast_team_as_of(ex_to_user, iv_s)
+				)
+				is_open = iv_s <= as_of_dt and (iv_e is None or iv_e > as_of_dt)
+				iv_meta_by_id[ex_name] = (iv_e, is_open, ex_to_user)
+				hist_team_map[ex_name] = (t_node, a_stat)
+
+	needed_iv_set = assigned_iv_id_set | {r[5] for r in obligations_raw if r[5]}
+	needed_fulfilled_att_ids = {r[18] for r in obligations_raw if r[18]}
+
+	# Phase 3: Load Lead DNC thresholds & Campaign Lead Sources with minimal SQL
+	dnc_threshold_by_lead: dict[str, datetime] = {}
+	camp_sources: dict[str, str] = {}
+	if frappe.db.table_exists("CRM Lead"):
+		has_dnc_col = frappe.db.has_column("CRM Lead", "cskh_do_not_contact")
+		if has_dnc_col:
+			dnc_col = "cskh_dnc_at" if frappe.db.has_column("CRM Lead", "cskh_dnc_at") else "modified"
+			one_sec = timedelta(seconds=1)
+			for lname, dnc_at in frappe.db.sql(
+				f"select name, `{dnc_col}` from `tabCRM Lead` where coalesce(cskh_do_not_contact, 0) = 1",
+				as_dict=False,
+			):
+				if dnc_at:
+					dnc_threshold_by_lead[lname] = _fast_dt(dnc_at) + one_sec
+
+		if lead_src_col and assigned_iv_list:
+			sources_by_camp: dict[str, set[str]] = defaultdict(set)
+			for cid_row, src_row in frappe.db.sql(
+				f"""
+				select distinct wi.campaign, l.`{lead_src_col}`
+				from `tabCSKH Assignment History` ah
+				inner join `tabCSKH Work Item` wi on wi.name = ah.work_item
+				inner join `tabCRM Lead` l on l.name = wi.lead
+				where ah.action in ('assign', 'reassign', 'reopen')
+				  and coalesce(ah.ownership_start, ah.event_at) >= %s
+				  and coalesce(ah.ownership_start, ah.event_at) < %s
+				  and coalesce(ah.ownership_start, ah.event_at) <= %s
+				  and (ah.ownership_end is null or ah.ownership_end >= %s)
+				  and wi.campaign is not null and wi.campaign != ''
+				  and l.`{lead_src_col}` is not null and l.`{lead_src_col}` != ''{wi_camp_clause}{wi_src_clause}
+				""",
+				(start_dt, end_dt_excl, as_of_dt, start_dt, *camp_params, *wi_src_params),
+				as_dict=False,
+			):
+				if cid_row and src_row:
+					sources_by_camp[cid_row].add(str(src_row))
+			for cid, s_set in sources_by_camp.items():
+				camp_sources[cid] = ", ".join(sorted(s_set))
+
+	# Phase 4: Bulk query `CSKH Contact Attempt` (+ approved corrections if any) and stream ONCE into accumulators
+	total_corrs = (
+		int(
+			frappe.db.sql(
+				"select count(*) from `tabCSKH Attempt Correction` where requested_at <= %s",
+				(as_of_dt,),
+			)[0][0]
+			or 0
+		)
+		if frappe.db.table_exists("CSKH Attempt Correction")
+		else 0
+	)
+	moved_attempt_ids: set[str] = set()
+	if total_corrs > 0:
+		for cm_att, cm_json in frappe.db.sql(
+			"""
+			select attempt, corrected_fields_json
+			from `tabCSKH Attempt Correction`
+			where status = 'approved'
+			  and action = 'correct'
+			  and coalesce(reviewed_at, creation) <= %s
+			  and corrected_fields_json like '%%occurred_at%%'
+			""",
+			(as_of_dt,),
+			as_dict=False,
+		):
+			try:
+				p = json.loads(cm_json or "{}")
+				if p.get("occurred_at"):
+					occ_dt = _fast_dt(p["occurred_at"])
+					if start_dt <= occ_dt < end_dt_excl and occ_dt <= as_of_dt:
+						moved_attempt_ids.add(cm_att)
+			except Exception:
+				pass
+
+	att_opt_cols = []
+	for col in ("conversion_snapshot", "invalid_phone_snapshot", "complete_fields"):
+		att_opt_cols.append(col if frappe.db.has_column("CSKH Contact Attempt", col) else f"null as {col}")
+	att_opt_sel = ", ".join(att_opt_cols)
+	att_src_clause, att_src_params = _lead_src_subclause("lead")
+
+	raw_attempts: list[tuple] = list(
+		frappe.db.sql(
+			f"""
+			select name, work_item, lead, campaign, ownership_event, owner_at_attempt, performed_by,
+			       occurred_at, recorded_at, channel, outcome_code,
+			       contact_attempt_snapshot, connected_snapshot, dnc_snapshot,
+			       {att_opt_sel},
+			       note, verification_status
+			from `tabCSKH Contact Attempt`
+			where occurred_at >= %s and occurred_at < %s and occurred_at <= %s and recorded_at <= %s{camp_clause}{att_src_clause}
+			order by occurred_at asc, name asc
+			""",
+			(start_dt, end_dt_excl, as_of_dt, as_of_dt, *camp_params, *att_src_params),
+			as_dict=False,
+		)
+	)
+	seen_att_ids = {r[0] for r in raw_attempts}
+
+	if needed_iv_set:
+		has_out_of_window_attempts = bool(
+			frappe.db.sql(
+				f"""
+				select 1
+				from `tabCSKH Contact Attempt`
+				where recorded_at <= %s
+				  and (occurred_at < %s or occurred_at >= %s or occurred_at > %s){camp_clause}{att_src_clause}
+				limit 1
+				""",
+				(as_of_dt, start_dt, end_dt_excl, as_of_dt, *camp_params, *att_src_params),
+			)
+		)
+		if has_out_of_window_attempts:
+			needed_iv_ids = sorted(needed_iv_set)
+			for idx in range(0, len(needed_iv_ids), 2000):
+				chunk = needed_iv_ids[idx : idx + 2000]
+				ph = ", ".join(["%s"] * len(chunk))
+				for extra_a in frappe.db.sql(
+					f"""
+					select name, work_item, lead, campaign, ownership_event, owner_at_attempt, performed_by,
+					       occurred_at, recorded_at, channel, outcome_code,
+					       contact_attempt_snapshot, connected_snapshot, dnc_snapshot,
+					       {att_opt_sel},
+					       note, verification_status
+					from `tabCSKH Contact Attempt`
+					where ownership_event in ({ph})
+					  and recorded_at <= %s
+					  and (occurred_at < %s or occurred_at >= %s or occurred_at > %s){camp_clause}{att_src_clause}
+					""",
+					(*chunk, as_of_dt, start_dt, end_dt_excl, as_of_dt, *camp_params, *att_src_params),
+					as_dict=False,
+				):
+					if extra_a[0] not in seen_att_ids:
+						raw_attempts.append(extra_a)
+						seen_att_ids.add(extra_a[0])
+
+	missing_moved = sorted((moved_attempt_ids | needed_fulfilled_att_ids) - seen_att_ids)
+	if missing_moved:
+		for idx in range(0, len(missing_moved), 2000):
+			chunk = missing_moved[idx : idx + 2000]
+			ph = ", ".join(["%s"] * len(chunk))
+			for extra_a in frappe.db.sql(
+				f"""
+				select name, work_item, lead, campaign, ownership_event, owner_at_attempt, performed_by,
+				       occurred_at, recorded_at, channel, outcome_code,
+				       contact_attempt_snapshot, connected_snapshot, dnc_snapshot,
+				       {att_opt_sel},
+				       note, verification_status
+				from `tabCSKH Contact Attempt`
+				where name in ({ph}) and recorded_at <= %s{camp_clause}{att_src_clause}
+				""",
+				(*chunk, as_of_dt, *camp_params, *att_src_params),
+				as_dict=False,
+			):
+				if extra_a[0] not in seen_att_ids:
+					raw_attempts.append(extra_a)
+					seen_att_ids.add(extra_a[0])
+
+	# Load corrections grouped by attempt (only if `total_corrs > 0`)
+	approved_corrs_by_attempt: dict[str, list[tuple]] = {}
+	if seen_att_ids and total_corrs > 0:
+		corr_tuples: list[tuple] = []
+		if total_corrs <= 5000:
+			all_corrs = frappe.db.sql(
+				"""
+				select name, attempt, action, status, requested_at,
+				       corrected_fields_json, reviewed_at, creation
+				from `tabCSKH Attempt Correction`
+				where requested_at <= %s
+				""",
+				(as_of_dt,),
+				as_dict=False,
+			)
+			corr_tuples = [c for c in all_corrs if c[1] in seen_att_ids]
+		else:
+			att_list = sorted(seen_att_ids)
+			for idx in range(0, len(att_list), 2000):
+				chunk = att_list[idx : idx + 2000]
+				ph = ", ".join(["%s"] * len(chunk))
+				corr_tuples.extend(
+					frappe.db.sql(
+						f"""
+						select name, attempt, action, status, requested_at,
+						       corrected_fields_json, reviewed_at, creation
+						from `tabCSKH Attempt Correction`
+						where attempt in ({ph}) and requested_at <= %s
+						""",
+						(*chunk, as_of_dt),
+						as_dict=False,
+					)
+				)
+
+		for c_name, c_att, c_action, c_status, c_req_at, c_json, c_rev_at, c_creation in corr_tuples:
+			# Update watermark identically to `load_period_raw_dataset` (lines 1603-1607)
+			if c_rev_at:
+				wm_c = _fast_dt(c_rev_at)
+			elif c_req_at:
+				wm_c = _fast_dt(c_req_at)
+			else:
+				wm_c = None
+			if wm_c is not None and wm_c <= as_of_dt and (watermark is None or wm_c > watermark):
+				watermark = wm_c
+
+			eff_status = c_status
+			if eff_status in ("approved", "rejected") and c_rev_at and _fast_dt(c_rev_at) > as_of_dt:
+				eff_status = "pending"
+			if eff_status == "approved":
+				approved_corrs_by_attempt.setdefault(c_att, []).append(
+					(str(c_rev_at or c_creation), c_name, c_action, c_json)
+				)
+		for att_key in approved_corrs_by_attempt:
+			approved_corrs_by_attempt[att_key].sort(key=lambda x: (x[0], x[1]))
+
+	# Populate `hist_team_map` for any attempt `ownership_event` not yet resolved
+	if has_team_col and raw_attempts:
+		missing_hist_ids = sorted({r[4] for r in raw_attempts if r[4] and r[4] not in hist_team_map})
+		if missing_hist_ids:
+			for idx in range(0, len(missing_hist_ids), 2000):
+				chunk = missing_hist_ids[idx : idx + 2000]
+				ph = ", ".join(["%s"] * len(chunk))
+				for eh_name, eh_to_user, eh_own_s, eh_ev_at, eh_team, eh_attr in frappe.db.sql(
+					f"""
+					select name, to_user, ownership_start, event_at, team_at_assignment, attribution_status
+					from `tabCSKH Assignment History`
+					where name in ({ph})
+					""",
+					tuple(chunk),
+					as_dict=False,
+				):
+					if eh_attr:
+						hist_team_map[eh_name] = (eh_team, str(eh_attr))
+					else:
+						hist_team_map[eh_name] = _fast_team_as_of(eh_to_user, _fast_dt(eh_own_s or eh_ev_at))
+
+	# Interval attempt summary maps computed during the single attempt streaming pass
+	min_asof_occ_by_iv: dict[str, datetime] = {}
+	min_cutoff_occ_by_iv: dict[str, datetime] = {}
+	# bit 1=has_att, 2=has_conn, 4=has_inv, 8=has_dnc
+	flags_cutoff_by_iv: dict[str, int] = {}
+	fulfilled_occ_by_att_id: dict[str, datetime] = {}
+
+	has_corrs_map = bool(approved_corrs_by_attempt)
+	has_dnc_map = bool(dnc_threshold_by_lead)
+	has_valid_codes = bool(valid_outcome_codes)
+	has_req_note_codes = bool(requires_note_codes)
+
+	for (
+		att_id,
+		att_wi,
+		att_lead,
+		att_camp,
+		att_oe,
+		att_owner,
+		att_perf,
+		att_occ_raw,
+		att_rec_raw,
+		att_chan,
+		att_code,
+		att_is_ca_raw,
+		att_is_conn_raw,
+		att_is_dnc_raw,
+		att_conv_raw,
+		att_inv_raw,
+		att_comp_raw,
+		att_note,
+		att_ver_raw,
+	) in raw_attempts:
+		if att_rec_raw:
+			rec_dt = _fast_dt(att_rec_raw)
+			if rec_dt <= as_of_dt and (watermark is None or rec_dt > watermark):
+				watermark = rec_dt
+
+		raw_occ = _fast_dt(att_occ_raw)
+		eff_occ = raw_occ
+		eff_chan = att_chan
+		eff_code = att_code
+		eff_note = att_note or ""
+		is_ca = bool(att_is_ca_raw) if isinstance(att_is_ca_raw, int) else bool(_fast_int(att_is_ca_raw))
+		is_conn = (
+			bool(att_is_conn_raw) if isinstance(att_is_conn_raw, int) else bool(_fast_int(att_is_conn_raw))
+		)
+		is_dnc = bool(att_is_dnc_raw) if isinstance(att_is_dnc_raw, int) else bool(_fast_int(att_is_dnc_raw))
+		is_conv_flag = (
+			(bool(att_conv_raw) if isinstance(att_conv_raw, int) else bool(_fast_int(att_conv_raw)))
+			if att_conv_raw is not None
+			else str(att_code or "").lower() == "converted"
+		)
+		is_inv_flag = (
+			(bool(att_inv_raw) if isinstance(att_inv_raw, int) else bool(_fast_int(att_inv_raw)))
+			if att_inv_raw is not None
+			else str(att_code or "").lower() == "wrong_number"
+		)
+		complete_fields_flag = (
+			True
+			if att_comp_raw is None
+			else (bool(att_comp_raw) if isinstance(att_comp_raw, int) else bool(_fast_int(att_comp_raw)))
+		)
+		is_voided = False
+		has_approved_corr = False
+
+		if has_corrs_map:
+			att_corrs = approved_corrs_by_attempt.get(att_id)
+			if att_corrs:
+				for _, _, c_action, c_json in att_corrs:
+					has_approved_corr = True
+					if c_action == "void":
+						is_voided = True
+					elif c_action == "restore":
+						is_voided = False
+					elif c_action == "correct":
+						patch = _parse_corr_patch_dict(c_json)
+						if patch.get("occurred_at"):
+							eff_occ = _fast_dt(patch["occurred_at"])
+						if patch.get("channel"):
+							eff_chan = patch["channel"]
+						if "note" in patch and patch["note"] is not None:
+							eff_note = patch["note"]
+						if patch.get("outcome_code"):
+							eff_code = patch["outcome_code"]
+							if "is_contact_attempt" in patch:
+								is_ca = bool(_fast_int(patch["is_contact_attempt"]))
+							if "is_connected" in patch:
+								is_conn = bool(_fast_int(patch["is_connected"]))
+							if "is_do_not_contact" in patch:
+								is_dnc = bool(_fast_int(patch["is_do_not_contact"]))
+							if "is_conversion" in patch:
+								is_conv_flag = bool(_fast_int(patch["is_conversion"]))
+							else:
+								is_conv_flag = str(eff_code or "").lower() == "converted"
+							if "is_invalid_phone" in patch:
+								is_inv_flag = bool(_fast_int(patch["is_invalid_phone"]))
+							else:
+								is_inv_flag = str(eff_code or "").lower() == "wrong_number"
+						if "is_conversion" in patch:
+							is_conv_flag = bool(_fast_int(patch["is_conversion"]))
+						if "is_invalid_phone" in patch:
+							is_inv_flag = bool(_fast_int(patch["is_invalid_phone"]))
+						if "complete_fields" in patch:
+							complete_fields_flag = bool(_fast_int(patch["complete_fields"]))
+
+		eff_code_str = str(eff_code or "")
+		eff_code_lower = eff_code_str.lower()
+		camp_conv_set = campaign_conversion_map.get(att_camp or "", conversion_outcome_codes_global)
+		is_conv = is_conv_flag or (eff_code_lower in camp_conv_set)
+		is_inv = is_inv_flag or (eff_code_lower in invalid_phone_codes_global)
+
+		if not is_voided and eff_occ <= as_of_dt:
+			if att_id in needed_fulfilled_att_ids:
+				fulfilled_occ_by_att_id[att_id] = eff_occ
+			if is_ca and att_oe:
+				iv_meta = iv_meta_by_id.get(att_oe)
+				iv_end_for_oe = iv_meta[0] if iv_meta is not None else None
+				if iv_end_for_oe is None or eff_occ <= iv_end_for_oe:
+					prev_asof = min_asof_occ_by_iv.get(att_oe)
+					if prev_asof is None or eff_occ < prev_asof:
+						min_asof_occ_by_iv[att_oe] = eff_occ
+				if eff_occ < end_dt_excl:
+					prev_cut = min_cutoff_occ_by_iv.get(att_oe)
+					if prev_cut is None or eff_occ < prev_cut:
+						min_cutoff_occ_by_iv[att_oe] = eff_occ
+					mask = 1
+					if is_conn:
+						mask |= 2
+					if is_inv:
+						mask |= 4
+					if is_dnc:
+						mask |= 8
+					flags_cutoff_by_iv[att_oe] = flags_cutoff_by_iv.get(att_oe, 0) | mask
+
+		in_eff_window = start_dt <= eff_occ < end_dt_excl and eff_occ <= as_of_dt
+		in_raw_window = start_dt <= raw_occ < end_dt_excl and raw_occ <= as_of_dt
+		if not (in_eff_window or in_raw_window or (att_oe in needed_iv_set and eff_occ <= as_of_dt)):
+			continue
+
+		in_cutoff_window = eff_occ < end_dt_excl and eff_occ <= as_of_dt
+		actor_user = att_perf or att_owner
+		if att_oe and att_oe in hist_team_map:
+			t_node, a_stat = hist_team_map[att_oe]
+		else:
+			t_node, a_stat = _fast_team_as_of(actor_user, eff_occ)
+
+		if in_eff_window and not is_voided and a_stat == UNKNOWN_HISTORICAL:
+			unknown_att_cnt += 1
+
+		if in_eff_window and not is_voided and is_ca:
+			has_note_ok = (
+				(not has_req_note_codes)
+				or (eff_code_str not in requires_note_codes)
+				or bool(str(eff_note).strip())
+			)
+			code_valid = (not has_valid_codes) or (eff_code_str in valid_outcome_codes)
+			channel_valid = bool(str(eff_chan or "").strip())
+			complete_ok = complete_fields_flag and code_valid and channel_valid and has_note_ok
+			raw_ver = str(att_ver_raw or "self_reported").lower()
+			is_verified = raw_ver == "verified"
+			is_disputed = raw_ver == "disputed"
+			if has_dnc_map and not is_dnc and att_oe and att_lead:
+				dnc_thr = dnc_threshold_by_lead.get(att_lead)
+				is_dnc_violation = bool(dnc_thr is not None and eff_occ > dnc_thr)
+			else:
+				is_dnc_violation = False
+			bkey = _bkey(eff_occ)
+		else:
+			complete_ok = False
+			is_verified = False
+			is_disputed = False
+			is_dnc_violation = False
+			bkey = None
+
+		is_auth_team = bool(t_node and a_stat == AUTHORITATIVE)
+		tk = t_node if is_auth_team else UNATTRIBUTED_TEAM_ID
+		if tk == UNATTRIBUTED_TEAM_ID:
+			has_unattr_team_row = True
+		t_acc = _get_team_acc(tk)
+		t_acc.add_attempt(
+			att_wi,
+			att_oe,
+			in_eff_window,
+			in_raw_window,
+			in_cutoff_window,
+			is_voided,
+			has_approved_corr,
+			is_ca,
+			is_conn,
+			is_verified,
+			is_disputed,
+			complete_ok,
+			is_conv,
+			is_inv,
+			is_dnc_violation,
+			bkey,
+		)
+		if actor_user:
+			emp_seen_ids.add(actor_user)
+			e_slice_acc = (
+				_get_emp_team_acc((actor_user, t_node))  # type: ignore[arg-type]
+				if is_auth_team
+				else _get_emp_unattr_acc(actor_user)
+			)
+			e_slice_acc.add_attempt(
+				att_wi,
+				att_oe,
+				in_eff_window,
+				in_raw_window,
+				in_cutoff_window,
+				is_voided,
+				has_approved_corr,
+				is_ca,
+				is_conn,
+				is_verified,
+				is_disputed,
+				complete_ok,
+				is_conv,
+				is_inv,
+				is_dnc_violation,
+				None,
+			)
+		if att_camp:
+			_get_camp_acc(att_camp).add_attempt(
+				att_wi,
+				att_oe,
+				in_eff_window,
+				in_raw_window,
+				in_cutoff_window,
+				is_voided,
+				has_approved_corr,
+				is_ca,
+				is_conn,
+				is_verified,
+				is_disputed,
+				complete_ok,
+				is_conv,
+				is_inv,
+				is_dnc_violation,
+				bkey,
+			)
+
+	raw_attempts = []
+	seen_att_ids = set()
+
+	# Phase 5: Stream `obligations_raw` ONCE into accumulators + capture `fa_ob_status_by_iv`
+	fa_ob_status_by_iv: dict[str, str] = {}
+	for (
+		_ob_name,
+		ob_type,
+		ob_wi,
+		_ob_lead,
+		ob_camp,
+		ob_iv_evt,
+		ob_owner,
+		ob_team_raw,
+		ob_attr_raw,
+		ob_fu_task,
+		ob_status,
+		ob_info_raw,
+		ob_resched_raw,
+		ob_started_raw,
+		ob_eff_due_raw,
+		ob_paused_raw,
+		ob_paused_at_raw,
+		ob_fulfilled_at_raw,
+		ob_fulfilled_by,
+		ob_closed_at_raw,
+		ob_waived_at_raw,
+	) in obligations_raw:
+		if ob_status == "superseded":
+			continue
+		eff_due = _fast_dt(ob_eff_due_raw)
+		started_dt = _fast_dt(ob_started_raw)
+		iv_meta = iv_meta_by_id.get(ob_iv_evt or "")
+		iv_end = iv_meta[0] if iv_meta is not None else None
+
+		if ob_status == "canceled_validly" and (
+			not ob_closed_at_raw or _fast_dt(ob_closed_at_raw) <= as_of_dt
+		):
+			as_of_status = "canceled_validly"
+			f_dt: datetime | None = None
+		elif ob_status == "waived" and (not ob_waived_at_raw or _fast_dt(ob_waived_at_raw) <= as_of_dt):
+			as_of_status = "waived"
+			f_dt = None
+		else:
+			f_dt = None
+			if ob_type == "FIRST_ATTEMPT" and ob_iv_evt:
+				f_dt = min_asof_occ_by_iv.get(ob_iv_evt)
+			if f_dt is None and ob_fulfilled_by:
+				f_dt = fulfilled_occ_by_att_id.get(ob_fulfilled_by)
+			elif f_dt is None and not ob_fulfilled_by and ob_fulfilled_at_raw:
+				cand_f = _fast_dt(ob_fulfilled_at_raw)
+				if cand_f <= as_of_dt:
+					f_dt = cand_f
+
+			if f_dt is not None:
+				as_of_status = "fulfilled_on_time" if f_dt <= eff_due else "fulfilled_late"
+			elif (
+				_fast_int(ob_paused_raw)
+				and ob_status == "open"
+				and (not ob_paused_at_raw or _fast_dt(ob_paused_at_raw) <= as_of_dt)
+			):
+				as_of_status = "open"
+			elif eff_due <= as_of_dt:
+				closed_before = bool(
+					(iv_end and iv_end <= as_of_dt)
+					or (
+						ob_status == "breached_handoff"
+						and ob_closed_at_raw
+						and _fast_dt(ob_closed_at_raw) <= as_of_dt
+					)
+				)
+				as_of_status = "breached_handoff" if closed_before else "breached_open"
+			else:
+				as_of_status = "open"
+
+		# Update watermark identically to `load_period_raw_dataset` (lines 1608-1614)
+		if f_dt is not None:
+			wm_ob: datetime | None = f_dt
+		elif eff_due <= as_of_dt:
+			wm_ob = eff_due
+		else:
+			wm_ob = started_dt
+		if wm_ob is not None and wm_ob <= as_of_dt and (watermark is None or wm_ob > watermark):
+			watermark = wm_ob
+
+		in_deadline_cohort = start_dt <= eff_due < end_dt_excl
+		in_started_window = start_dt <= started_dt < end_dt_excl and started_dt <= as_of_dt
+		info_only = bool(_fast_int(ob_info_raw))
+		iv_open_as_of = bool(iv_meta[1]) if iv_meta is not None else (ob_status in ("open", "breached_open"))
+		is_open_overdue = bool(
+			not info_only and iv_open_as_of and eff_due < as_of_dt and as_of_status == "breached_open"
+		)
+
+		a_stat = ob_attr_raw or AUTHORITATIVE
+		t_node = ob_team_raw
+		if (
+			ob_type == "FIRST_CONNECTED"
+			and iv_meta is not None
+			and ob_owner
+			and iv_meta[2]
+			and ob_owner != iv_meta[2]
+		):
+			t_node, a_stat = _fast_team_as_of(ob_owner, as_of_dt)
+		elif not t_node and a_stat != UNKNOWN_HISTORICAL:
+			t_node, a_stat = _fast_team_as_of(ob_owner, started_dt)
+
+		if ob_type == "FIRST_ATTEMPT" and ob_iv_evt:
+			fa_ob_status_by_iv[ob_iv_evt] = as_of_status
+
+		is_unknown_attr = a_stat == UNKNOWN_HISTORICAL
+		if in_deadline_cohort and is_unknown_attr:
+			unknown_ob_cnt += 1
+
+		resched_seq = _fast_int(ob_resched_raw)
+		bkey = _bkey(eff_due) if (in_deadline_cohort and as_of_status in ELIGIBLE_SLA_STATUSES) else None
+
+		is_auth_team = bool(t_node and a_stat == AUTHORITATIVE)
+		tk = t_node if is_auth_team else UNATTRIBUTED_TEAM_ID
+		if tk == UNATTRIBUTED_TEAM_ID:
+			has_unattr_team_row = True
+		t_acc = _get_team_acc(tk)
+		t_acc.add_obligation(
+			ob_type,
+			ob_wi,
+			ob_iv_evt,
+			ob_fu_task,
+			resched_seq,
+			info_only,
+			as_of_status,
+			in_deadline_cohort,
+			in_started_window,
+			is_open_overdue,
+			is_unknown_attr,
+			bkey,
+		)
+		if ob_owner:
+			emp_seen_ids.add(ob_owner)
+			if is_auth_team:
+				emp_last_ob_team[ob_owner] = t_node  # type: ignore[assignment]
+				e_slice_acc = _get_emp_team_acc((ob_owner, t_node))  # type: ignore[arg-type]
+			else:
+				e_slice_acc = _get_emp_unattr_acc(ob_owner)
+			e_slice_acc.add_obligation(
+				ob_type,
+				ob_wi,
+				ob_iv_evt,
+				ob_fu_task,
+				resched_seq,
+				info_only,
+				as_of_status,
+				in_deadline_cohort,
+				in_started_window,
+				is_open_overdue,
+				is_unknown_attr,
+				None,
+			)
+		if ob_camp:
+			_get_camp_acc(ob_camp).add_obligation(
+				ob_type,
+				ob_wi,
+				ob_iv_evt,
+				ob_fu_task,
+				resched_seq,
+				info_only,
+				as_of_status,
+				in_deadline_cohort,
+				in_started_window,
+				is_open_overdue,
+				is_unknown_attr,
+				bkey,
+			)
+
+	obligations_raw = []
+	min_asof_occ_by_iv = {}
+	fulfilled_occ_by_att_id = {}
+
+	# Phase 6: Stream `assigned_iv_list` ONCE to finalize coverage, connected_rate & first-attempt latency
+	for iv_name, iv_wi, iv_to_user, iv_start, iv_end, t_node, a_stat, iv_camp, bkey in assigned_iv_list:
+		fa_st = fa_ob_status_by_iv.get(iv_name)
+		fa_canceled = fa_st == "canceled_validly"
+		fa_matured_by_sla = fa_st in ("breached_open", "breached_handoff", "waived")
+		flags = flags_cutoff_by_iv.get(iv_name, 0)
+		has_att = bool(flags & 1)
+		has_conn = bool(flags & 2)
+		has_inv = bool(flags & 4)
+		has_dnc = bool(flags & 8)
+
+		if (not fa_canceled) and (not has_att) and (not fa_matured_by_sla):
+			cal_spec, min_exp_mins = _campaign_cal_and_min_exp(iv_camp)
+			exp_end = iv_end if (iv_end is not None and iv_end < cutoff_dt) else cutoff_dt
+			if cal_spec is not None and exp_end > iv_start:
+				exp_biz_mins = float(business_minutes_between(iv_start, exp_end, cal_spec))
+			else:
+				exp_biz_mins = max((exp_end - iv_start).total_seconds() / 60.0, 0.0)
+			cov_eligible = exp_biz_mins >= min_exp_mins
+		else:
+			cov_eligible = not fa_canceled
+
+		if has_att:
+			cal_spec, _ = _campaign_cal_and_min_exp(iv_camp)
+			min_occ = min_cutoff_occ_by_iv[iv_name]
+			first_att_dt = min_occ if min_occ >= iv_start else iv_start
+			wall_min: float | None = max((first_att_dt - iv_start).total_seconds() / 60.0, 0.0)
+			biz_min: float | None = (
+				float(business_minutes_between(iv_start, first_att_dt, cal_spec))
+				if cal_spec is not None
+				else wall_min
+			)
+		else:
+			wall_min = None
+			biz_min = None
+
+		is_auth_team = bool(t_node and a_stat == AUTHORITATIVE)
+		tk = t_node if is_auth_team else UNATTRIBUTED_TEAM_ID
+		team_accs[tk].add_assigned_iv_metrics(
+			iv_wi, cov_eligible, has_att, has_conn, has_inv, has_dnc, biz_min, wall_min, bkey
+		)
+		if iv_to_user:
+			e_slice_acc = (
+				emp_team_accs[(iv_to_user, t_node)]  # type: ignore[index]
+				if is_auth_team
+				else emp_unattr_accs[iv_to_user]
+			)
+			e_slice_acc.add_assigned_iv_metrics(
+				iv_wi, cov_eligible, has_att, has_conn, has_inv, has_dnc, biz_min, wall_min, None
+			)
+		if iv_camp:
+			camp_accs[iv_camp].add_assigned_iv_metrics(
+				iv_wi, cov_eligible, has_att, has_conn, has_inv, has_dnc, biz_min, wall_min, bkey
+			)
+
+	assigned_iv_list = []
+	fa_ob_status_by_iv = {}
+	flags_cutoff_by_iv = {}
+	min_cutoff_occ_by_iv = {}
+
+	# Phase 7: Query `CSKH QA Review` if `qa_enabled`, stream into accumulators
+	if qa_on and frappe.db.table_exists("CSKH QA Review"):
+		has_cohort_col = frappe.db.has_column("CSKH QA Review", "cohort_type")
+		cohort_sel = "cohort_type" if has_cohort_col else "'random_sample' as cohort_type"
+		qa_src_clause, qa_src_params = (
+			(
+				" and work_item in (select wi2.name from `tabCSKH Work Item` wi2 inner join `tabCRM Lead` l2 on l2.name = wi2.lead"
+				f" where l2.`{lead_src_col}` = %s)",
+				(src_filter_clean,),
+			)
+			if (src_filter_clean and lead_src_col)
+			else (" and 1 = 0", ())
+			if src_filter_clean
+			else ("", ())
+		)
+		for (
+			qr_camp,
+			qr_staff,
+			qr_team,
+			qr_status,
+			qr_cohort,
+			qr_pts,
+			qr_max,
+			qr_passed,
+		) in frappe.db.sql(
+			f"""
+			select campaign, reviewed_staff, team_at_review,
+			       status, {cohort_sel}, points_achieved, max_points, passed
+			from `tabCSKH QA Review`
+			where reviewed_at >= %s and reviewed_at < %s and reviewed_at <= %s
+			  and status in ('published', 'approved', 'disputed'){camp_clause}{qa_src_clause}
+			""",
+			(start_dt, end_dt_excl, as_of_dt, *camp_params, *qa_src_params),
+			as_dict=False,
+		):
+			passed_int = _fast_int(qr_passed)
+			tk = qr_team or UNATTRIBUTED_TEAM_ID
+			_get_team_acc(tk).add_qa(qr_status, qr_cohort, passed_int, qr_pts, qr_max)
+			if qr_staff:
+				emp_seen_ids.add(qr_staff)
+				if qr_team:
+					_get_emp_team_acc((qr_staff, qr_team)).add_qa(
+						qr_status, qr_cohort, passed_int, qr_pts, qr_max
+					)
+				else:
+					_get_emp_unattr_acc(qr_staff).add_qa(qr_status, qr_cohort, passed_int, qr_pts, qr_max)
+			if qr_camp:
+				_get_camp_acc(qr_camp).add_qa(qr_status, qr_cohort, passed_int, qr_pts, qr_max)
+
+	final_watermark = watermark if watermark is not None else as_of_dt
 	total_unknown_events = unattributed_wi_cnt or (unknown_ob_cnt + unknown_iv_cnt + unknown_att_cnt)
+
+	all_emp_ids = sorted(set(user_primary_team.keys()) | emp_seen_ids)
+	user_labels: dict[str, str] = {}
+	if all_emp_ids:
+		for ur in frappe.db.get_all(
+			"User", filters={"name": ["in", all_emp_ids]}, fields=["name", "full_name"]
+		):
+			user_labels[ur.name] = str(ur.full_name or ur.name)
+
+	# Build `company` accumulator by merging disjoint `team_accs` partitions
+	comp_acc = _ScopeAccumulator(track_trend=True)
+	for t_part in team_accs.values():
+		comp_acc.merge_from(t_part)
+
+	# Group `(uid, tid)` slices by `uid` so single-team employees skip duplicate merging
+	emp_slices_by_uid: dict[str, list[_ScopeAccumulator]] = defaultdict(list)
+	for (s_uid, _s_tid), s_acc in emp_team_accs.items():
+		emp_slices_by_uid[s_uid].append(s_acc)
+	for u_uid, u_acc in emp_unattr_accs.items():
+		emp_slices_by_uid[u_uid].append(u_acc)
 
 	snapshots: list[dict] = []
 
 	# 1. `company` snapshot
-	comp_snap = _aggregate_bucket(
-		scope_type="company",
-		scope_id=COMPANY_SCOPE_ID,
-		scope_label=COMPANY_SCOPE_LABEL,
-		attempts=attempts,
-		obligations=obligations,
-		intervals=intervals,
-		qa_reviews=qa_reviews,
-		dnc_since_by_lead=dnc_map,
-		policy_cfg=pol_cfg,
-		qa_enabled=qa_on,
-		min_attempts_enabled=min_on,
-		unknown_team_exclusions=total_unknown_events,
-	)
-	comp_snap["trend_series"] = _build_trend_series(period, attempts, obligations, intervals)
-	snapshots.append(comp_snap)
-
-	# 2. `team` snapshots
-	att_by_team: dict[str, list[dict]] = defaultdict(list)
-	ob_by_team: dict[str, list[dict]] = defaultdict(list)
-	iv_by_team: dict[str, list[dict]] = defaultdict(list)
-	qa_by_team: dict[str, list[dict]] = defaultdict(list)
-
-	for a in attempts:
-		tk = (
-			a["resolved_team"]
-			if (a["resolved_team"] and a["resolved_attribution"] == AUTHORITATIVE)
-			else UNATTRIBUTED_TEAM_ID
-		)
-		att_by_team[tk].append(a)
-	for ob in obligations:
-		tk = (
-			ob["resolved_team"]
-			if (ob["resolved_team"] and ob["resolved_attribution"] == AUTHORITATIVE)
-			else UNATTRIBUTED_TEAM_ID
-		)
-		ob_by_team[tk].append(ob)
-	for iv in intervals:
-		tk = (
-			iv["resolved_team"]
-			if (iv["resolved_team"] and iv["resolved_attribution"] == AUTHORITATIVE)
-			else UNATTRIBUTED_TEAM_ID
-		)
-		iv_by_team[tk].append(iv)
-	for qr in qa_reviews:
-		tk = qr.team_at_review or UNATTRIBUTED_TEAM_ID
-		qa_by_team[tk].append(qr)
-
-	all_team_ids = sorted(
-		(
-			set(team_labels.keys())
-			| set(att_by_team.keys())
-			| set(ob_by_team.keys())
-			| set(iv_by_team.keys())
-			| set(qa_by_team.keys())
-		)
-		- {UNATTRIBUTED_TEAM_ID}
-	)
-	for tid in all_team_ids:
-		t_atts = att_by_team.get(tid, [])
-		t_obs = ob_by_team.get(tid, [])
-		t_ivs = iv_by_team.get(tid, [])
-		t_snap = _aggregate_bucket(
-			scope_type="team",
-			scope_id=tid,
-			scope_label=team_labels.get(tid, tid),
-			attempts=t_atts,
-			obligations=t_obs,
-			intervals=t_ivs,
-			qa_reviews=qa_by_team.get(tid, []),
-			dnc_since_by_lead=dnc_map,
-			policy_cfg=pol_cfg,
-			qa_enabled=qa_on,
-			min_attempts_enabled=min_on,
-			unknown_team_exclusions=0,
-			active_staff_count=staff_counts.get(tid, 0),
-		)
-		t_snap["trend_series"] = _build_trend_series(period, t_atts, t_obs, t_ivs)
-		snapshots.append(t_snap)
-
-	if (
-		total_unknown_events > 0
-		or att_by_team.get(UNATTRIBUTED_TEAM_ID)
-		or ob_by_team.get(UNATTRIBUTED_TEAM_ID)
-		or iv_by_team.get(UNATTRIBUTED_TEAM_ID)
-	):
-		u_atts = att_by_team.get(UNATTRIBUTED_TEAM_ID, [])
-		u_obs = ob_by_team.get(UNATTRIBUTED_TEAM_ID, [])
-		u_ivs = iv_by_team.get(UNATTRIBUTED_TEAM_ID, [])
-		u_snap = _aggregate_bucket(
-			scope_type="team",
-			scope_id=UNATTRIBUTED_TEAM_ID,
-			scope_label=UNATTRIBUTED_TEAM_LABEL,
-			attempts=u_atts,
-			obligations=u_obs,
-			intervals=u_ivs,
-			qa_reviews=qa_by_team.get(UNATTRIBUTED_TEAM_ID, []),
-			dnc_since_by_lead=dnc_map,
-			policy_cfg=pol_cfg,
+	snapshots.append(
+		comp_acc.finalize(
+			scope_type="company",
+			scope_id=COMPANY_SCOPE_ID,
+			scope_label=COMPANY_SCOPE_LABEL,
+			policy_cfg=policy_cfg,
 			qa_enabled=qa_on,
 			min_attempts_enabled=min_on,
 			unknown_team_exclusions=total_unknown_events,
-			active_staff_count=0,
+			trend_keys=trend_keys,
 		)
-		u_snap["trend_series"] = _build_trend_series(period, u_atts, u_obs, u_ivs)
-		snapshots.append(u_snap)
-
-	# 3. `employee` (company-wide) AND `employee_team` (`team-as-of` per `(uid, tid)` slice — `F-P3-04`!)
-	att_by_emp: dict[str, list[dict]] = defaultdict(list)
-	ob_by_emp: dict[str, list[dict]] = defaultdict(list)
-	iv_by_emp: dict[str, list[dict]] = defaultdict(list)
-	qa_by_emp: dict[str, list[dict]] = defaultdict(list)
-
-	att_by_emp_team: dict[tuple[str, str], list[dict]] = defaultdict(list)
-	ob_by_emp_team: dict[tuple[str, str], list[dict]] = defaultdict(list)
-	iv_by_emp_team: dict[tuple[str, str], list[dict]] = defaultdict(list)
-	qa_by_emp_team: dict[tuple[str, str], list[dict]] = defaultdict(list)
-
-	for a in attempts:
-		uid = a.get("actor_user")
-		if uid:
-			att_by_emp[uid].append(a)
-			if a.get("resolved_team") and a.get("resolved_attribution") == AUTHORITATIVE:
-				att_by_emp_team[(uid, a["resolved_team"])].append(a)
-	for ob in obligations:
-		uid = ob.get("owner_user")
-		if uid:
-			ob_by_emp[uid].append(ob)
-			if ob.get("resolved_team") and ob.get("resolved_attribution") == AUTHORITATIVE:
-				ob_by_emp_team[(uid, ob["resolved_team"])].append(ob)
-	for iv in intervals:
-		uid = iv.get("to_user")
-		if uid:
-			iv_by_emp[uid].append(iv)
-			if iv.get("resolved_team") and iv.get("resolved_attribution") == AUTHORITATIVE:
-				iv_by_emp_team[(uid, iv["resolved_team"])].append(iv)
-	for qr in qa_reviews:
-		uid = qr.get("reviewed_staff")
-		if uid:
-			qa_by_emp[uid].append(qr)
-			if qr.get("team_at_review"):
-				qa_by_emp_team[(uid, qr["team_at_review"])].append(qr)
-
-	all_emp_ids = sorted(
-		set(user_primary_team.keys())
-		| set(att_by_emp.keys())
-		| set(ob_by_emp.keys())
-		| set(iv_by_emp.keys())
-		| set(qa_by_emp.keys())
 	)
+
+	# 2. `team` snapshots
+	all_team_ids = sorted((set(team_labels.keys()) | set(team_accs.keys())) - {UNATTRIBUTED_TEAM_ID})
+	for tid in all_team_ids:
+		t_acc = team_accs.get(tid) or _ScopeAccumulator(track_trend=True)
+		snapshots.append(
+			t_acc.finalize(
+				scope_type="team",
+				scope_id=tid,
+				scope_label=team_labels.get(tid, tid),
+				policy_cfg=policy_cfg,
+				qa_enabled=qa_on,
+				min_attempts_enabled=min_on,
+				unknown_team_exclusions=0,
+				active_staff_count=staff_counts.get(tid, 0),
+				trend_keys=trend_keys,
+			)
+		)
+
+	if total_unknown_events > 0 or has_unattr_team_row:
+		u_acc = team_accs.get(UNATTRIBUTED_TEAM_ID) or _ScopeAccumulator(track_trend=True)
+		snapshots.append(
+			u_acc.finalize(
+				scope_type="team",
+				scope_id=UNATTRIBUTED_TEAM_ID,
+				scope_label=UNATTRIBUTED_TEAM_LABEL,
+				policy_cfg=policy_cfg,
+				qa_enabled=qa_on,
+				min_attempts_enabled=min_on,
+				unknown_team_exclusions=total_unknown_events,
+				active_staff_count=0,
+				trend_keys=trend_keys,
+			)
+		)
+
+	# 3. `employee` snapshots (reuse single-team slice directly; merge disjoint slices for transferred/unattributed staff)
 	for uid in all_emp_ids:
-		e_atts = att_by_emp.get(uid, [])
-		e_obs = ob_by_emp.get(uid, [])
-		e_ivs = iv_by_emp.get(uid, [])
-		emp_team = user_primary_team.get(uid, "")
-		if not emp_team:
-			for iv in reversed(e_ivs):
-				if iv.get("resolved_team") and iv.get("resolved_attribution") == AUTHORITATIVE:
-					emp_team = iv["resolved_team"]
-					break
-		if not emp_team:
-			for ob in reversed(e_obs):
-				if ob.get("resolved_team") and ob.get("resolved_attribution") == AUTHORITATIVE:
-					emp_team = ob["resolved_team"]
-					break
-
-		e_snap = _aggregate_bucket(
-			scope_type="employee",
-			scope_id=uid,
-			scope_label=user_labels.get(uid, uid),
-			attempts=e_atts,
-			obligations=e_obs,
-			intervals=e_ivs,
-			qa_reviews=qa_by_emp.get(uid, []),
-			dnc_since_by_lead=dnc_map,
-			policy_cfg=pol_cfg,
-			qa_enabled=qa_on,
-			min_attempts_enabled=min_on,
-			unknown_team_exclusions=0,
-			parent_team_id=emp_team,
-			parent_team_label=team_labels.get(emp_team, emp_team) if emp_team else "",
+		emp_team = (
+			user_primary_team.get(uid, "") or emp_last_iv_team.get(uid, "") or emp_last_ob_team.get(uid, "")
 		)
-		e_snap["trend_series"] = []
-		snapshots.append(e_snap)
+		slices = emp_slices_by_uid.get(uid)
+		if not slices:
+			e_acc = _ScopeAccumulator(track_trend=False)
+		elif len(slices) == 1:
+			e_acc = slices[0]
+		else:
+			e_acc = _ScopeAccumulator(track_trend=False)
+			for s_acc in slices:
+				e_acc.merge_from(s_acc)
+		snapshots.append(
+			e_acc.finalize(
+				scope_type="employee",
+				scope_id=uid,
+				scope_label=user_labels.get(uid, uid),
+				policy_cfg=policy_cfg,
+				qa_enabled=qa_on,
+				min_attempts_enabled=min_on,
+				unknown_team_exclusions=0,
+				parent_team_id=emp_team,
+				parent_team_label=team_labels.get(emp_team, emp_team) if emp_team else "",
+			)
+		)
 
-	# Emit `(uid, tid)` `employee_team` slices for every active hierarchy membership AND every historical `(uid, tid)` slice!
-	emp_team_pairs: set[tuple[str, str]] = (
-		set(att_by_emp_team.keys())
-		| set(ob_by_emp_team.keys())
-		| set(iv_by_emp_team.keys())
-		| set(qa_by_emp_team.keys())
-	)
+	# 4. `employee_team` snapshots
+	emp_team_pairs: set[tuple[str, str]] = set(emp_team_accs.keys())
 	for uid, tid in user_primary_team.items():
 		if uid and tid:
 			emp_team_pairs.add((uid, tid))
 
 	for uid, tid in sorted(emp_team_pairs):
-		et_atts = att_by_emp_team.get((uid, tid), [])
-		et_obs = ob_by_emp_team.get((uid, tid), [])
-		et_ivs = iv_by_emp_team.get((uid, tid), [])
-		et_qas = qa_by_emp_team.get((uid, tid), [])
-		et_snap = _aggregate_bucket(
-			scope_type="employee_team",
-			scope_id=uid,
-			scope_label=user_labels.get(uid, uid),
-			attempts=et_atts,
-			obligations=et_obs,
-			intervals=et_ivs,
-			qa_reviews=et_qas,
-			dnc_since_by_lead=dnc_map,
-			policy_cfg=pol_cfg,
-			qa_enabled=qa_on,
-			min_attempts_enabled=min_on,
-			unknown_team_exclusions=0,
-			parent_team_id=tid,
-			parent_team_label=team_labels.get(tid, tid),
-			team_filter=tid,
+		et_acc = emp_team_accs.get((uid, tid)) or _ScopeAccumulator(track_trend=False)
+		snapshots.append(
+			et_acc.finalize(
+				scope_type="employee_team",
+				scope_id=uid,
+				scope_label=user_labels.get(uid, uid),
+				policy_cfg=policy_cfg,
+				qa_enabled=qa_on,
+				min_attempts_enabled=min_on,
+				unknown_team_exclusions=0,
+				parent_team_id=tid,
+				parent_team_label=team_labels.get(tid, tid),
+				team_filter=tid,
+			)
 		)
-		et_snap["trend_series"] = []
-		snapshots.append(et_snap)
 
-	# 4. `campaign` snapshots
-	att_by_camp: dict[str, list[dict]] = defaultdict(list)
-	ob_by_camp: dict[str, list[dict]] = defaultdict(list)
-	iv_by_camp: dict[str, list[dict]] = defaultdict(list)
-	qa_by_camp: dict[str, list[dict]] = defaultdict(list)
-
-	for a in attempts:
-		if a.get("campaign"):
-			att_by_camp[a["campaign"]].append(a)
-	for ob in obligations:
-		if ob.get("campaign"):
-			ob_by_camp[ob["campaign"]].append(ob)
-	for iv in intervals:
-		if iv.get("campaign"):
-			iv_by_camp[iv["campaign"]].append(iv)
-	for qr in qa_reviews:
-		if qr.get("campaign"):
-			qa_by_camp[qr["campaign"]].append(qr)
-
-	all_camp_ids = sorted(
-		set(camp_titles.keys()) | set(att_by_camp.keys()) | set(ob_by_camp.keys()) | set(iv_by_camp.keys())
-	)
+	# 5. `campaign` snapshots
+	all_camp_ids = sorted(camp_accs.keys())
 	if campaign_filter and campaign_filter not in all_camp_ids:
 		all_camp_ids.append(campaign_filter)
 
 	for cid in all_camp_ids:
-		c_atts = att_by_camp.get(cid, [])
-		c_obs = ob_by_camp.get(cid, [])
-		c_ivs = iv_by_camp.get(cid, [])
-		c_snap = _aggregate_bucket(
-			scope_type="campaign",
-			scope_id=cid,
-			scope_label=camp_titles.get(cid, cid),
-			attempts=c_atts,
-			obligations=c_obs,
-			intervals=c_ivs,
-			qa_reviews=qa_by_camp.get(cid, []),
-			dnc_since_by_lead=dnc_map,
-			policy_cfg=pol_cfg,
-			qa_enabled=qa_on,
-			min_attempts_enabled=min_on,
-			unknown_team_exclusions=sum(
-				1
-				for ob in c_obs
-				if ob["in_deadline_cohort"] and ob["resolved_attribution"] == UNKNOWN_HISTORICAL
-			),
-			lead_source_label=camp_sources.get(cid, ""),
+		c_acc = camp_accs.get(cid) or _ScopeAccumulator(track_trend=True)
+		snapshots.append(
+			c_acc.finalize(
+				scope_type="campaign",
+				scope_id=cid,
+				scope_label=all_camp_titles_cache.get(cid, cid),
+				policy_cfg=policy_cfg,
+				qa_enabled=qa_on,
+				min_attempts_enabled=min_on,
+				unknown_team_exclusions=c_acc.unknown_ob_cnt,
+				lead_source_label=camp_sources.get(cid, ""),
+				trend_keys=trend_keys,
+			)
 		)
-		c_snap["trend_series"] = _build_trend_series(period, c_atts, c_obs, c_ivs)
-		snapshots.append(c_snap)
 
-	reconciliation = verify_snapshot_reconciliation(ds, snapshots)
+	reconciliation = verify_snapshot_reconciliation({"qa_enabled": qa_on}, snapshots)
 	return {
 		"period": period,
-		"as_of": ds["as_of"],
-		"source_watermark": ds["source_watermark"],
+		"as_of": as_of_dt,
+		"source_watermark": final_watermark,
 		"metric_version": METRIC_VERSION,
 		"qa_enabled": qa_on,
 		"campaign_filter": campaign_filter or "",

@@ -28,7 +28,15 @@ from crm_cskh.p2_permissions import (
 	_is_system,
 	_roles,
 )
-from crm_cskh.services import contact_attempt, followup, ownership, reporting, runtime_cache
+from crm_cskh.services import (
+	bod_anonymizer,
+	contact_attempt,
+	followup,
+	lead_sources,
+	ownership,
+	reporting,
+	runtime_cache,
+)
 from crm_cskh.services import worker_intake as intake_svc
 from crm_cskh.services.errors import (
 	Conflict,
@@ -1385,6 +1393,9 @@ def execute_lifecycle_action(
 	next_action_due: str | None = None,
 	next_action_text: str | None = None,
 	cycle_source: str | None = None,
+	source_group: str | None = None,
+	source_detail: str | None = None,
+	lead_source: str | None = None,
 	campaign: str | None = None,
 	referrer: str | None = None,
 	target_assignee: str | None = None,
@@ -1540,15 +1551,26 @@ def execute_lifecycle_action(
 		meta["referrer"] = clean_ref_val
 		wi_updates["referrer"] = clean_ref_val
 	clean_cycle_src_param = ""
-	if cycle_source is not None and str(cycle_source).strip():
-		clean_src = sanitize_cell(parse_optional_str(cycle_source, "Nguồn đợt không hợp lệ.") or "")[:100]
+	raw_cycle_det = (
+		parse_optional_str(source_detail, "Tên nguồn đợt không hợp lệ.")
+		or parse_optional_str(lead_source, "Tên nguồn đợt không hợp lệ.")
+		or parse_optional_str(cycle_source, "Nguồn đợt không hợp lệ.")
+	)
+	raw_cycle_grp = parse_optional_str(source_group, "Nhóm nguồn báo cáo không hợp lệ.")
+	if raw_cycle_det or raw_cycle_grp:
+		cycle_src_binding = lead_sources.resolve_source_binding(
+			raw_source_group=raw_cycle_grp,
+			raw_source_detail=raw_cycle_det,
+			default_group="other",
+			fallback_detail_if_empty=raw_cycle_grp or "other",
+			strict_group=bool(raw_cycle_grp and raw_cycle_det),
+		)
+		clean_src = str(cycle_src_binding["source_detail"])[:140]
 		clean_cycle_src_param = clean_src
 		meta["cycle_source"] = clean_src
 		wi_updates["acquisition_channel"] = clean_src
-		if _has_v6_marketing_tables():
-			from crm_cskh.services import marketing_import
-
-			wi_updates["cycle_source_group"] = marketing_import.normalize_source_group(clean_src, clean_src)
+		if frappe.db.has_column("CSKH Work Item", "cycle_source_group"):
+			wi_updates["cycle_source_group"] = str(cycle_src_binding["source_group"])
 	if next_action_text is not None:
 		meta["next_action_text"] = sanitize_note_text(
 			parse_optional_str(next_action_text, "Việc tiếp theo không hợp lệ."),
@@ -2072,8 +2094,9 @@ def execute_lifecycle_action(
 				reason_type=rtype,
 				reason=reason_txt,
 				campaign=campaign,
-				source_group=eff_cycle_src,
-				source_detail=eff_cycle_src,
+				source_group=raw_cycle_grp or eff_cycle_src,
+				source_detail=clean_cycle_src_param or eff_cycle_src,
+				lead_source=lead_source,
 				referrer=referrer,
 				assigned_to=target_assignee or wi.get("assigned_to") or actor,
 				target_factory=fac_val,
@@ -2095,8 +2118,10 @@ def execute_lifecycle_action(
 				"previous_work_item": v6_reopen.get("previous_work_item") or wi.name,
 				"work_item": new_wi_name,
 				"lead": wi.lead,
+				"campaign": v6_reopen.get("campaign"),
 				"cycle_number": cint(v6_reopen.get("cycle_number") or 2),
 				"cycle_source": v6_reopen.get("cycle_source") or eff_cycle_src,
+				"cycle_source_detail": v6_reopen.get("cycle_source_detail") or eff_cycle_src,
 				"cycle_source_group": v6_reopen.get("cycle_source_group") or "",
 				"confirmed_workdays": 0,
 				"over_7_days_achieved": False,
@@ -2109,6 +2134,7 @@ def execute_lifecycle_action(
 			is_admin=is_admin,
 			is_leader_in_scope=is_leader_in_scope,
 			cycle_source=eff_cycle_src,
+			source_group=raw_cycle_grp,
 			campaign=campaign,
 			referrer=referrer,
 			target_factory=fac_val,
@@ -2473,6 +2499,7 @@ def _open_new_care_cycle_from_existing(
 	is_admin: bool,
 	is_leader_in_scope: bool,
 	cycle_source: str | None,
+	source_group: str | None = None,
 	campaign: str | None,
 	referrer: str | None,
 	target_factory: str,
@@ -2538,38 +2565,21 @@ def _open_new_care_cycle_from_existing(
 		frappe.db.delete("CSKH Active Claim", {"work_item": active_c["name"]})
 		ownership._close_open_interval(active_c["name"], now_dt)
 
-	# Determine target campaign for the new cycle
+	# Determine optional target campaign for the new cycle (campaign-free supported cleanly!)
 	from crm_cskh.p1_models import assert_campaign_allows_new_cycle
 
 	target_camp = parse_optional_str(campaign, "Mã chiến dịch không hợp lệ.")
-	if target_camp:
-		assert_campaign_allows_new_cycle(target_camp)
-	existing_campaigns = {w.get("campaign") for w in all_cycles if w.get("campaign")}
-	if not target_camp or target_camp in existing_campaigns:
-		# Create or select a re-care campaign if `(campaign, lead)` already exists on an older Work Item
-		recare_code = f"CHAM-SOC-LAI-{prev_count + 1}"
-		recare_camp = frappe.db.get_value("CSKH Campaign", {"code": recare_code}, "name")
-		if not recare_camp:
-			camp_payload = {
-				"doctype": "CSKH Campaign",
-				"code": recare_code,
-				"title": f"Đợt chăm sóc lại & điều chuyển đơn vị (#{prev_count + 1})",
-				"status": "Active",
-				"rule_version": 1,
-			}
-			if frappe.db.has_column("CSKH Campaign", "allow_self_sourced"):
-				camp_payload["allow_self_sourced"] = 1
-			if frappe.db.has_column("CSKH Campaign", "target_workdays"):
-				camp_payload["target_workdays"] = MIN_WORKDAYS_FOR_OVER_7_DAYS
-			recare_camp = frappe.get_doc(camp_payload).insert(ignore_permissions=True).name
-		target_camp = (
-			target_camp if (target_camp and target_camp not in existing_campaigns) else str(recare_camp)
-		)
-	eff_camp_tw = assert_campaign_allows_new_cycle(target_camp)
+	eff_camp_tw = assert_campaign_allows_new_cycle(target_camp, allow_empty=True)
 
-	clean_src = sanitize_cell(
-		parse_optional_str(cycle_source, "Nguồn đợt mới không hợp lệ.") or "Chăm sóc lại"
-	)[:100]
+	cycle_binding = lead_sources.resolve_source_binding(
+		raw_source_group=source_group,
+		raw_source_detail=cycle_source,
+		default_group="resigned_recare",
+		fallback_detail_if_empty="Chăm sóc lại",
+		strict_group=False,
+	)
+	clean_src = str(cycle_binding["source_detail"])[:140]
+	clean_src_grp = str(cycle_binding["source_group"])
 	clean_ref = sanitize_cell(parse_optional_str(referrer, "CTV không hợp lệ.") or "")[:100]
 
 	new_wi_payload = {
@@ -2588,6 +2598,10 @@ def _open_new_care_cycle_from_existing(
 	for col, val in (
 		("source_type", "self_sourced" if clean_src else "company_assigned"),
 		("acquisition_channel", clean_src),
+		("cycle_source_group", clean_src_grp),
+		("cycle_number", prev_count + 1),
+		("active_lead_lock", lead_id),
+		("previous_work_item", source_wi["name"]),
 		("target_factory", target_factory or None),
 		("target_industrial_zone", target_industrial_zone or None),
 		("worker_stage", "new_contact"),
@@ -2604,6 +2618,8 @@ def _open_new_care_cycle_from_existing(
 
 	new_wi_doc = frappe.get_doc(new_wi_payload).insert(ignore_permissions=True)
 	new_wi_name = str(new_wi_doc.name)
+	if frappe.db.has_column("CSKH Work Item", "owner"):
+		frappe.db.set_value("CSKH Work Item", new_wi_name, "owner", actor, update_modified=False)
 
 	frappe.db.delete("CSKH Active Claim", {"lead": lead_id})
 	frappe.get_doc(
@@ -2744,6 +2760,7 @@ def _matches_7_filters(
 	if campaign_filter and str(cyc.get("campaign") or "") != campaign_filter:
 		return False
 	if source_filter:
+		kind, norm_val = lead_sources.classify_source_filter_value(source_filter)
 		src_target = (
 			str(cyc.get("original_source") or "")
 			if source_mode == "original"
@@ -2751,8 +2768,23 @@ def _matches_7_filters(
 				cyc.get("cycle_source") or cyc.get("acquisition_channel") or cyc.get("source_type") or ""
 			)
 		)
-		if source_filter.lower() not in src_target.lower():
-			return False
+		grp_target = (
+			str(cyc.get("initial_source_group") or "")
+			if source_mode == "original"
+			else str(cyc.get("cycle_source_group") or "")
+		)
+		if not grp_target and src_target:
+			grp_target = str(
+				lead_sources.resolve_source_binding(raw_source_detail=src_target)["source_group"]
+			)
+		if kind == "group" and norm_val:
+			if grp_target != norm_val and source_filter.lower() not in src_target.lower():
+				return False
+		else:
+			if source_filter.lower() not in src_target.lower() and (
+				not norm_val or norm_val.casefold() != src_target.strip().casefold()
+			):
+				return False
 	if referrer_filter:
 		ref_target = (
 			str(cyc.get("original_referrer") or "")
@@ -3106,7 +3138,13 @@ def get_marketing_overview(
 		raise InvalidRequest("Từ ngày không được lớn hơn Đến ngày.")
 
 	team_f = (parse_optional_str(team, "Nhóm không hợp lệ.") or "").strip()
-	staff_f = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f_raw = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f = staff_f_raw
+	staff_f_display = staff_f_raw
+	if is_bod_only and staff_f_raw:
+		staff_f_display = bod_anonymizer.normalize_anonymous_staff_code(staff_f_raw)
+		matched_bod_u = bod_anonymizer.resolve_bod_staff_users(staff_f_display)
+		staff_f = next(iter(sorted(matched_bod_u))) if matched_bod_u else "__bod_unmatched__"
 	source_f = (parse_optional_str(source, "Nguồn không hợp lệ.") or "").strip()
 	src_mode = (parse_optional_str(source_mode, "Chế độ lọc nguồn không hợp lệ.") or "cycle").strip().lower()
 	if src_mode not in ("cycle", "original"):
@@ -3193,7 +3231,11 @@ def get_marketing_overview(
 	for a in filtered_attempts:
 		if a.get("staff_user"):
 			staff_users.add(a["staff_user"])
-	if staff_f and (scope["scope"] in ("system", "all") or staff_f == actor or _in_team(actor, staff_f)):
+	if (
+		staff_f
+		and staff_f != "__bod_unmatched__"
+		and (scope["scope"] in ("system", "all") or staff_f == actor or _in_team(actor, staff_f))
+	):
 		staff_users.add(staff_f)
 	if not staff_users and _is_staff(actor) and not is_bod_only:
 		staff_users.add(actor)
@@ -3204,7 +3246,11 @@ def get_marketing_overview(
 			continue
 		if team_f and user_team_map.get(u, "") != team_f:
 			continue
-		full_name = frappe.db.get_value("User", u, "full_name") or u
+		if is_bod_only:
+			pub_u, pub_name = bod_anonymizer.anonymize_staff_identity(u)
+		else:
+			pub_u = u
+			pub_name = frappe.db.get_value("User", u, "full_name") or u
 		u_cycles = [c for c in filtered_cycles if c.get("effective_owner") == u]
 		u_place_cycles = [c for c in filtered_cycles if c.get("placement_owner") == u]
 		u_attempts = [a for a in filtered_attempts if a.get("staff_user") == u]
@@ -3292,8 +3338,9 @@ def get_marketing_overview(
 
 		per_staff.append(
 			{
-				"user": u,
-				"full_name": full_name,
+				"user": pub_u,
+				"full_name": pub_name,
+				"is_anonymized": is_bod_only,
 				"team": user_team_map.get(u, ""),
 				# 13 required metrics for per-CSKH-staff overview:
 				"active_cycles": active_cnt,
@@ -3424,9 +3471,27 @@ def get_marketing_overview(
 	over_7_rate_on_verified = round((cohort_a / verified_total) * 100, 1) if verified_total > 0 else None
 	over_7_rate_on_total = round((cohort_a / cohort_n) * 100, 1) if cohort_n > 0 else None
 
+	if is_bod_only:
+		anon_opt_map: dict[str, dict[str, object]] = {}
+		for u in opt_staff_set:
+			code, lbl = bod_anonymizer.anonymize_staff_identity(u)
+			if code and code not in anon_opt_map:
+				anon_opt_map[code] = {"user": code, "full_name": lbl, "is_anonymized": True}
+		staff_opt_list = [anon_opt_map[c] for c in sorted(anon_opt_map)]
+	else:
+		staff_opt_list = [
+			{
+				"user": u,
+				"full_name": frappe.db.get_value("User", u, "full_name") or u,
+				"is_anonymized": False,
+			}
+			for u in sorted(opt_staff_set)
+		]
+
 	return {
 		"scope": "all" if scope["scope"] in ("system", "all") else scope["scope"],
 		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"period": {
 			"from": d_from.isoformat(),
 			"to": d_to.isoformat(),
@@ -3435,25 +3500,22 @@ def get_marketing_overview(
 			"date_from": d_from.isoformat(),
 			"date_to": d_to.isoformat(),
 			"team": team_f,
-			"staff": staff_f,
+			"staff": staff_f_display if is_bod_only else staff_f,
 			"source": source_f,
 			"source_mode": src_mode,
 			"campaign": camp_f,
-			"referrer": ref_f,
+			"referrer": "" if is_bod_only else ref_f,
 			"receiving_company": comp_f,
 		},
 		"filter_options": {
 			"teams": teams_list,
-			"staff": [
-				{"user": u, "full_name": frappe.db.get_value("User", u, "full_name") or u}
-				for u in sorted(opt_staff_set)
-			],
+			"staff": staff_opt_list,
 			"sources": sorted(opt_sources),
 			"campaigns": [
 				{"campaign": k, "title": v}
 				for k, v in sorted(opt_campaigns.items(), key=lambda pair: pair[1])
 			],
-			"referrers": sorted(opt_referrers),
+			"referrers": [] if is_bod_only else sorted(opt_referrers),
 			"receiving_companies": sorted(opt_companies),
 		},
 		"current_stock": {
@@ -3532,7 +3594,12 @@ def list_constituent_records(
 		raise InvalidRequest("Từ ngày không được lớn hơn Đến ngày.")
 
 	team_f = (parse_optional_str(team, "Nhóm không hợp lệ.") or "").strip()
-	staff_f = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f_raw = (parse_optional_str(staff, "Nhân viên không hợp lệ.") or "").strip()
+	staff_f = staff_f_raw
+	if is_bod_only and staff_f_raw:
+		anon_code = bod_anonymizer.normalize_anonymous_staff_code(staff_f_raw)
+		matched_bod_u = bod_anonymizer.resolve_bod_staff_users(anon_code)
+		staff_f = next(iter(sorted(matched_bod_u))) if matched_bod_u else "__bod_unmatched__"
 	source_f = (parse_optional_str(source, "Nguồn không hợp lệ.") or "").strip()
 	src_mode = (parse_optional_str(source_mode, "Chế độ lọc nguồn không hợp lệ.") or "cycle").strip().lower()
 	if src_mode not in ("cycle", "original"):

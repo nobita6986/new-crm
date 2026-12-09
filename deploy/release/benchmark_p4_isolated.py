@@ -59,6 +59,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import urllib.error
@@ -196,13 +197,184 @@ STAGING_VPS_CAPPED_BENCH_OVERRIDE_YAML = render_verify_compose_override_yaml(
 )
 
 
+CLEAN_STOPPED_BOOTSTRAP_RQ_WORKERS_PY = textwrap.dedent(
+    """
+    import json, os, frappe
+    from frappe.utils.background_jobs import get_redis_conn
+    from rq import Queue
+    from rq.registry import StartedJobRegistry
+
+    site_name = os.environ["BENCH_SITE"]
+    os.chdir("/home/frappe/frappe-bench/sites")
+    frappe.init(site=site_name, sites_path="/home/frappe/frappe-bench/sites")
+    frappe.connect()
+    removed_workers = []
+    cleaned_registries = []
+    try:
+        conn = get_redis_conn()
+        worker_keys = set()
+        for raw in conn.smembers("rq:workers") or ():
+            wk = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else str(raw)
+            if wk.startswith("rq:worker:"):
+                worker_keys.add(wk)
+        per_queue_sets = []
+        for rk in conn.keys("rq:workers:*") or ():
+            rk_s = rk.decode("utf-8", errors="ignore") if isinstance(rk, bytes) else str(rk)
+            per_queue_sets.append(rk_s)
+            for raw in conn.smembers(rk) or ():
+                wk = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else str(raw)
+                if wk.startswith("rq:worker:"):
+                    worker_keys.add(wk)
+        for wk in sorted(worker_keys):
+            with conn.pipeline() as pipe:
+                pipe.delete(wk)
+                pipe.srem("rq:workers", wk)
+                for rk_s in per_queue_sets:
+                    pipe.srem(rk_s, wk)
+                pipe.execute()
+            removed_workers.append(wk[len("rq:worker:"):])
+        for rk_s in per_queue_sets:
+            raw_q = rk_s[len("rq:workers:"):]
+            try:
+                q = Queue(raw_q, connection=conn)
+                reg = StartedJobRegistry(queue=q, connection=conn)
+                reg.cleanup()
+                cleaned_registries.append(raw_q)
+            except Exception:
+                pass
+    finally:
+        frappe.destroy()
+    print("G18_RQ_CLEANUP_JSON:" + json.dumps({
+        "removed_stale_bootstrap_workers": removed_workers,
+        "cleaned_started_registries": cleaned_registries,
+    }))
+    """
+)
+
+
+def _clean_restart_services_after_bootstrap(
+    *,
+    compose_base: list[str],
+    compose_env: dict[str, str],
+    site_name: str,
+    worker_stop_timeout_sec: int = 60,
+    stop_verify_wait_sec: float = 15.0,
+) -> dict[str, object]:
+    """Stop scheduler & RQ workers cleanly before restart so post-migrate jobs never leave zombie RQ keys."""
+    subprocess.run(
+        [
+            *compose_base,
+            "stop",
+            "-t",
+            str(int(worker_stop_timeout_sec)),
+            "scheduler",
+            "queue-short",
+            "queue-long",
+        ],
+        env=compose_env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=max(120, int(worker_stop_timeout_sec) + 60),
+    )
+
+    # Confirm queue-short and queue-long have actually stopped before cleaning any stale bootstrap keys.
+    stop_deadline = time.monotonic() + max(1.0, float(stop_verify_wait_sec))
+    still_running: list[str] = []
+    while True:
+        chk = subprocess.run(
+            [
+                *compose_base,
+                "ps",
+                "--status",
+                "running",
+                "--services",
+                "queue-short",
+                "queue-long",
+            ],
+            env=compose_env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if chk.returncode == 0:
+            still_running = [
+                ln.strip()
+                for ln in (chk.stdout or "").splitlines()
+                if ln.strip() in ("queue-short", "queue-long")
+            ]
+            if not still_running:
+                break
+        if time.monotonic() >= stop_deadline:
+            raise RuntimeError(
+                f"RQ worker container(s) failed to stop cleanly after migrate: {still_running}"
+            )
+        time.sleep(0.5)
+
+    cleanup_audit: dict[str, object] = {
+        "worker_stop_timeout_sec": int(worker_stop_timeout_sec),
+        "workers_confirmed_stopped": True,
+        "removed_stale_bootstrap_workers": [],
+        "cleaned_started_registries": [],
+    }
+    cleanup_proc = subprocess.run(
+        [
+            *compose_base,
+            "exec",
+            "-T",
+            "-e",
+            f"BENCH_SITE={site_name}",
+            "backend",
+            "/home/frappe/frappe-bench/env/bin/python",
+            "-",
+        ],
+        input=CLEAN_STOPPED_BOOTSTRAP_RQ_WORKERS_PY,
+        env=compose_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if cleanup_proc.returncode == 0:
+        markers = [
+            ln[len("G18_RQ_CLEANUP_JSON:") :]
+            for ln in (cleanup_proc.stdout or "").splitlines()
+            if ln.startswith("G18_RQ_CLEANUP_JSON:")
+        ]
+        if markers:
+            try:
+                cleanup_audit.update(json.loads(markers[-1]))
+            except Exception:
+                pass
+    cleanup_audit["cleanup_probe_rc"] = int(cleanup_proc.returncode)
+
+    subprocess.run(
+        [*compose_base, "restart", "backend", "websocket"],
+        env=compose_env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    subprocess.run(
+        [*compose_base, "start", "queue-short", "queue-long", "scheduler"],
+        env=compose_env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return cleanup_audit
+
+
 def capture_and_verify_pre_acceptance_runtime_config(
     *,
     compose_base: list[str],
     compose_env: dict[str, str],
     site_name: str,
     profile_key: str,
-    worker_registration_wait_sec: float = 10.0,
+    worker_registration_wait_sec: float = 20.0,
 ) -> dict[str, object]:
     """Capture cgroup & live worker counts for all 9 services and enforce declared limits fail-closed."""
     snapshot = collect_pre_acceptance_runtime_snapshot(
@@ -973,6 +1145,7 @@ def _execute_s1_http_acceptance_and_mixed_waves(
     staff_users = list(s1_in_container.get("staff_users") or [])  # type: ignore[arg-type]
     leader_users = list(s1_in_container.get("leader_users") or [])  # type: ignore[arg-type]
     bod_user = str(s1_in_container.get("bod_user") or "bod.bench@dev.local")
+    admin_bench_user = str(s1_in_container.get("admin_user") or "admin.bench@dev.local")
     primary_camp = str(s1_in_container.get("primary_campaign_id") or "")
     http_wis = list(s1_in_container.get("http_open_work_items") or [])  # type: ignore[arg-type]
 
@@ -980,7 +1153,8 @@ def _execute_s1_http_acceptance_and_mixed_waves(
     # - Sessions 0..39: 40 staff users (tab 1, with CSRF for POST writes)
     # - Sessions 40..73: 34 staff users (tab 2, independent browser session)
     # - Sessions 74..77: 4 team leaders
-    # - Sessions 78..79: 2 BOD sessions
+    # - Session 78: BOD session (`CSKH BOD Viewer`, executive overview only — blocked from drilldown per S4)
+    # - Session 79: CRM Admin session (`CSKH CRM Admin`, authorized for company & campaign KPI drill-down)
     login_targets: list[tuple[str, bool]] = []
     for u in staff_users:
         login_targets.append((str(u), True))
@@ -989,7 +1163,7 @@ def _execute_s1_http_acceptance_and_mixed_waves(
     for u in leader_users[:4]:
         login_targets.append((str(u), False))
     login_targets.append((bod_user, False))
-    login_targets.append((bod_user, False))
+    login_targets.append((admin_bench_user, False))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         sessions_80 = list(
@@ -1006,7 +1180,8 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         )
 
     staff_session_by_user = {s["user"]: s for s in sessions_80[:40]}
-    bod_session = sessions_80[-1]
+    bod_session = sessions_80[-2]
+    drilldown_session = sessions_80[-1]
     future_due_str = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%d 10:00:00")
 
     # 1. Staff `My Customers` (`GET customers.my_list`, target p95 <= 1500 ms) across 40 staff sessions
@@ -1248,7 +1423,7 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         "db_reconciliation": http_write_reconciliation,
     }
 
-    # 4. BOD Executive Overview (`GET get_executive_overview`, target p95 <= 3000 ms) & KPI Drill-down (`daily` + `monthly` 250k, target p95 <= 3000 ms) + negative scope check
+    # 4. BOD Executive Overview (`GET get_executive_overview`, target p95 <= 3000 ms) & authorized KPI Drill-down (`daily` + `monthly` 250k, target p95 <= 3000 ms) + negative scope checks
     _, neg_dd_status, _ = _http_call(
         base_url=base_url,
         site_name=site_name,
@@ -1256,14 +1431,23 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         path="/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown?period_type=monthly&period_key=2026-10&scope_type=company&metric_code=CONNECTED_RATE&page=1&page_size=20",
         method="GET",
     )
+    _, bod_neg_dd_status, _ = _http_call(
+        base_url=base_url,
+        site_name=site_name,
+        cookie_header=bod_session["cookie"],
+        path="/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown?period_type=monthly&period_key=2026-10&scope_type=company&metric_code=CONNECTED_RATE&page=1&page_size=20",
+        method="GET",
+    )
 
-    bod_scenarios = [
+    bod_overview_scenarios = [
         {
             "id": "bod_executive_overview_role_api",
             "method": "GET",
             "path": "/api/method/crm_cskh.api.p3_reporting.get_executive_overview?period_type=monthly&period_key=2026-10",
             "workload_class": "bod_kpi_snapshot_read_json_api",
         },
+    ]
+    drilldown_scenarios = [
         {
             "id": "kpi_drilldown_daily_campaign_role_api",
             "method": "GET",
@@ -1286,14 +1470,27 @@ def _execute_s1_http_acceptance_and_mixed_waves(
         },
     ]
     bod_role_results, _ = _run_http_wave(
-        bod_scenarios,
+        bod_overview_scenarios,
         base_url=base_url,
         site_name=site_name,
         cookie_header=bod_session["cookie"],
         concurrency=12,
         requests_per_scenario=120,
     )
+    drilldown_role_results, _ = _run_http_wave(
+        drilldown_scenarios,
+        base_url=base_url,
+        site_name=site_name,
+        cookie_header=drilldown_session["cookie"],
+        concurrency=12,
+        requests_per_scenario=120,
+    )
+    bod_role_results.update(drilldown_role_results)
     bod_role_results["staff_unauthorized_company_drilldown_http_status"] = neg_dd_status  # type: ignore[assignment]
+    bod_role_results["bod_unauthorized_company_drilldown_http_status"] = (
+        bod_neg_dd_status  # type: ignore[assignment]
+    )
+    bod_role_results["kpi_drilldown_actor"] = str(drilldown_session["user"])  # type: ignore[assignment]
 
     # 5. Mixed multi-user session waves at 20, 40, and 80 concurrent user sessions (`P4.md` §9.2 line 507)
     mixed_write_pool = http_wis[240:]
@@ -1337,11 +1534,11 @@ def _execute_s1_http_acceptance_and_mixed_waves(
                 )
                 return "bod_overview_api", lat, st, st == 200
             if bucket < 19:
-                # 10%: Paginated KPI Drill-down
+                # 10%: Paginated KPI Drill-down (authorized CRM Admin session within campaign scope; BOD is blocked per S4)
                 lat, st, _ = _http_call(
                     base_url=base_url,
                     site_name=site_name,
-                    cookie_header=bod_session["cookie"],
+                    cookie_header=drilldown_session["cookie"],
                     path=(
                         "/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown"
                         f"?period_type=daily&period_key=2026-10-27&scope_type=campaign"
@@ -2174,7 +2371,7 @@ if os.environ.get("S1_PROBE_ONLY") == "1":
         as_dict=True,
     )
 
-    frappe.set_user(bod_user)
+    frappe.set_user(admin_user)
     _probe_dd_lats, _probe_dd_errs = [], 0
     _t_dd0 = time.perf_counter()
     for _pg in range(1, 6):
@@ -2687,6 +2884,7 @@ bod_overview_summary = {
     "contact_attempt_table_scans_during_read": attempt_scans_on_dashboard,
 }
 
+frappe.set_user(admin_user)
 dd_lats, dd_errs = [], 0
 t0 = time.perf_counter()
 for pg in range(40):
@@ -3124,10 +3322,46 @@ from frappe.utils.background_jobs import generate_qname
 rq_conn = redis.from_url(frappe.conf.redis_queue)
 short_q_key = f"rq:queue:{generate_qname('short')}"
 all_q_keys = [f"rq:queue:{generate_qname(q)}" for q in ("short", "default", "long")]
+
+# Separate observational diagnostic before burst (does NOT delay or alter `rq_short_50_job_burst`)
+_diag_pre_short_depth = int(rq_conn.llen(short_q_key))
+_diag_pre_dirty_pending = None
+_diag_pre_short_busy_job_id = None
+_diag_pre_short_busy_job_desc = None
+try:
+    _dp_rows = frappe.db.sql(
+        "SELECT COUNT(*) FROM `tabCSKH KPI Dirty Scope` WHERE status = 'Pending'"
+    )
+    _diag_pre_dirty_pending = int(_dp_rows[0][0]) if _dp_rows else 0
+except Exception:
+    pass
+try:
+    _short_reg_key = f"rq:workers:{generate_qname('short')}"
+    for _mw in rq_conn.smembers(_short_reg_key) or ():
+        _mw_s = _mw.decode("utf-8", errors="ignore") if isinstance(_mw, bytes) else str(_mw)
+        _cj = rq_conn.hget(_mw_s, "current_job")
+        if _cj:
+            _diag_pre_short_busy_job_id = (
+                _cj.decode("utf-8", errors="ignore") if isinstance(_cj, bytes) else str(_cj)
+            )
+            _cd = rq_conn.hget(f"rq:job:{_diag_pre_short_busy_job_id}", "description")
+            if _cd:
+                _diag_pre_short_busy_job_desc = (
+                    _cd.decode("utf-8", errors="ignore")[:240]
+                    if isinstance(_cd, bytes)
+                    else str(_cd)[:240]
+                )
+            break
+except Exception:
+    pass
+
 t_rq0 = time.perf_counter()
 last_rq_job = None
+_burst_job_ids = []
 for j_idx in range(50):
     last_rq_job = frappe.enqueue("frappe.ping", queue="short", job_name=f"s1-lag-probe-{j_idx:03d}")
+    if getattr(last_rq_job, "id", None):
+        _burst_job_ids.append(str(last_rq_job.id))
 enqueue_50_ms = round((time.perf_counter() - t_rq0) * 1000.0, 2)
 peak_q_depth = int(rq_conn.llen(short_q_key))
 last_job_key = f"rq:job:{last_rq_job.id}" if getattr(last_rq_job, "id", None) else None
@@ -3143,6 +3377,60 @@ while time.perf_counter() < drain_deadline:
         break
     time.sleep(0.05)
 drain_50_ms = round((time.perf_counter() - t_drain0) * 1000.0, 2)
+
+# Post-burst observational diagnostic separating pre-existing `process_dirty_scopes` backlog from ping execution
+_diag_post_short_depth = int(rq_conn.llen(short_q_key))
+_diag_post_dirty_pending = None
+try:
+    _dp_rows2 = frappe.db.sql(
+        "SELECT COUNT(*) FROM `tabCSKH KPI Dirty Scope` WHERE status = 'Pending'"
+    )
+    _diag_post_dirty_pending = int(_dp_rows2[0][0]) if _dp_rows2 else 0
+except Exception:
+    pass
+_probe_finished_count = 0
+_probe_exec_ms = []
+_probe_queue_wait_ms = []
+try:
+    from datetime import datetime as _dt_parse
+    def _parse_rq_ts(raw_val):
+        if not raw_val:
+            return None
+        s = raw_val.decode("utf-8", errors="ignore") if isinstance(raw_val, bytes) else str(raw_val)
+        return _dt_parse.fromisoformat(s.replace("Z", "+00:00"))
+    for _jid in _burst_job_ids:
+        _jvals = rq_conn.hmget(f"rq:job:{_jid}", "status", "enqueued_at", "started_at", "ended_at")
+        _st_s = (
+            _jvals[0].decode("utf-8", errors="ignore")
+            if isinstance(_jvals[0], bytes)
+            else str(_jvals[0] or "")
+        )
+        if _st_s == "finished":
+            _probe_finished_count += 1
+        _t_enq = _parse_rq_ts(_jvals[1])
+        _t_st = _parse_rq_ts(_jvals[2])
+        _t_end = _parse_rq_ts(_jvals[3])
+        if _t_enq and _t_st:
+            _probe_queue_wait_ms.append(round((_t_st - _t_enq).total_seconds() * 1000.0, 2))
+        if _t_st and _t_end:
+            _probe_exec_ms.append(round((_t_end - _t_st).total_seconds() * 1000.0, 2))
+except Exception:
+    pass
+rq_short_process_dirty_scopes_diagnostic = {
+    "observational_only_no_burst_sequence_change": True,
+    "pre_burst_short_queue_depth": _diag_pre_short_depth,
+    "pre_burst_dirty_scopes_pending": _diag_pre_dirty_pending,
+    "pre_burst_short_worker_busy_job_id": _diag_pre_short_busy_job_id,
+    "pre_burst_short_worker_busy_job_description": _diag_pre_short_busy_job_desc,
+    "post_burst_short_queue_depth": _diag_post_short_depth,
+    "post_burst_dirty_scopes_pending": _diag_post_dirty_pending,
+    "probe_jobs_enqueued": len(_burst_job_ids),
+    "probe_jobs_finished_within_60s_window": _probe_finished_count,
+    "probe_job_queue_wait_p50_ms": _pct(_probe_queue_wait_ms, 50.0) if _probe_queue_wait_ms else None,
+    "probe_job_queue_wait_p95_ms": _pct(_probe_queue_wait_ms, 95.0) if _probe_queue_wait_ms else None,
+    "probe_job_exec_p50_ms": _pct(_probe_exec_ms, 50.0) if _probe_exec_ms else None,
+    "probe_job_exec_p95_ms": _pct(_probe_exec_ms, 95.0) if _probe_exec_ms else None,
+}
 
 # 8. MariaDB EXPLAIN plans on S1 tables (verifying composite index selection)
 explain_plans = {
@@ -3336,6 +3624,7 @@ out = {
             "drain_to_zero_lag_ms": drain_50_ms,
             "effective_worker_drain_jobs_per_sec": round(50.0 / (drain_50_ms / 1000.0), 2) if drain_50_ms > 0 else 0.0,
         },
+        "rq_short_process_dirty_scopes_diagnostic": rq_short_process_dirty_scopes_diagnostic,
     },
     "mariadb_explain_plans": explain_plans,
 }
@@ -3954,7 +4243,10 @@ def provision_and_execute_s1_benchmark(
         current_stage = "compose_up"
         s1_in_container: dict[str, object] | None = None
         http_report: dict[str, object] | None = None
+        pre_s1_runtime_snap: dict[str, object] | None = None
+        pre_http_runtime_snap: dict[str, object] | None = None
         pre_acceptance_runtime_snap: dict[str, object] | None = None
+        post_bootstrap_rq_cleanup: dict[str, object] | None = None
 
         try:
             subprocess.run(
@@ -4008,21 +4300,18 @@ def provision_and_execute_s1_benchmark(
                 )
 
             current_stage = "service_restart"
-            subprocess.run(
-                [
-                    *compose_base,
-                    "restart",
-                    "backend",
-                    "websocket",
-                    "queue-short",
-                    "queue-long",
-                    "scheduler",
-                ],
-                env=compose_env,
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=120,
+            post_bootstrap_rq_cleanup = _clean_restart_services_after_bootstrap(
+                compose_base=compose_base,
+                compose_env=compose_env,
+                site_name=site_name,
+            )
+
+            current_stage = "pre_s1_runtime_config_verification"
+            pre_s1_runtime_snap = capture_and_verify_pre_acceptance_runtime_config(
+                compose_base=compose_base,
+                compose_env=compose_env,
+                site_name=site_name,
+                profile_key=profile_key,
             )
 
             current_stage = "s1_in_container_benchmark"
@@ -4126,14 +4415,13 @@ def provision_and_execute_s1_benchmark(
                 )
 
             current_stage = "pre_acceptance_runtime_config_verification"
-            pre_acceptance_runtime_snap = (
-                capture_and_verify_pre_acceptance_runtime_config(
-                    compose_base=compose_base,
-                    compose_env=compose_env,
-                    site_name=site_name,
-                    profile_key=profile_key,
-                )
+            pre_http_runtime_snap = capture_and_verify_pre_acceptance_runtime_config(
+                compose_base=compose_base,
+                compose_env=compose_env,
+                site_name=site_name,
+                profile_key=profile_key,
             )
+            pre_acceptance_runtime_snap = pre_http_runtime_snap
 
             current_stage = "http_benchmark_execution"
             http_report = execute_isolated_benchmark(
@@ -4228,7 +4516,10 @@ def provision_and_execute_s1_benchmark(
                         or {},
                     }
                 },
+                "pre_s1_runtime_config_snapshot": pre_s1_runtime_snap,
+                "pre_http_runtime_config_snapshot": pre_http_runtime_snap,
                 "pre_acceptance_runtime_config_snapshot": pre_acceptance_runtime_snap,
+                "post_bootstrap_rq_cleanup": post_bootstrap_rq_cleanup,
                 "s1_domain_and_database_benchmark": s1_clean,
                 "worker_and_job_diagnostics": pre_teardown_diag,
                 "p4_9_2_acceptance_matrix": acceptance_matrix,
@@ -4278,7 +4569,10 @@ def provision_and_execute_s1_benchmark(
                     "verify_9_service_config_spec_sha256"
                 ],
                 "live_resource_headroom_precheck": live_headroom,
+                "pre_s1_runtime_config_snapshot": pre_s1_runtime_snap,
+                "pre_http_runtime_config_snapshot": pre_http_runtime_snap,
                 "pre_acceptance_runtime_config_snapshot": pre_acceptance_runtime_snap,
+                "post_bootstrap_rq_cleanup": post_bootstrap_rq_cleanup,
                 "s1_domain_and_database_benchmark": s1_partial,
                 "worker_and_job_diagnostics": pre_teardown_diag,
             }
@@ -4508,6 +4802,7 @@ def provision_and_execute_s1_short_probe(
                 stop_stats_event.wait(2.0)
 
         sampler_thread: threading.Thread | None = None
+        post_bootstrap_rq_cleanup: dict[str, object] | None = None
         try:
             subprocess.run(
                 [*compose_base, "up", "-d", "--no-build"],
@@ -4560,21 +4855,10 @@ def provision_and_execute_s1_short_probe(
                 )
 
             current_stage = "service_restart"
-            subprocess.run(
-                [
-                    *compose_base,
-                    "restart",
-                    "backend",
-                    "websocket",
-                    "queue-short",
-                    "queue-long",
-                    "scheduler",
-                ],
-                env=compose_env,
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=120,
+            post_bootstrap_rq_cleanup = _clean_restart_services_after_bootstrap(
+                compose_base=compose_base,
+                compose_env=compose_env,
+                site_name=site_name,
             )
 
             current_stage = "pre_acceptance_runtime_config_verification"
@@ -4992,6 +5276,7 @@ def provision_and_execute_s1_short_probe(
                     "service_worker_inspection"
                 ),
                 "pre_acceptance_runtime_config_snapshot": pre_acceptance_runtime_snap,
+                "post_bootstrap_rq_cleanup": post_bootstrap_rq_cleanup,
                 "s1_short_probe_telemetry": probe_in_container,
                 "queue_short_load_telemetry": queue_short_load_telemetry,
                 "queue_long_scaling_evaluation": queue_long_scaling_evaluation,
@@ -5041,6 +5326,7 @@ def provision_and_execute_s1_short_probe(
                 "probe_items": bounded_probe_items,
                 "live_resource_headroom_precheck": live_headroom,
                 "pre_acceptance_runtime_config_snapshot": pre_acceptance_runtime_snap,
+                "post_bootstrap_rq_cleanup": post_bootstrap_rq_cleanup,
                 "s1_short_probe_telemetry": probe_in_container,
                 "worker_and_job_diagnostics": pre_teardown_diag,
             }

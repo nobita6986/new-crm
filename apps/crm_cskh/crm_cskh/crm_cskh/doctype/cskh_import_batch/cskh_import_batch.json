@@ -150,6 +150,11 @@
    "label": "Source Group"
   },
   {
+   "fieldname": "source_detail",
+   "fieldtype": "Data",
+   "label": "Source Detail"
+  },
+  {
    "fieldname": "campaign",
    "fieldtype": "Link",
    "label": "Campaign",
@@ -229,6 +234,7 @@
   "csv_delimiter",
   "csv_encoding",
   "source_group",
+  "source_detail",
   "campaign",
   "referrer",
   "assignment_mode",

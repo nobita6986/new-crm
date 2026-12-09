@@ -1181,7 +1181,7 @@ def reopen_work_item(
 				)
 		from crm_cskh.p1_models import assert_campaign_allows_new_cycle
 
-		assert_campaign_allows_new_cycle(locked.campaign)
+		assert_campaign_allows_new_cycle(locked.campaign, allow_empty=True)
 
 		current_rev = cint(locked.revision or 1)
 		if exp_rev is not None and current_rev != exp_rev:

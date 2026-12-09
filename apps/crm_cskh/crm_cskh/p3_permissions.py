@@ -21,6 +21,8 @@ Enforces from Day 1:
 
 from __future__ import annotations
 
+import json
+
 import frappe
 from frappe.utils import cint
 
@@ -44,6 +46,57 @@ from crm_cskh.p2_permissions import (
 	_is_staff,
 	leader_authorized_work_item_sql,
 )
+from crm_cskh.services import bod_anonymizer
+
+BOD_ALLOWED_EXPORT_REPORT_TYPES = frozenset(
+	(
+		"executive_overview",
+		"team_comparison",
+		"employee_quality",
+		"campaign_quality",
+	)
+)
+VALID_P3_EXPORT_REPORT_TYPES = frozenset(
+	(
+		"executive_overview",
+		"team_comparison",
+		"employee_quality",
+		"campaign_quality",
+		"my_scorecard",
+		"metric_drilldown",
+	)
+)
+BOD_ALLOWED_KPI_RUN_SCOPES = frozenset(("all", "company", "team", "campaign"))
+
+
+def is_kpi_run_readable_by_bod(row: dict | None) -> bool:
+	"""Single source of truth for BOD read access on `CSKH KPI Run` (`R2`).
+
+	BOD may read ONLY the latest completed & published run within aggregate scopes
+	(`all`, `company`, `team`, `campaign`) — never `employee`, queued/running/failed,
+	or superseded (`is_latest_published = 0`) runs.
+	"""
+	if not row:
+		return False
+	status = str(row.get("status") or "").strip().lower()
+	scope_type = str(row.get("target_scope_type") or "all").strip().lower()
+	return bool(
+		status == "completed"
+		and cint(row.get("is_latest_published")) == 1
+		and scope_type in BOD_ALLOWED_KPI_RUN_SCOPES
+	)
+
+
+def _safe_parse_json_dict(raw: object) -> dict:
+	if isinstance(raw, dict):
+		return raw
+	if not raw or not isinstance(raw, str):
+		return {}
+	try:
+		parsed = json.loads(raw)
+	except (TypeError, ValueError):
+		return {}
+	return parsed if isinstance(parsed, dict) else {}
 
 
 def _subtree_users_sql(user: str) -> str:
@@ -279,8 +332,9 @@ def kpi_run_query_conditions(user=None, doctype=None) -> str:
 		return ""
 	if ROLE_BOD in roles:
 		return (
-			"`tabCSKH KPI Run`.`is_latest_published` = 1 "
-			"and `tabCSKH KPI Run`.`target_scope_type` in ('all', 'company', 'team', 'campaign')"
+			"`tabCSKH KPI Run`.`status` = 'completed' "
+			"and `tabCSKH KPI Run`.`is_latest_published` = 1 "
+			"and coalesce(`tabCSKH KPI Run`.`target_scope_type`, 'all') in ('all', 'company', 'team', 'campaign')"
 		)
 	if _is_leader(user):
 		nodes_sql = _subtree_nodes_sql(user)
@@ -309,10 +363,7 @@ def kpi_run_has_permission(doc=None, ptype="read", user=None) -> bool:
 	if not resolved:
 		return False
 	if ROLE_BOD in roles:
-		return bool(
-			cint(resolved.get("is_latest_published"))
-			and (resolved.get("target_scope_type") or "all") in ("all", "company", "team", "campaign")
-		)
+		return is_kpi_run_readable_by_bod(resolved)
 	if _is_leader(user):
 		t_type = (resolved.get("target_scope_type") or "all").lower()
 		if t_type not in ("team", "employee"):
@@ -339,7 +390,7 @@ def kpi_snapshot_query_conditions(user=None, doctype=None) -> str:
 	if ROLE_BOD in roles:
 		return (
 			"`tabCSKH KPI Snapshot`.`is_latest_published` = 1 "
-			"and `tabCSKH KPI Snapshot`.`scope_type` in ('company', 'team', 'employee', 'campaign')"
+			"and `tabCSKH KPI Snapshot`.`scope_type` in ('company', 'team', 'campaign')"
 		)
 	if _is_leader(user):
 		nodes_sql = _subtree_nodes_sql(user)
@@ -375,7 +426,7 @@ def kpi_snapshot_has_permission(doc=None, ptype="read", user=None) -> bool:
 	sid = resolved.get("scope_id") or ""
 	tfilter = resolved.get("team_filter") or ""
 	if ROLE_BOD in roles:
-		return stype in ("company", "team", "employee", "campaign")
+		return stype in ("company", "team", "campaign")
 	if _is_leader(user):
 		if stype == "team":
 			return bool(sid and _node_in_subtree(user, sid))
@@ -441,12 +492,12 @@ def is_export_job_currently_authorized(job_row: dict, user: str | None = None) -
 	Used at Stage 2 (`jobs/run_export.py` worker) and Stage 3 (`download_export` + `/private/files/...`).
 	Returns `(authorized, reason_code)`.
 	"""
-	from crm_cskh.services.p3_flags import is_p3_reporting_enabled
+	from crm_cskh.services.p3_flags import is_p3_export_enabled
 
 	user = user or frappe.session.user
 	if not user or user == "Guest":
 		return False, "FORBIDDEN_SCOPE"
-	if not is_p3_reporting_enabled():
+	if not is_p3_export_enabled():
 		return False, "POLICY_CONFLICT"
 	enabled = frappe.db.get_value("User", user, "enabled")
 	if enabled is not None and not cint(enabled):
@@ -460,7 +511,10 @@ def is_export_job_currently_authorized(job_row: dict, user: str | None = None) -
 	if not req_by or req_by != user:
 		return False, "FORBIDDEN_SCOPE"
 
-	report_type = job_row.get("report_type") or ""
+	report_type = str(job_row.get("report_type") or "").strip().lower()
+	export_format = str(job_row.get("export_format") or "csv").strip().lower()
+	if report_type not in VALID_P3_EXPORT_REPORT_TYPES or export_format != "csv":
+		return False, "FORBIDDEN_SCOPE"
 	scope_type = job_row.get("scope_type") or "company"
 	scope_id = job_row.get("scope_id") or ""
 	includes_pii = bool(cint(job_row.get("includes_pii")))
@@ -472,10 +526,21 @@ def is_export_job_currently_authorized(job_row: dict, user: str | None = None) -
 	if not (is_bod or is_leader or is_staff):
 		return False, "FORBIDDEN_SCOPE"
 
-	# BOD: aggregate only (`0` PII, no `my_scorecard`)
+	# BOD: aggregate only (`0` PII, NO `metric_drilldown`, NO `my_scorecard`, NO pre-patch un-anonymized employee exports; S4)
 	if is_bod and not (is_leader or is_staff):
-		if includes_pii or report_type == "my_scorecard":
+		if includes_pii or report_type not in BOD_ALLOWED_EXPORT_REPORT_TYPES:
 			return False, "FORBIDDEN_SCOPE"
+		if scope_type == "employee" and not bod_anonymizer.is_anonymous_staff_code(scope_id):
+			return False, "FORBIDDEN_SCOPE"
+		if report_type == "employee_quality":
+			raw_payload = job_row.get("filter_payload_json")
+			if raw_payload is None and job_row.get("name"):
+				raw_payload = frappe.db.get_value(
+					"CSKH Export Job", job_row.get("name"), "filter_payload_json"
+				)
+			payload_dict = _safe_parse_json_dict(raw_payload)
+			if not payload_dict.get("bod_staff_anonymized"):
+				return False, "FORBIDDEN_SCOPE"
 		return True, "OK"
 
 	# Team Leader: must STILL hold `Sales Manager` + active subtree covering `scope_id`
@@ -535,7 +600,7 @@ def authorized_export_job_names_for_user(
 	status_clause = "`status` = 'completed'" if completed_only else "`status` not in ('revoked', 'expired')"
 	rows = frappe.db.sql(
 		f"""
-		select name, report_type, scope_type, scope_id, includes_pii, requested_by, status, expires_at
+		select name, report_type, export_format, scope_type, scope_id, includes_pii, requested_by, status, expires_at, filter_payload_json
 		from `tabCSKH Export Job`
 		where requested_by = %s
 		  and {status_clause}
@@ -569,17 +634,25 @@ def is_export_file_downloadable(export_job_name: str, user: str | None = None) -
 		[
 			"name",
 			"report_type",
+			"export_format",
 			"scope_type",
 			"scope_id",
 			"includes_pii",
 			"requested_by",
 			"status",
 			"expires_at",
+			"filter_payload_json",
 		],
 		as_dict=True,
 	)
 	if not job_row:
 		return False
+	# Marketing XLSX exports are NEVER served via raw `/private/files/...` for non-system users (`F-CI-21`, `R1`)
+	if not _is_system(user):
+		r_type = str(job_row.get("report_type") or "").strip().lower()
+		e_fmt = str(job_row.get("export_format") or "csv").strip().lower()
+		if r_type not in VALID_P3_EXPORT_REPORT_TYPES or e_fmt != "csv":
+			return False
 	if job_row.status != "completed":
 		return False
 	if not job_row.expires_at or now_datetime() >= get_datetime(job_row.expires_at):

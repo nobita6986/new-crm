@@ -56,12 +56,22 @@
 	function renderTeams(data) {
 		cskh.clear(mainHost)
 
+		const canDrill = api.canViewDrilldown(data.meta)
+		const isAnonMode = api.isBodAnonymizedMode(data.meta)
+
 		if (data.summaryMetrics && data.summaryMetrics.length) {
-			w.renderThreePillars(mainHost, data.summaryMetrics, {
-				onDrilldown: function (metric) {
-					w.openDrilldownModal(metric, filterBar.getState())
-				},
-			})
+			w.renderThreePillars(
+				mainHost,
+				data.summaryMetrics,
+				canDrill
+					? {
+							meta: data.meta,
+							onDrilldown: function (metric) {
+								w.openDrilldownModal(metric, filterBar.getState())
+							},
+						}
+					: { meta: data.meta }
+			)
 		}
 
 		if (!data.rows || !data.rows.length) {
@@ -79,16 +89,16 @@
 					data.rows.map(function (r) {
 						const v = extractNumeric(r.first_touch_on_time_rate)
 						const rawTeam = r.team || r.team_id || ''
+						const resolvedTeam =
+							r.team_label || r.team_name || api.resolveTeamLabel(rawTeam) || rawTeam || ''
 						return {
 							label:
 								rawTeam === 'historical_attribution_unknown' ||
 								rawTeam === '__unattributed_historical_team__'
 									? t('Historical attribution unknown')
-									: r.team_label ||
-										r.team_name ||
-										api.resolveTeamLabel(rawTeam) ||
-										rawTeam ||
-										'—',
+									: (isAnonMode
+											? api.sanitizeSafeLabel(resolvedTeam, true)
+											: resolvedTeam) || '—',
 							value: v,
 							is_na: v === null,
 							color: '#0d9488',
@@ -107,13 +117,11 @@
 				const isUnknown =
 					rawTeam === 'historical_attribution_unknown' ||
 					rawTeam === '__unattributed_historical_team__'
+				const resolvedTeam =
+					row.team_label || row.team_name || api.resolveTeamLabel(rawTeam) || rawTeam || ''
 				const teamName = isUnknown
 					? t('Historical attribution unknown')
-					: row.team_label ||
-						row.team_name ||
-						api.resolveTeamLabel(rawTeam) ||
-						rawTeam ||
-						'—'
+					: (isAnonMode ? api.sanitizeSafeLabel(resolvedTeam, true) : resolvedTeam) || '—'
 				const conf = row.score_status || row.confidence_status || 'provisional'
 
 				return el('tr', { 'data-team': rawTeam }, [

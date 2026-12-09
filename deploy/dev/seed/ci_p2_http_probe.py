@@ -2162,12 +2162,12 @@ def main() -> int:
     check(
         "p2-http-f01-bod-ownership-history-no-leak",
         r,
-        r["status"] == 200
-        and len(body_payload(r).get("items", [])) >= 2
+        r["status"] == 403
+        and error_envelope(r).get("code") == "FORBIDDEN"
         and "Trần Bí Mật" not in raw_txt
         and "private_reason" not in raw_txt
         and hash_tag_re.search(raw_txt) is None,
-        "BOD ownership.history returns neutral public reason only (0 customer note, 0 private_reason, 0 [H:<16hex>])",
+        "S2: BOD ownership.history denied 403 FORBIDDEN (0 customer note, 0 private_reason, 0 [H:<16hex>])",
         "bod.viewer@dev.local",
     )
 
@@ -2188,11 +2188,11 @@ def main() -> int:
     check(
         "p2-http-f01-bod-rest-history-fields-no-leak",
         r,
-        r["status"] == 200
+        r["status"] == 403
         and "Trần Bí Mật" not in raw_rest_txt
         and "private_reason" not in raw_rest_txt
         and "payload_hash" not in raw_rest_txt,
-        "BOD /api/resource/CSKH Assignment History strips permlevel=1 fields and hides customer note",
+        "S2: BOD /api/resource/CSKH Assignment History denied 403 PermissionError with 0 leak",
         "bod.viewer@dev.local",
     )
 
@@ -2205,10 +2205,10 @@ def main() -> int:
     check(
         "p2-http-f01-bod-client-get-list-no-leak",
         r,
-        r["status"] == 200
+        r["status"] == 403
         and "Trần Bí Mật" not in raw_cgl_txt
         and "private_reason" not in raw_cgl_txt,
-        "BOD frappe.client.get_list strips private_reason and hides customer note",
+        "S2: BOD frappe.client.get_list on CSKH Assignment History denied 403 PermissionError with 0 leak",
         "bod.viewer@dev.local",
     )
 
@@ -2229,10 +2229,10 @@ def main() -> int:
     check(
         "p2-http-f01-bod-reportview-no-leak",
         r,
-        r["status"] == 200
+        r["status"] == 403
         and "Trần Bí Mật" not in raw_rv_txt
         and hash_tag_re.search(raw_rv_txt) is None,
-        "BOD reportview.get_list returns neutral public reason with 0 customer note and 0 [H:<16hex>]",
+        "S2: BOD reportview.get_list on CSKH Assignment History denied 403 PermissionError with 0 leak",
         "bod.viewer@dev.local",
     )
 
@@ -2242,18 +2242,13 @@ def main() -> int:
         f"/api/method/frappe.desk.form.load.getdoc?doctype=CSKH%20Assignment%20History&name={urllib.parse.quote(dnc_hist_name, safe='')}",
     )
     raw_gd_txt = str(r.get("text") or "")
-    gd_docs = (
-        (r.get("json") or {}).get("docs") if isinstance(r.get("json"), dict) else []
-    )
     check(
         "p2-http-f01-bod-getdoc-history-no-leak",
         r,
-        r["status"] == 200
-        and isinstance(gd_docs, list)
-        and len(gd_docs) == 1
-        and gd_docs[0].get("private_reason") is None
-        and "Trần Bí Mật" not in raw_gd_txt,
-        "BOD Desk getdoc on CSKH Assignment History hides private_reason and customer note",
+        r["status"] == 403
+        and "Trần Bí Mật" not in raw_gd_txt
+        and "private_reason" not in raw_gd_txt,
+        "S2: BOD Desk getdoc on CSKH Assignment History denied 403 PermissionError with 0 leak",
         "bod.viewer@dev.local",
     )
 

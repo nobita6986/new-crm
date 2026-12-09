@@ -260,19 +260,31 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 					page_size=20,
 				)
 
-		# Verify daily campaign (`den < 500` — previously bypassed fast path!) as `BOD Viewer` (`0` PII)
+		# Verify daily campaign (`den < 500` — previously bypassed fast path!) with redacted PII (`include_pii=0`),
+		# and confirm BOD Viewer is blocked unconditionally (`S4`).
 		frappe.set_user(self.bod_user)
-		bod_res = self._assert_fast_matches_reference(
+		with self.assertRaises(ForbiddenScope):
+			p3_reporting.get_metric_drilldown(
+				metric_code="CONNECTED_RATE",
+				period_type="daily",
+				period_key=d_key,
+				scope_type="campaign",
+				scope_id=self.shared_campaign,
+				include_pii=0,
+			)
+		frappe.set_user(self.admin_user)
+		redacted_res = self._assert_fast_matches_reference(
 			metric_code="CONNECTED_RATE",
 			period_type="daily",
 			period_key=d_key,
 			scope_type="campaign",
 			scope_id=self.shared_campaign,
 			filter_bucket="all_denominator",
+			include_pii=0,
 			page=1,
 			page_size=20,
 		)
-		for row in bod_res["rows"]:
+		for row in redacted_res["rows"]:
 			self.assertTrue(row["pii_redacted"])
 			self.assertEqual(row["lead"], "REDACTED")
 			self.assertIsNone(row["phone"])
@@ -684,7 +696,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 			)
 
 			# 1. Deep pagination past `offset=500` (`page=25`, `page=26`, `page=29`) across all 3 families
-			frappe.set_user(self.bod_user)
+			frappe.set_user(self.admin_user)
 			for mcode in (
 				"CONNECTED_RATE",
 				"FIRST_ATTEMPT_SLA_RATE",
@@ -761,7 +773,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 			finally:
 				frappe.flags.cskh_suppress_dirty_enqueue = prev_suppress
 
-			frappe.set_user(self.bod_user)
+			frappe.set_user(self.admin_user)
 			for mcode in ("CONNECTED_RATE", "FIRST_ATTEMPT_SLA_RATE", "CONTACT_ATTEMPT_COUNT"):
 				dirty_res = self._assert_fast_matches_reference(
 					metric_code=mcode,
@@ -796,7 +808,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 				frappe.db.commit()
 			finally:
 				frappe.flags.cskh_suppress_dirty_enqueue = prev_suppress
-			frappe.set_user(self.bod_user)
+			frappe.set_user(self.admin_user)
 			dirty_after_mutation = self._assert_fast_matches_reference(
 				metric_code="CONNECTED_RATE",
 				period_type="monthly",
@@ -833,7 +845,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 			execute_kpi_recompute(
 				resolve_period_spec("monthly", m_key), run_mode="restated", actor="Administrator"
 			)
-			frappe.set_user(self.bod_user)
+			frappe.set_user(self.admin_user)
 			void_res = self._assert_fast_matches_reference(
 				metric_code="CONTACT_ATTEMPT_COUNT",
 				period_type="monthly",
@@ -1197,7 +1209,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 
 			with runtime_cache.enable_runtime_cache_for_test():
 				# 1. Fresh state (`dirty_pending=False`) parity across pages 1..3
-				frappe.set_user(self.bod_user)
+				frappe.set_user(self.admin_user)
 				fresh_p1 = self._assert_fast_matches_reference(
 					metric_code="CONNECTED_RATE",
 					period_type="monthly",
@@ -1236,7 +1248,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 					)
 					return orig_sql(query, values, *args, **kwargs)
 
-				frappe.set_user(self.bod_user)
+				frappe.set_user(self.admin_user)
 				frappe.db.sql = _capture_sql
 				try:
 					dirty_p3 = p3_reporting.get_metric_drilldown(
@@ -1244,6 +1256,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 						period_type="monthly",
 						period_key=m_key,
 						scope_type="company",
+						include_pii=0,
 						page=3,
 						page_size=20,
 					)
@@ -1389,7 +1402,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 					frappe.db.sql_ddl(f"alter table `tab{dt_name}` drop index `{idx_name}`")
 				runtime_cache.clear_schema_cache()
 
-				frappe.set_user(self.bod_user)
+				frappe.set_user(self.admin_user)
 				fallback_res = self._assert_fast_matches_reference(
 					metric_code="CONNECTED_RATE",
 					period_type="monthly",
@@ -1411,7 +1424,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 				)
 				runtime_cache.bump_cache_domain(runtime_cache.DOMAIN_DIRTY_SCOPE)
 				frappe.db.commit()
-				frappe.set_user(self.bod_user)
+				frappe.set_user(self.admin_user)
 				in_flight_res = self._assert_fast_matches_reference(
 					metric_code="CONNECTED_RATE",
 					period_type="monthly",
@@ -1431,7 +1444,7 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 				frappe.db.commit()
 				worker_res = process_dirty_scopes(max_scopes=25)
 				self.assertGreaterEqual(int(worker_res.get("processed_scopes") or 0), 1)
-				frappe.set_user(self.bod_user)
+				frappe.set_user(self.admin_user)
 				post_worker_res = self._assert_fast_matches_reference(
 					metric_code="CONNECTED_RATE",
 					period_type="monthly",
@@ -1797,13 +1810,14 @@ class TestP3G18DrilldownOptimization(P3TestCase):
 					captured_cold_sql.append(" ".join(str(q).lower().split()))
 					return orig_sql(q, *a, **kw)
 
-				frappe.set_user(self.bod_user)
+				frappe.set_user(self.admin_user)
 				with patch.object(frappe.db, "sql", side_effect=_spy_cold):
 					cold_clean = p3_reporting.get_metric_drilldown(
 						metric_code="CONNECTED_RATE",
 						period_type="monthly",
 						period_key=m_key,
 						scope_type="company",
+						include_pii=0,
 						page=1,
 						page_size=20,
 					)
@@ -1913,6 +1927,7 @@ try:
 			period_type="monthly",
 			period_key=cfg["m_key"],
 			scope_type="company",
+			include_pii=cfg.get("include_pii"),
 			page=1,
 			page_size=20,
 		)
@@ -1932,12 +1947,13 @@ finally:
 """
 				procs = []
 				for p_idx in range(4):
-					actor_u = "Administrator" if (p_idx % 2 == 0) else self.bod_user
+					actor_u = "Administrator" if (p_idx % 2 == 0) else self.admin_user
 					arg_json = json.dumps(
 						{
 							"site": site_name,
 							"sites_path": sites_path,
 							"actor": actor_u,
+							"include_pii": 1 if (p_idx % 2 == 0) else 0,
 							"m_key": m_key,
 							"barrier_key": barrier_key,
 							"party_size": 4,
@@ -2031,7 +2047,7 @@ finally:
 				runtime_cache.clear_all_local_caches()
 				runtime_cache.set_cross_process_diag_mode(probe_enabled=True, disable_coalesce=True)
 				runtime_cache.reset_coalesce_telemetry(clear_redis_diag=True)
-				before_c12 = _run_threaded_drilldown_wave(12, self.bod_user, clear_l1_each=True)
+				before_c12 = _run_threaded_drilldown_wave(12, self.admin_user, clear_l1_each=True)
 				self.assertTrue(all(r["pagination"]["total"] == 89 for r in before_c12))
 				before_stats = runtime_cache.read_cross_process_diag_telemetry()["totals"]
 				self.assertEqual(before_stats["sql_count_executions"], 12)
@@ -2041,7 +2057,7 @@ finally:
 				runtime_cache.clear_all_local_caches()
 				runtime_cache.set_cross_process_diag_mode(probe_enabled=True, disable_coalesce=False)
 				runtime_cache.reset_coalesce_telemetry(clear_redis_diag=True)
-				after_c12 = _run_threaded_drilldown_wave(12, self.bod_user, clear_l1_each=True)
+				after_c12 = _run_threaded_drilldown_wave(12, self.admin_user, clear_l1_each=True)
 				self.assertTrue(all(r["pagination"]["total"] == 89 for r in after_c12))
 				after_c12_stats = runtime_cache.read_cross_process_diag_telemetry()["totals"]
 				self.assertEqual(after_c12_stats["sql_count_executions"], 1, after_c12_stats)
@@ -2116,6 +2132,15 @@ finally:
 				)
 				self.assertEqual(rem_dirty, 0, worker_out)
 				frappe.set_user(self.bod_user)
+				with self.assertRaises(ForbiddenScope):
+					p3_reporting.get_metric_drilldown(
+						metric_code="CONNECTED_RATE",
+						period_type="monthly",
+						period_key=m_key,
+						scope_type="company",
+						include_pii=0,
+					)
+				frappe.set_user(self.admin_user)
 				runtime_cache.on_before_request()
 				runtime_cache.reset_coalesce_telemetry(clear_redis_diag=True)
 				post_worker = self._assert_fast_matches_reference(

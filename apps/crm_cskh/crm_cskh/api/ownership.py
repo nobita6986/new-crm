@@ -34,6 +34,17 @@ def _can_read_private_history_reason(user: str) -> bool:
 	return bool({"System Manager", "CSKH CRM Admin", "Sales Manager", "Sales User"} & roles)
 
 
+def _require_history_read(user: str | None = None) -> None:
+	"""Allow operational roles (`System Manager`, `CSKH CRM Admin`, `Sales Manager`, `Sales User`); deny BOD & Guest (S2)."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return
+	roles = set(frappe.get_roles(user))
+	if {"System Manager", "CSKH CRM Admin", "Sales Manager", "Sales User"} & roles:
+		return
+	raise Forbidden("You may not read this assignment history.")
+
+
 def _run_with_tx_retry(fn, max_retries: int = 3):
 	"""Retry top-level ownership RPC mutations on transient MariaDB `1213` / `1020` aborts."""
 	attempt = 0
@@ -118,8 +129,9 @@ def revoke(work_item=None, expected_owner=None, reason=None, request_id=None, re
 
 @frappe.whitelist(methods=["GET"])
 def history(work_item=None, limit=50):
-	"""Return the append-only assignment history of a work item (`F-P2-01`)."""
+	"""Return the append-only assignment history of a work item (`F-P2-01`, S2)."""
 	actor = frappe.session.user
+	_require_history_read(actor)
 	work_item_val = parse_optional_str(work_item, "The work item must be a string.")
 	if not work_item_val:
 		raise InvalidRequest("The work item is required.")

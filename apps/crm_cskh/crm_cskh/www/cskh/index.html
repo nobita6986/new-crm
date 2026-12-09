@@ -33,12 +33,13 @@
 						</div>
 
 						<select id="mkt-quick-source" class="mkt-quick-select" aria-label="Lọc nguồn khai thác">
-							<option value="">Tất cả 4 nguồn khai thác</option>
+							<option value="">Tất cả nguồn khai thác</option>
 							<option value="facebook_ads">Nguồn: Facebook Ads</option>
 							<option value="tiktok_ads">Nguồn: TikTok Ads</option>
 							<option value="ctv_referral">Nguồn: CTV giới thiệu</option>
 							<option value="resigned_recare">Nguồn: NLĐ cũ chăm lại</option>
 							<option value="self_sourced">Nguồn: CSKH tự khai thác</option>
+							<option value="other">Nguồn: Nguồn khác</option>
 						</select>
 
 						<select id="mkt-filter-staff" class="mkt-quick-select" aria-label="Lọc nhân viên CSKH">
@@ -86,14 +87,8 @@
 						</label>
 						<label class="cskh-field">
 							<span>{{ _("Source") }} (Chi tiết)</span>
-							<input id="mkt-filter-source" class="cskh-input" type="text" list="mkt-sources-datalist" placeholder="facebook_ads, tiktok_ads, ctv_referral...">
+							<input id="mkt-filter-source" class="cskh-input" type="text" list="mkt-sources-datalist" placeholder="Facebook Ads, Zalo OA, CTV...">
 							<datalist id="mkt-sources-datalist"></datalist>
-						</label>
-						<label class="cskh-field">
-							<span>{{ _("Campaign") }}</span>
-							<select id="mkt-filter-campaign" class="cskh-select">
-								<option value="">{{ _("All") }}</option>
-							</select>
 						</label>
 						<label class="cskh-field">
 							<span>{{ _("Collaborator (CTV)") }}</span>
@@ -117,6 +112,9 @@
 						{% if (cskh_capabilities or {}).get('pii') %}
 						<a class="cskh-btn is-small" href="/cskh/my-customers?add=1">+ Thêm nhanh 1 SĐT</a>
 						<a class="cskh-btn is-small" href="/cskh/import">Đẩy Excel (.xlsx/.xls/.csv)</a>
+						{% if (cskh_capabilities or {}).get('admin') or (cskh_capabilities or {}).get('leader') %}
+						<a class="cskh-btn is-small" href="/cskh/phan-cong">{{ _("Assignment") }}</a>
+						{% endif %}
 						{% endif %}
 					</div>
 				</div>

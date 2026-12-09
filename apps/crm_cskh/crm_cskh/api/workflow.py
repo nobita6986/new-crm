@@ -398,11 +398,11 @@ def progress_summary(campaign=None, date_from=None, date_to=None):
 
 @frappe.whitelist(methods=["GET"])
 def reconcile(campaign=None):
-	"""Read-only P2 database invariant check (`P2.md` §15.5) for Admin / BOD."""
+	"""Read-only P2 database invariant check (`P2.md` §15.5, S3) restricted to System Manager / CSKH CRM Admin."""
 	actor = frappe.session.user
 	if not actor or actor == "Guest":
 		raise Forbidden("Bạn cần đăng nhập để kiểm tra đối soát dữ liệu.")
-	if not (_is_system(actor) or bool({ROLE_ADMIN, ROLE_BOD} & _roles(actor))):
-		raise Forbidden("Chỉ CSKH CRM Admin hoặc BOD được chạy đối soát P2.")
+	if not (_is_system(actor) or ROLE_ADMIN in _roles(actor)):
+		raise Forbidden("Chỉ CSKH CRM Admin hoặc Quản trị hệ thống được chạy đối soát P2.")
 	camp_val = parse_optional_str(campaign, "Mã chiến dịch không hợp lệ.")
 	return read_model.reconcile_p2_invariants(campaign=camp_val or None)

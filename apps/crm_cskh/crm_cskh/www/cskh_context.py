@@ -38,7 +38,8 @@ WORKFLOW_PII_ROLES = {"Sales User", "Sales Manager", ROLE_ADMIN}
 POOL_ROLES = {"Sales Manager", ROLE_ADMIN, ROLE_BOD}
 DASHBOARD_ROLES = {ROLE_BOD, ROLE_ADMIN, "Sales Manager"}
 IMPORT_ROLES = {ROLE_ADMIN}
-CAMPAIGN_READ_ROLES = {ROLE_ADMIN, ROLE_BOD, "Sales Manager"}
+ASSIGNMENT_READ_ROLES = {ROLE_ADMIN, ROLE_BOD, "Sales Manager"}
+CAMPAIGN_READ_ROLES = ASSIGNMENT_READ_ROLES
 SETTINGS_READ_ROLES = {ROLE_ADMIN, ROLE_BOD, "Sales Manager"}
 
 # P3 quality, SLA & scorecard page role grants (docs/p3/report-api-contract.md §2).
@@ -62,7 +63,7 @@ P3_NAV_KEYS = {
 NAV_ITEMS = (
 	{"key": "import", "route": "/cskh/import", "label": "Import list"},
 	{"key": "pool", "route": "/cskh/pool", "label": "Customer pool"},
-	{"key": "campaigns", "route": "/cskh/campaigns", "label": "Campaigns and rules"},
+	{"key": "assignments", "route": "/cskh/phan-cong", "label": "Assignment"},
 	{"key": "my-customers", "route": "/cskh/my-customers", "label": "My customers"},
 	{"key": "callbacks", "route": "/cskh/callbacks", "label": "Callbacks schedule"},
 	{"key": "progress", "route": "/cskh/progress", "label": "Care progress"},
@@ -97,7 +98,7 @@ NAV_BY_ROLE = {
 		"callbacks",
 		"progress",
 		"dashboard",
-		"campaigns",
+		"assignments",
 		"pool",
 		"import",
 		"settings",
@@ -111,7 +112,7 @@ NAV_BY_ROLE = {
 	ROLE_BOD: {
 		"dashboard",
 		"progress",
-		"campaigns",
+		"assignments",
 		"pool",
 		"quality-overview",
 		"team-quality",
@@ -422,6 +423,10 @@ def build_context(
 	scoped_leader_flag = bool(leader_root_team)
 	leader_flag = bool(admin_flag or scoped_leader_flag)
 	can_transfer_owner_flag = bool(admin_flag or scoped_leader_flag)
+	if scoped_leader_flag:
+		visible |= {"assignments", "pool", "import"}
+		nav_items = [item for item in NAV_ITEMS if item["key"] in visible]
+		p3_subnav = [item for item in nav_items if item.get("phase") == "p3"]
 
 	ui_bundle = runtime_cache.get_static_cskh_ui_bundle(LANGUAGE)
 	branding = runtime_cache.get_website_branding()
@@ -449,6 +454,8 @@ def build_context(
 		"can_revoke": admin_flag,
 		"can_revoke_owner": admin_flag,
 		"can_manage_settings": admin_flag,
+		"can_manage_catalog": admin_flag,
+		"can_assign_records": bool(admin_flag or scoped_leader_flag),
 		"can_review_correction": admin_flag,
 		"p3_enabled": show_p3_nav,
 		"qa_enabled": is_qa_enabled(),

@@ -6,7 +6,7 @@
 	{% if cskh_capabilities.get("can_recompute_kpi") %}
 	<button type="button" id="p3-btn-recompute" class="cskh-btn">{{ _("Request KPI recompute") }}</button>
 	{% endif %}
-	{% if cskh_capabilities.get("can_export_report") %}
+	{% if cskh_capabilities.get("can_export_report") and cskh_capabilities.get("pii") %}
 	<button type="button" id="p3-btn-export" class="cskh-btn is-primary">{{ _("Export report") }}</button>
 	{% endif %}
 {% endblock %}

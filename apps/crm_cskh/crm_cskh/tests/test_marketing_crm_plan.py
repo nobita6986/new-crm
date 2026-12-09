@@ -38,12 +38,14 @@ from crm_cskh.services import (
 	contact_attempt,
 	correction,
 	followup,
+	lead_sources,
 	marketing_import,
 	marketing_placement,
 	marketing_reporting,
 	ownership,
 	read_model,
 	runtime_cache,
+	source_assignment,
 	worker_intake,
 	worker_lifecycle,
 )
@@ -65,6 +67,7 @@ class _SqliteFrappeHarness:
 	SCHEMA_DDL = """
 	CREATE TABLE `tabUser` (
 		`name` TEXT PRIMARY KEY, `full_name` TEXT, `enabled` INTEGER DEFAULT 1,
+		`time_zone` TEXT DEFAULT 'Asia/Ho_Chi_Minh', `user_image` TEXT,
 		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabHas Role` (
@@ -76,9 +79,24 @@ class _SqliteFrappeHarness:
 		`is_group` INTEGER DEFAULT 0, `lft` INTEGER, `rgt` INTEGER, `enabled` INTEGER DEFAULT 1,
 		`creation` TEXT, `modified` TEXT
 	);
+	CREATE TABLE `tabCRM Lead Source` (
+		`name` TEXT PRIMARY KEY, `source_name` TEXT UNIQUE,
+		`cskh_source_group` TEXT, `cskh_normalized_name_key` TEXT UNIQUE,
+		`owner` TEXT, `modified_by` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Distribution Run` (
+		`name` TEXT PRIMARY KEY, `campaign` TEXT, `idempotency_key` TEXT UNIQUE,
+		`rule_version` INTEGER DEFAULT 1, `selection_fingerprint` TEXT,
+		`status` TEXT DEFAULT 'planned', `preview_json` TEXT, `actual_json` TEXT,
+		`state_json` TEXT, `expires_at` TEXT, `started_at` TEXT, `finished_at` TEXT,
+		`error` TEXT, `lease_expires_at` TEXT, `progress` INTEGER DEFAULT 0,
+		`source_group` TEXT, `source_detail` TEXT, `import_batch` TEXT,
+		`assignment_mode` TEXT, `requested_by` TEXT, `team_scope` TEXT,
+		`owner` TEXT, `modified_by` TEXT, `creation` TEXT, `modified` TEXT
+	);
 	CREATE TABLE `tabCRM Lead` (
 		`name` TEXT PRIMARY KEY, `first_name` TEXT, `last_name` TEXT, `lead_name` TEXT,
-		`mobile_no` TEXT, `email` TEXT, `source` TEXT, `status` TEXT DEFAULT 'New', `lead_owner` TEXT,
+		`mobile_no` TEXT, `phone` TEXT, `email` TEXT, `source` TEXT, `status` TEXT DEFAULT 'New', `lead_owner` TEXT,
 		`cskh_is_placeholder_name` INTEGER DEFAULT 0,
 		`cskh_do_not_contact` INTEGER DEFAULT 0, `cskh_dnc_reason` TEXT, `cskh_dnc_at` TEXT,
 		`cskh_dnc_work_item` TEXT,
@@ -121,6 +139,10 @@ class _SqliteFrappeHarness:
 		`allow_leader_reopen` INTEGER DEFAULT 1,
 		`allow_staff_self_close` INTEGER DEFAULT 1,
 		`max_followup_horizon_days` INTEGER DEFAULT 60,
+		`p3_enabled` INTEGER DEFAULT 1,
+		`p3_reporting_enabled` INTEGER DEFAULT 1,
+		`p3_sla_enabled` INTEGER DEFAULT 1,
+		`qa_enabled` INTEGER DEFAULT 0,
 		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Outcome Code` (
@@ -186,6 +208,7 @@ class _SqliteFrappeHarness:
 		`to_user` TEXT, `actor` TEXT, `event_at` TEXT, `reason` TEXT, `private_reason` TEXT,
 		`payload_hash` TEXT, `ownership_start` TEXT, `ownership_end` TEXT,
 		`event_id` TEXT UNIQUE, `distribution_run` TEXT, `team_at_assignment` TEXT,
+		`attribution_status` TEXT DEFAULT 'authoritative',
 		`creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Contact Attempt` (
@@ -245,7 +268,61 @@ class _SqliteFrappeHarness:
 	CREATE TABLE `tabFile` (
 		`name` TEXT PRIMARY KEY, `file_name` TEXT, `file_url` TEXT,
 		`is_private` INTEGER DEFAULT 1, `owner` TEXT, `content` BLOB,
+		`attached_to_doctype` TEXT, `attached_to_name` TEXT,
 		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH KPI Run` (
+		`name` TEXT PRIMARY KEY, `period_type` TEXT, `period_key` TEXT,
+		`from_date` TEXT, `to_date` TEXT, `campaign_filter` TEXT DEFAULT '',
+		`scope_type` TEXT DEFAULT 'all', `scope_id` TEXT,
+		`run_mode` TEXT DEFAULT 'full', `status` TEXT DEFAULT 'completed',
+		`metric_version` TEXT DEFAULT 'cskh-metrics-v2', `as_of` TEXT,
+		`source_watermark` TEXT, `is_latest_published` INTEGER DEFAULT 1,
+		`is_restated` INTEGER DEFAULT 0, `restated_from_run` TEXT,
+		`requested_by` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH KPI Snapshot` (
+		`name` TEXT PRIMARY KEY, `kpi_run` TEXT, `period_type` TEXT, `period_key` TEXT,
+		`from_date` TEXT, `to_date` TEXT, `campaign_filter` TEXT DEFAULT '',
+		`lead_source_filter` TEXT DEFAULT '',
+		`scope_type` TEXT, `scope_id` TEXT, `scope_label` TEXT,
+		`parent_team_id` TEXT, `parent_team_label` TEXT,
+		`metric_version` TEXT DEFAULT 'cskh-metrics-v2', `is_latest_published` INTEGER DEFAULT 1,
+		`active_staff_count` INTEGER DEFAULT 0, `distinct_work_items` INTEGER DEFAULT 0,
+		`ownership_intervals_count` INTEGER DEFAULT 0, `work_items_touched` INTEGER DEFAULT 0,
+		`contact_attempt_count` INTEGER DEFAULT 0, `connected_attempt_count` INTEGER DEFAULT 0,
+		`metrics_json` TEXT, `attempt_breakdown_json` TEXT, `exclusion_counts_json` TEXT,
+		`score_components_json` TEXT, `trend_series_json` TEXT, `extra_json` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Dirty Scope` (
+		`name` TEXT PRIMARY KEY, `period_month` TEXT, `campaign` TEXT DEFAULT '',
+		`status` TEXT DEFAULT 'pending', `reason` TEXT, `trigger_reference` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH SLA Obligation` (
+		`name` TEXT PRIMARY KEY, `obligation_type` TEXT, `work_item` TEXT, `lead` TEXT,
+		`campaign` TEXT, `owner_user` TEXT, `team_at_obligation` TEXT,
+		`attribution_status` TEXT DEFAULT 'authoritative', `status` TEXT DEFAULT 'open',
+		`started_at` TEXT, `original_due_at` TEXT, `effective_due_at` TEXT,
+		`fulfilled_at` TEXT, `breached_at` TEXT, `is_paused` INTEGER DEFAULT 0,
+		`informational_only` INTEGER DEFAULT 0, `followup_task` TEXT, `reschedule_seq` INTEGER DEFAULT 0,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH QA Review` (
+		`name` TEXT PRIMARY KEY, `work_item` TEXT, `campaign` TEXT, `reviewed_staff` TEXT,
+		`team_at_review` TEXT, `status` TEXT DEFAULT 'draft', `cohort_type` TEXT DEFAULT 'random_sample',
+		`passed` INTEGER DEFAULT 0, `reviewed_at` TEXT, `feedback_summary` TEXT,
+		`creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Working Calendar` (
+		`name` TEXT PRIMARY KEY, `title` TEXT, `timezone` TEXT DEFAULT 'Asia/Ho_Chi_Minh',
+		`enabled` INTEGER DEFAULT 1, `is_default` INTEGER DEFAULT 1,
+		`workdays_json` TEXT, `holidays_json` TEXT, `creation` TEXT, `modified` TEXT
+	);
+	CREATE TABLE `tabCSKH Team Membership History` (
+		`name` TEXT PRIMARY KEY, `user` TEXT, `team_node` TEXT,
+		`effective_from` TEXT, `effective_to` TEXT, `creation` TEXT, `modified` TEXT
 	);
 	CREATE TABLE `tabCSKH Import Batch` (
 		`name` TEXT PRIMARY KEY, `source_file` TEXT, `file_display_name` TEXT,
@@ -522,6 +599,7 @@ class _SqliteFrappeHarness:
 
 	def sql(self, query: str, params=(), as_dict: bool = False, pluck: bool = False):
 		q = re.sub(r"\s+(?:for\s+update|lock\s+in\s+share\s+mode)\b", "", query, flags=re.IGNORECASE)
+		q = re.sub(r"\b(?:use|force)\s+index\s*\([^)]+\)", "", q, flags=re.IGNORECASE)
 		q = q.replace("%s", "?")
 		norm_p = tuple(self._norm_param(x) for x in (params or ()))
 		try:
@@ -577,7 +655,13 @@ class _SqliteFrappeHarness:
 		return " AND ".join(clauses), params
 
 	def get_value(
-		self, doctype: str, filters, fieldname="name", as_dict: bool = False, order_by: str | None = None
+		self,
+		doctype: str,
+		filters,
+		fieldname="name",
+		as_dict: bool = False,
+		order_by: str | None = None,
+		cache: bool = False,
 	):
 		if not self.table_exists(doctype):
 			return None
@@ -727,6 +811,8 @@ class _SqliteFrappeHarness:
 						self["name"] = str(self["code"])
 					elif dt == "CSKH Campaign" and self.get("code"):
 						self["name"] = str(self["code"])
+					elif dt == "CRM Lead Source" and self.get("source_name"):
+						self["name"] = str(self["source_name"])
 					else:
 						prefix = "".join(w[:3].upper() for w in dt.split())
 						self["name"] = harness.next_id(prefix)
@@ -752,6 +838,10 @@ class _SqliteFrappeHarness:
 				return self
 
 			def insert(self, ignore_permissions: bool = False, ignore_links: bool = False):
+				if self.get("doctype") == "CRM Lead Source":
+					from crm_cskh.v6_models import validate_crm_lead_source
+
+					validate_crm_lead_source(self)
 				self._validate_custom_selects()
 				return self.db_insert()
 
@@ -769,6 +859,14 @@ class _SqliteFrappeHarness:
 				if self["doctype"] == "File" and self["name"] in harness.file_blobs:
 					return harness.file_blobs[self["name"]]
 				return self.get("content")
+
+			def as_dict(self):
+				return dict(self)
+
+			def reload(self):
+				fresh = harness.get_doc(self["doctype"], self["name"])
+				self.update(fresh)
+				return self
 
 		doc = _SqliteDoc(payload)
 		if not is_existing:
@@ -792,6 +890,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 				1 if (dt, field) == ("FCRM Settings", "enable_sales_hierarchy") else None
 			),
 			get_all=self.h.get_all,
+			count=lambda dt, filters=None: len(self.h.get_all(dt, filters=filters))
+			if self.h.table_exists(dt)
+			else 0,
 			set_value=self.h.set_value,
 			delete=self.h.delete,
 			sql=self.h.sql,
@@ -852,6 +953,8 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 			followup,
 			contact_attempt,
 			correction,
+			lead_sources,
+			source_assignment,
 			worker_intake,
 			worker_lifecycle,
 		):
@@ -860,6 +963,9 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 		for p in self.patchers:
 			p.start()
 		self.h.validate_models = True
+
+	def _as_user(self, user: str) -> None:
+		frappe.session.user = user
 
 	def tearDown(self) -> None:
 		for p in reversed(self.patchers):
@@ -5719,6 +5825,4160 @@ class TestMarketingCrmPlanEndToEnd(unittest.TestCase):
 					"None",
 				):
 					self.assertNotIn(leaked_tok, bod_xlsx_text)
+
+	def test_manual_lead_source_catalog_normalization_concurrency_dedup_rbac_and_bod_zero_pii(
+		self,
+	) -> None:
+		"""Manual `CRM Lead Source` CRUD: normalization, concurrent duplicate 409, migration backfill, RBAC & BOD 0-PII."""
+		from crm_cskh.patches.v6_0.marketing_crm_lifecycle import backfill_lead_source_catalog_metadata
+		from crm_cskh.v6_models import validate_crm_lead_source
+		from crm_cskh.v6_permissions import lead_source_has_permission
+
+		# 1. Pure CSKH CRM Admin (`can_manage_catalog=True`) creates manual source with whitespace & NFD normalization
+		self._as_user("admin@crm.vn")
+		cat_admin = mkt_rpc.get_status_catalog()
+		self.assertTrue(cat_admin["permissions"]["can_manage_catalog"])
+		self.assertTrue(cat_admin["permissions"]["can_assign_by_source"])
+
+		nfd_raw = "  Ho\u0323\u0302i   cho\u031b\u0323\tvie\u0323\u0302c la\u0300m   VSIP  "
+		created = mkt_rpc.create_lead_source(source_name=nfd_raw, source_group="facebook_ads")
+		self.assertTrue(created["created"])
+		self.assertEqual(created["source_name"], "Hội chợ việc làm VSIP")
+		self.assertEqual(created["source_group"], "facebook_ads")
+		self.assertFalse(created["is_default_group_source"])
+		self.assertEqual(
+			self.h.get_value("CRM Lead Source", "Hội chợ việc làm VSIP", "cskh_normalized_name_key"),
+			"hội chợ việc làm vsip",
+		)
+
+		# Audit event recorded durably
+		audit_ev = self.h.get_all(
+			"CSKH Audit Event",
+			filters={"entity_type": "CRM Lead Source", "entity_name": "Hội chợ việc làm VSIP"},
+			fields=["event_type", "actor"],
+		)
+		self.assertEqual(len(audit_ev), 1)
+		self.assertEqual(audit_ev[0]["event_type"], "lead_source_created")
+		self.assertEqual(audit_ev[0]["actor"], "admin@crm.vn")
+
+		# 2. Validation: empty, whitespace-only, control char, >140 chars, invalid source_group rejected (400)
+		for bad_name in ("", "   \t\n ", "abc\x07def", "A" * 141):
+			with self.assertRaises(InvalidRequest):
+				mkt_rpc.create_lead_source(source_name=bad_name)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.create_lead_source(source_name="Nguồn Hợp Lệ", source_group="invalid_group")
+
+		# 3. Duplicate prevention (case/whitespace variants -> 409 DUPLICATE)
+		with self.assertRaises(Conflict) as dup_ctx:
+			mkt_rpc.create_lead_source(source_name="HỘI   CHỢ VIỆC LÀM vsip", source_group="other")
+		self.assertEqual(dup_ctx.exception.code, "DUPLICATE")
+
+		# 4. Simulated concurrent duplicate race bypassing pre-check -> hits SQLite UNIQUE index -> 409 DUPLICATE
+		with mock.patch.object(
+			lead_sources,
+			"lookup_lead_source",
+			side_effect=[None, {"source_name": "Hội chợ việc làm VSIP", "source_group": "facebook_ads"}],
+		):
+			with self.assertRaises(Conflict) as race_ctx:
+				mkt_rpc.create_lead_source(source_name="hội chợ việc làm vsip", source_group="facebook_ads")
+			self.assertEqual(race_ctx.exception.code, "DUPLICATE")
+
+		# 5. Migration backfill on pre-existing legacy rows (including pre-existing case collision) stays collision-safe
+		self.h.conn.execute(
+			"INSERT INTO `tabCRM Lead Source` (`name`, `source_name`, `creation`, `modified`) "
+			"VALUES ('Facebook Ads', 'Facebook Ads', '2026-10-01 00:00:00', '2026-10-01 00:00:00')"
+		)
+		self.h.conn.execute(
+			"INSERT INTO `tabCRM Lead Source` (`name`, `source_name`, `creation`, `modified`) "
+			"VALUES ('facebook ads', 'facebook ads', '2026-10-02 00:00:00', '2026-10-02 00:00:00')"
+		)
+		bf1 = backfill_lead_source_catalog_metadata()
+		self.assertEqual(bf1["collision_rows_skipped"], 1)
+		self.assertEqual(
+			self.h.get_value("CRM Lead Source", "Facebook Ads", "cskh_source_group"), "facebook_ads"
+		)
+		self.assertEqual(
+			self.h.get_value("CRM Lead Source", "Facebook Ads", "cskh_normalized_name_key"), "facebook ads"
+		)
+		# Second run is idempotent
+		bf2 = backfill_lead_source_catalog_metadata()
+		self.assertEqual(bf2["updated"], 0)
+
+		# 6. RBAC matrix on create_lead_source & Desk/REST write guard
+		for denied_u in ("mgr.north@crm.vn", "staff.a@crm.vn", "bod@crm.vn"):
+			self._as_user(denied_u)
+			with self.assertRaises(Forbidden):
+				mkt_rpc.create_lead_source(source_name=f"Nguồn Trái Phép {denied_u}")
+			self.assertIs(lead_source_has_permission(None, ptype="create", user=denied_u), False)
+			self.assertIs(lead_source_has_permission(None, ptype="write", user=denied_u), False)
+			self.assertIsNone(lead_source_has_permission(None, ptype="read", user=denied_u))
+			with self.assertRaises((Forbidden, frappe.PermissionError)):
+				validate_crm_lead_source(frappe._dict({"source_name": "Bypass Desk"}))
+		self.assertIs(lead_source_has_permission(None, ptype="read", user="Guest"), False)
+
+		# 7. BOD receives strictly 0-PII catalog metadata (no worker/CTV/email PII)
+		self._as_user("bod@crm.vn")
+		bod_ls = mkt_rpc.list_lead_sources(search="vsip")
+		self.assertEqual(bod_ls["role_profile"], "bod")
+		self.assertFalse(bod_ls["can_manage_catalog"])
+		self.assertFalse(bod_ls["allow_pii"])
+		self.assertTrue(bod_ls["pii_redacted"])
+		self.assertEqual(bod_ls["total"], 1)
+		self.assertEqual(bod_ls["items"][0]["source_name"], "Hội chợ việc làm VSIP")
+		bod_cat = mkt_rpc.get_status_catalog()
+		self.assertFalse(bod_cat["permissions"]["can_manage_catalog"])
+		self.assertFalse(bod_cat["permissions"]["can_assign_by_source"])
+		self.assertFalse(bod_cat["permissions"]["allow_pii"])
+		self.assertIn("Hội chợ việc làm VSIP", [x["source_name"] for x in bod_cat["lead_sources"]])
+		bod_dump = json.dumps({"ls": bod_ls, "cat": bod_cat}, ensure_ascii=False)
+		self.assertNotIn("admin@crm.vn", bod_dump)
+		self.assertNotIn("staff.a@crm.vn", bod_dump)
+
+	def test_campaign_free_intake_import_and_new_cycle_preserve_initial_vs_cycle_source_with_zero_campaigns(
+		self,
+	) -> None:
+		"""Zero campaigns in DB: intake, file import preview/confirm, recare cycle, contact & >=8d milestone all run cleanly without auto-creating campaigns."""
+		# Delete ALL campaigns so `tabCSKH Campaign` is completely empty!
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Hội chợ việc làm VSIP", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Zalo Tuyển Dụng Bắc Ninh", source_group="self_sourced")
+
+		# 1. `list_intake_campaigns` does NOT auto-create a default campaign when none exist
+		self._as_user("staff.a@crm.vn")
+		camp_list = worker_intake.list_intake_campaigns(actor="staff.a@crm.vn")
+		self.assertIsNone(camp_list["default_campaign"])
+		self.assertEqual(camp_list["total"], 0)
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		# 2. Worker intake & bulk intake with manual source and NO campaign
+		intake1 = worker_intake.add_self_sourced_worker(
+			phone="0919001101",
+			full_name="Nguyễn Văn Không Chiến Dịch",
+			source_detail="Zalo Tuyển Dụng Bắc Ninh",
+			target_factory="Canon Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		self.assertIsNone(intake1["campaign"])
+		self.assertEqual(intake1["source_group"], "self_sourced")
+		self.assertEqual(intake1["source_detail"], "Zalo Tuyển Dụng Bắc Ninh")
+		self.assertEqual(self.h.get_value("CRM Lead", intake1["lead"], "source"), "Zalo Tuyển Dụng Bắc Ninh")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", intake1["lead"], "cskh_initial_source_group"), "self_sourced"
+		)
+		self.assertEqual(
+			self.h.get_value("CRM Lead", intake1["lead"], "cskh_initial_source_detail"),
+			"Zalo Tuyển Dụng Bắc Ninh",
+		)
+		self.assertIsNone(self.h.get_value("CSKH Work Item", intake1["work_item"], "campaign"))
+
+		bulk_res = worker_intake.bulk_add_self_sourced_workers(
+			lines_text="0919001102 | Trần Thị Dán Nhanh | 2000 | VSIP",
+			source_detail="Zalo Tuyển Dụng Bắc Ninh",
+			actor="staff.a@crm.vn",
+		)
+		self.assertIsNone(bulk_res["campaign"])
+		self.assertEqual(bulk_res["protected_count"], 1)
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		# 3. File import preview + confirm WITHOUT campaign (`assignment_mode="unassigned_pool"`)
+		self._as_user("mgr.north@crm.vn")
+		csv_bytes = (
+			"Họ tên,Số điện thoại,Nguồn,Nhà máy\n"
+			"Lê Văn Nhập File 1,0919001201,,Samsung Bắc Ninh\n"
+			"Lê Văn Nhập File 2,0919001202,Kênh Tự Do Chưa Đăng Ký,Foxconn\n"
+		).encode()
+		up = mkt_rpc.upload_marketing_import_file(
+			file_name="no_camp_import.csv",
+			content_base64=__import__("base64").b64encode(csv_bytes).decode("ascii"),
+		)
+		prev = mkt_rpc.preview_marketing_import(
+			file_name=up["file_id"],
+			mapping={
+				"full_name": "Họ tên",
+				"phone": "Số điện thoại",
+				"source": "Nguồn",
+				"target_factory": "Nhà máy",
+			},
+			source_detail="Hội chợ việc làm VSIP",
+			assignment_mode="unassigned_pool",
+		)
+		self.assertIsNone(prev["campaign"])
+		self.assertEqual(prev["source_group"], "facebook_ads")
+		self.assertEqual(prev["source_detail"], "Hội chợ việc làm VSIP")
+		conf = mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+		self.assertIsNone(conf["campaign"])
+		self.assertEqual(conf["queued_unassigned_count"], 2)
+		self.assertEqual(conf["source_detail"], "Hội chợ việc làm VSIP")
+		# Non-admin import MUST NOT auto-create `CRM Lead Source` for unregistered text
+		self.assertIsNone(self.h.exists("CRM Lead Source", {"source_name": "Kênh Tự Do Chưa Đăng Ký"}))
+		# ZERO campaigns created across intake + import!
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+		# 4. Campaign-free contact log -> close -> open new CareCycle with DIFFERENT manual source
+		#    Verify immutable initial Lead source vs per-cycle source + full placement & >=8d milestone without campaign!
+		self._as_user("staff.a@crm.vn")
+		mkt_rpc.record_contact_log(
+			work_item=intake1["work_item"],
+			channel="phone_call",
+			outcome_code="not_suitable",
+			note="Đợt 1 chưa phù hợp",
+			close_cycle=True,
+			completion_reason="Chưa phù hợp ca làm",
+			request_id="cf-close-1",
+		)
+		cycle2 = mkt_rpc.open_new_care_cycle(
+			lead=intake1["lead"],
+			reason_type="resigned_recare",
+			reason="NLĐ chủ động liên hệ lại qua Hội chợ VSIP",
+			source_detail="Hội chợ việc làm VSIP",
+			assigned_to="staff.a@crm.vn",
+			target_factory="Canon Quế Võ",
+		)
+		self.assertIsNone(cycle2["campaign"])
+		self.assertEqual(cycle2["cycle_source_detail"], "Hội chợ việc làm VSIP")
+		self.assertEqual(cycle2["cycle_source_group"], "facebook_ads")
+		# Immutable initial worker source strictly preserved!
+		self.assertEqual(cycle2["initial_source_group_preserved"], "self_sourced")
+		self.assertEqual(cycle2["initial_source_detail_preserved"], "Zalo Tuyển Dụng Bắc Ninh")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", intake1["lead"], "cskh_initial_source_detail"),
+			"Zalo Tuyển Dụng Bắc Ninh",
+		)
+
+		plc = mkt_rpc.confirm_actual_placement(
+			work_item=cycle2["work_item"],
+			actual_start_date="2026-11-10",
+			receiving_company="Canon Quế Võ",
+			industrial_zone="KCN Quế Võ",
+			idempotency_key="cf-plc-1",
+		)
+		wd = mkt_rpc.record_workday_confirmation(
+			placement=plc["placement_id"],
+			check_date="2026-11-18",
+			confirmed_days=8,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Xác nhận bảng chấm công đủ 8 ngày công không cần chiến dịch",
+			idempotency_key="cf-wd-8",
+		)
+		self.assertTrue(wd["milestone_created_now"])
+		self.assertTrue(wd["milestone_achieved"])
+		# Still ZERO campaigns in DB!
+		self.assertEqual(self.h.sql("SELECT COUNT(*) FROM `tabCSKH Campaign`")[0][0], 0)
+
+	def test_source_based_selection_and_explicit_vs_round_robin_assignment_rbac_and_audit(self) -> None:
+		"""Source-based selection & explicit/round-robin assignment without campaign, team isolation, audit trail & BOD 0-PII."""
+		# Keep one historical legacy 7d campaign to verify it stays untouched and protected!
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self.h.conn.execute(
+			"INSERT INTO `tabCSKH Campaign` (`name`, `code`, `title`, `status`, `target_workdays`, `allow_self_sourced`, `creation`, `modified`) "
+			"VALUES ('CAMP-HIST-7D', 'CAMP-HIST-7D', 'Chiến dịch lịch sử 7 ngày', 'Active', 7, 1, '2026-08-01 00:00:00', '2026-08-01 00:00:00')"
+		)
+		# Add an unscoped Sales Manager (not in `CRM Sales Hierarchy`) for fail-closed RBAC verification
+		self.h.roles_by_user["mgr.unscoped@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "mgr.unscoped@crm.vn", "full_name": "Unscoped Mgr", "enabled": 1}
+		).insert()
+		for rname in ("Sales Manager", "Sales User"):
+			self.h.make_doc(
+				{"doctype": "Has Role", "parent": "mgr.unscoped@crm.vn", "parenttype": "User", "role": rname}
+			).insert()
+
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Sự kiện KCN Quế Võ", source_group="other")
+		mkt_rpc.create_lead_source(source_name="Fanpage Tuyển Dụng Bắc Ninh", source_group="facebook_ads")
+
+		# Team North manager imports 6 workers into unassigned pool (NO campaign)
+		self._as_user("mgr.north@crm.vn")
+		north_csv = "\n".join(
+			[
+				"Họ tên,Số điện thoại",
+				*[f"NLĐ Sự Kiện {i},091910000{i}" for i in range(1, 7)],
+			]
+		).encode("utf-8")
+		up_n = mkt_rpc.upload_marketing_import_file(
+			file_name="team_north_event.csv",
+			content_base64=__import__("base64").b64encode(north_csv).decode("ascii"),
+		)
+		prev_n = mkt_rpc.preview_marketing_import(
+			file_name=up_n["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Sự kiện KCN Quế Võ",
+			assignment_mode="unassigned_pool",
+		)
+		conf_n = mkt_rpc.confirm_marketing_import(batch_id=prev_n["batch_id"])
+		self.assertEqual(conf_n["queued_unassigned_count"], 6)
+
+		# Admin imports 2 workers into global unassigned pool (NO campaign)
+		self._as_user("admin@crm.vn")
+		adm_csv = ("Họ tên,Số điện thoại\nNLĐ Fanpage 1,0919200001\nNLĐ Fanpage 2,0919200002\n").encode()
+		up_a = mkt_rpc.upload_marketing_import_file(
+			file_name="admin_fanpage.csv",
+			content_base64=__import__("base64").b64encode(adm_csv).decode("ascii"),
+		)
+		prev_a = mkt_rpc.preview_marketing_import(
+			file_name=up_a["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage Tuyển Dụng Bắc Ninh",
+			assignment_mode="unassigned_pool",
+		)
+		conf_a = mkt_rpc.confirm_marketing_import(batch_id=prev_a["batch_id"])
+		self.assertEqual(conf_a["queued_unassigned_count"], 2)
+		admin_wis = [
+			r["work_item"] for r in mkt_rpc.list_assignable_records(import_batch=prev_a["batch_id"])["items"]
+		]
+
+		# 1. Team North Manager sees ONLY Team North's 6 records; cannot access Admin's batch or cross-team target
+		self._as_user("mgr.north@crm.vn")
+		north_pool = mkt_rpc.list_assignable_records(source="Sự kiện KCN Quế Võ")
+		self.assertEqual(north_pool["total"], 6)
+		self.assertEqual(north_pool["source_summary"][0]["source_detail"], "Sự kiện KCN Quế Võ")
+		eligible_u = {t["user"] for t in north_pool["eligible_targets"]}
+		self.assertIn("staff.a@crm.vn", eligible_u)
+		self.assertIn("staff.b@crm.vn", eligible_u)
+		self.assertNotIn("staff.other@crm.vn", eligible_u)
+
+		with self.assertRaises(Forbidden):
+			mkt_rpc.list_assignable_records(import_batch=prev_a["batch_id"])
+		with self.assertRaises(Forbidden):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.other@crm.vn",
+				source="Sự kiện KCN Quế Võ",
+			)
+		with self.assertRaises(Forbidden):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.a@crm.vn",
+				work_items=admin_wis,
+			)
+
+		# 2. Team North Manager dry_run + explicit assignment of 2 selected Work Items (idempotent + conflict check)
+		first_two = [north_pool["items"][0]["work_item"], north_pool["items"][1]["work_item"]]
+		dry = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=first_two,
+			dry_run=True,
+		)
+		self.assertTrue(dry["dry_run"])
+		self.assertEqual(dry["total_matched"], 2)
+		self.assertEqual(dry["per_user_counts"], {"staff.a@crm.vn": 2})
+		# DB still untouched after dry_run
+		self.assertEqual(self.h.get_value("CSKH Work Item", first_two[0], "status"), "queued")
+
+		exp_res = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=first_two,
+			reason="Giao 2 hồ sơ ưu tiên cho Staff A",
+			idempotency_key="src-exp-north-01",
+		)
+		self.assertFalse(exp_res["idempotent_replay"])
+		self.assertEqual(exp_res["assigned_count"], 2)
+		self.assertIsNone(exp_res["campaign"])
+		# Verify audit trail + ownership sync
+		run_id_1 = exp_res["run_id"]
+		self.assertEqual(self.h.get_value("CSKH Distribution Run", run_id_1, "status"), "completed")
+		self.assertIsNone(self.h.get_value("CSKH Distribution Run", run_id_1, "campaign"))
+		self.assertEqual(self.h.get_value("CSKH Work Item", first_two[0], "allocation_run"), run_id_1)
+		lead_0 = north_pool["items"][0]["lead"]
+		self.assertEqual(self.h.get_value("CRM Lead", lead_0, "lead_owner"), "staff.a@crm.vn")
+		self.assertEqual(
+			self.h.get_value("CRM Lead", lead_0, "cskh_initial_source_detail"), "Sự kiện KCN Quế Võ"
+		)
+		self.assertTrue(
+			self.h.exists(
+				"CSKH Assignment History", {"work_item": first_two[0], "distribution_run": run_id_1}
+			)
+		)
+		self.assertTrue(
+			self.h.exists(
+				"CSKH Audit Event", {"work_item": first_two[0], "event_type": "source_assignment_assigned"}
+			)
+		)
+
+		# Idempotent replay + conflict on different payload
+		replay = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=first_two,
+			reason="Giao 2 hồ sơ ưu tiên cho Staff A",
+			idempotency_key="src-exp-north-01",
+		)
+		self.assertTrue(replay["idempotent_replay"])
+		self.assertEqual(replay["run_id"], run_id_1)
+		with self.assertRaises(Conflict) as idem_ctx:
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.b@crm.vn",
+				work_items=first_two,
+				idempotency_key="src-exp-north-01",
+			)
+		self.assertEqual(idem_ctx.exception.code, "IDEMPOTENCY_CONFLICT")
+
+		# 3. Team North Manager round-robin distributes remaining 4 records by source evenly (2 / 2)
+		rr_res = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.b@crm.vn"],
+			source="Sự kiện KCN Quế Võ",
+			reason="Chia đều 4 hồ sơ còn lại từ nguồn Sự kiện KCN Quế Võ",
+		)
+		self.assertEqual(rr_res["assigned_count"], 4)
+		self.assertEqual(rr_res["per_user_counts"], {"staff.a@crm.vn": 2, "staff.b@crm.vn": 2})
+		self.assertEqual(mkt_rpc.list_assignable_records(source="Sự kiện KCN Quế Võ")["total"], 0)
+
+		# 4. RBAC blocks Staff, unscoped Manager, and BOD on assignment actions; BOD gets 0-PII run summaries
+		for blocked_u in ("staff.a@crm.vn", "mgr.unscoped@crm.vn", "bod@crm.vn"):
+			self._as_user(blocked_u)
+			with self.assertRaises(Forbidden):
+				mkt_rpc.list_assignable_records(source="Sự kiện KCN Quế Võ")
+			with self.assertRaises(Forbidden):
+				mkt_rpc.assign_by_source(
+					assignment_mode="explicit_user",
+					target_user="staff.a@crm.vn",
+					source="Sự kiện KCN Quế Võ",
+				)
+
+		self._as_user("bod@crm.vn")
+		bod_runs = mkt_rpc.list_source_assignment_runs()
+		self.assertFalse(bod_runs["allow_pii"])
+		self.assertTrue(bod_runs["pii_redacted"])
+		self.assertGreaterEqual(bod_runs["total"], 2)
+		bod_runs_json = json.dumps(bod_runs, ensure_ascii=False)
+		self.assertNotIn("mgr.north@crm.vn", bod_runs_json)
+		self.assertNotIn("staff.a@crm.vn", bod_runs_json)
+		self.assertNotIn("requested_by", bod_runs_json)
+		self.assertNotIn("per_user_counts", bod_runs_json)
+
+		# 5. Admin assigns global batch evenly across teams (`staff.a` + `staff.other`) & historical 7d campaign stays protected
+		self._as_user("admin@crm.vn")
+		adm_rr = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.other@crm.vn"],
+			import_batch=prev_a["batch_id"],
+		)
+		self.assertEqual(adm_rr["assigned_count"], 2)
+		self.assertEqual(adm_rr["per_user_counts"], {"staff.a@crm.vn": 1, "staff.other@crm.vn": 1})
+		# Historical 7-day campaign preserved intact and still rejected when explicitly passed
+		self.assertEqual(self.h.get_value("CSKH Campaign", "CAMP-HIST-7D", "target_workdays"), 7)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.a@crm.vn",
+				source="Fanpage Tuyển Dụng Bắc Ninh",
+				campaign="CAMP-HIST-7D",
+			)
+
+	def test_manual_source_reporting_reconciliation_dashboard_cohort_drilldown_excel_cycle_vs_original(
+		self,
+	) -> None:
+		"""1:1 Dashboard-Cohort-Drilldown-Excel parity when filtering by canonical group vs detailed manual source in cycle & original modes."""
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage Bắc Ninh", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Hội chợ việc làm VSIP", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Tờ rơi KCN Quế Võ", source_group="other")
+
+		# Worker 1: Fanpage Bắc Ninh (facebook_ads) -> placed & reached 8 days (Cohort A)
+		self._as_user("staff.a@crm.vn")
+		w1 = worker_intake.add_self_sourced_worker(
+			phone="0919300001",
+			full_name="NLĐ Fanpage BN",
+			source_detail="Fanpage Bắc Ninh",
+			target_factory="Canon Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		p1 = mkt_rpc.confirm_actual_placement(
+			work_item=w1["work_item"],
+			actual_start_date="2026-11-05",
+			receiving_company="Canon Quế Võ",
+			industrial_zone="KCN Quế Võ",
+			idempotency_key="rep-p1",
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=p1["placement_id"],
+			check_date="2026-11-15",
+			confirmed_days=8,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Đủ 8 công",
+			idempotency_key="rep-wd1",
+		)
+
+		# Worker 2: Hội chợ việc làm VSIP (facebook_ads) -> placed & reached 8 days (Cohort A)
+		self._as_user("staff.b@crm.vn")
+		w2 = worker_intake.add_self_sourced_worker(
+			phone="0919300002",
+			full_name="NLĐ Hội Chợ VSIP",
+			source_detail="Hội chợ việc làm VSIP",
+			target_factory="Foxconn",
+			actor="staff.b@crm.vn",
+		)
+		p2 = mkt_rpc.confirm_actual_placement(
+			work_item=w2["work_item"],
+			actual_start_date="2026-11-06",
+			receiving_company="Foxconn",
+			industrial_zone="KCN Quang Châu",
+			idempotency_key="rep-p2",
+		)
+		mkt_rpc.record_workday_confirmation(
+			placement=p2["placement_id"],
+			check_date="2026-11-16",
+			confirmed_days=9,
+			employment_status="working",
+			source_type="factory_attendance_list",
+			basis_note="Đủ 9 công",
+			idempotency_key="rep-wd2",
+		)
+
+		# Worker 3: Initial source = "Tờ rơi KCN Quế Võ" (`other`), Cycle #1 closed,
+		#           Cycle #2 opened via "Hội chợ việc làm VSIP" (`facebook_ads`) -> placed & resigned early (Cohort B)
+		self._as_user("staff.a@crm.vn")
+		w3_c1 = worker_intake.add_self_sourced_worker(
+			phone="0919300003",
+			full_name="NLĐ Gốc Tờ Rơi Đợt 2 VSIP",
+			source_detail="Tờ rơi KCN Quế Võ",
+			target_factory="Samsung",
+			actor="staff.a@crm.vn",
+		)
+		mkt_rpc.record_contact_log(
+			work_item=w3_c1["work_item"],
+			channel="phone_call",
+			outcome_code="not_suitable",
+			note="Đợt 1 chưa đi",
+			close_cycle=True,
+			completion_reason="Chưa đi đợt 1",
+			request_id="rep-w3-close1",
+		)
+		w3_c2 = mkt_rpc.open_new_care_cycle(
+			lead=w3_c1["lead"],
+			reason_type="resigned_recare",
+			reason="Chăm lại qua Hội chợ việc làm VSIP",
+			source_detail="Hội chợ việc làm VSIP",
+			assigned_to="staff.a@crm.vn",
+			target_factory="Foxconn",
+		)
+		p3 = mkt_rpc.confirm_actual_placement(
+			work_item=w3_c2["work_item"],
+			actual_start_date="2026-11-08",
+			receiving_company="Foxconn",
+			industrial_zone="KCN Quang Châu",
+			idempotency_key="rep-p3",
+		)
+		mkt_rpc.record_resignation(
+			placement=p3["placement_id"],
+			resigned_date="2026-11-12",
+			reason="Nghỉ sớm sau 4 ngày",
+			conclusive_early_resignation=True,
+			close_cycle=True,
+		)
+
+		# 1. Group filter `source="facebook_ads"` rolls up BOTH "Fanpage Bắc Ninh" (1) + "Hội chợ việc làm VSIP" (2) = 3 cycles / 3 placements
+		self._as_user("admin@crm.vn")
+		common_dates = {
+			"date_from": "2026-11-01",
+			"date_to": "2026-11-20",
+			"as_of": "2026-11-20 12:00:00",
+		}
+		ov_grp = mkt_rpc.get_cskh_overview(source="facebook_ads", **common_dates)
+		coh_grp = mkt_rpc.get_placement_cohort_report(source="facebook_ads", **common_dates)
+		dd_grp = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period", source="facebook_ads", **common_dates
+		)
+		self.assertEqual(ov_grp["summary_cards"]["cycles_opened_in_period"]["value"], 3)
+		self.assertEqual(ov_grp["summary_cards"]["new_placements_in_period"]["value"], 3)
+		self.assertEqual(coh_grp["cohort_totals"]["N"], 3)
+		self.assertEqual(coh_grp["cohort_totals"]["A"], 2)
+		self.assertEqual(coh_grp["cohort_totals"]["B"], 1)
+		self.assertEqual(dd_grp["total"], 3)
+		# Verify `by_source_detail_rows` distinguishes both manual channels under `facebook_ads`
+		det_map = {r["source_detail"]: r["cycles_opened"] for r in ov_grp["by_source_detail_rows"]}
+		self.assertEqual(det_map.get("Fanpage Bắc Ninh"), 1)
+		self.assertEqual(det_map.get("Hội chợ việc làm VSIP"), 2)
+
+		# 2. Detailed manual source filter `source="Hội chợ việc làm VSIP"` in `cycle` mode -> ONLY 2 cycles / 2 placements (1 A, 1 B)
+		ov_det = mkt_rpc.get_cskh_overview(
+			source="Hội chợ việc làm VSIP", source_mode="cycle", **common_dates
+		)
+		coh_det = mkt_rpc.get_placement_cohort_report(
+			source="Hội chợ việc làm VSIP", source_mode="cycle", **common_dates
+		)
+		dd_det = mkt_rpc.get_marketing_drilldown(
+			metric_key="new_placements_in_period",
+			source="Hội chợ việc làm VSIP",
+			source_mode="cycle",
+			**common_dates,
+		)
+		self.assertEqual(ov_det["filter_echo"]["cycle_source_detail"], "Hội chợ việc làm VSIP")
+		self.assertEqual(ov_det["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(ov_det["summary_cards"]["new_placements_in_period"]["value"], 2)
+		self.assertEqual(coh_det["cohort_totals"]["N"], 2)
+		self.assertEqual(coh_det["cohort_totals"]["A"], 1)
+		self.assertEqual(coh_det["cohort_totals"]["B"], 1)
+		self.assertEqual(dd_det["total"], 2)
+
+		# 3. Initial vs Cycle distinction (`source_mode="original"` vs `source_mode="cycle"`) for `"Tờ rơi KCN Quế Võ"`
+		ov_orig = mkt_rpc.get_cskh_overview(
+			source="Tờ rơi KCN Quế Võ", source_mode="original", **common_dates
+		)
+		coh_orig = mkt_rpc.get_placement_cohort_report(
+			source="Tờ rơi KCN Quế Võ", source_mode="original", **common_dates
+		)
+		ov_cyc_tr = mkt_rpc.get_cskh_overview(source="Tờ rơi KCN Quế Võ", source_mode="cycle", **common_dates)
+		# Original mode captures BOTH Cycle #1 and Cycle #2 (including Cycle #2's placement!) of Worker 3
+		self.assertEqual(ov_orig["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(ov_orig["summary_cards"]["new_placements_in_period"]["value"], 1)
+		self.assertEqual(coh_orig["cohort_totals"]["N"], 1)
+		self.assertEqual(coh_orig["cohort_totals"]["B"], 1)
+		# Cycle mode captures ONLY Cycle #1 (0 placements)
+		self.assertEqual(ov_cyc_tr["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+		self.assertEqual(ov_cyc_tr["summary_cards"]["new_placements_in_period"]["value"], 0)
+
+		# 4. Excel export 1:1 parity on detailed source filter (overview, cohort, drilldown) + BOD 0-PII check
+		with tempfile.TemporaryDirectory() as tmpdir:
+			os.makedirs(os.path.join(tmpdir, "private", "files"), exist_ok=True)
+			with mock.patch.object(
+				frappe, "get_site_path", side_effect=lambda *parts: os.path.join(tmpdir, *parts), create=True
+			):
+				exp_ov = mkt_rpc.export_marketing_excel(
+					export_target="overview_per_cskh",
+					source="Hội chợ việc làm VSIP",
+					source_mode="cycle",
+					**common_dates,
+				)
+				dl_ov = mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+				wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+				ws_ov = wb_ov["Tong_Quan_CSKH"]
+				ov_excel_rows = list(ws_ov.iter_rows(min_row=2, values_only=True))
+				self.assertEqual(sum(int(r[5] or 0) for r in ov_excel_rows), 2)
+				self.assertEqual(sum(int(r[11] or 0) for r in ov_excel_rows), 2)
+
+				exp_coh = mkt_rpc.export_marketing_excel(
+					export_target="placement_cohort",
+					source="Hội chợ việc làm VSIP",
+					source_mode="cycle",
+					**common_dates,
+				)
+				dl_coh = mkt_rpc.download_marketing_export(job_id=exp_coh["job_id"])
+				wb_coh = openpyxl.load_workbook(io.BytesIO(dl_coh["content"]))
+				coh_excel_rows = list(wb_coh["Cohort_Giu_Chan_7Ngay"].iter_rows(min_row=2, values_only=True))
+				self.assertEqual(sum(int(r[2] or 0) for r in coh_excel_rows), 2)
+				self.assertEqual(sum(int(r[3] or 0) for r in coh_excel_rows), 1)
+				self.assertEqual(sum(int(r[4] or 0) for r in coh_excel_rows), 1)
+
+				exp_dd = mkt_rpc.export_marketing_excel(
+					export_target="drilldown",
+					metric_key="new_placements_in_period",
+					source="Hội chợ việc làm VSIP",
+					source_mode="cycle",
+					**common_dates,
+				)
+				dl_dd = mkt_rpc.download_marketing_export(job_id=exp_dd["job_id"])
+				wb_dd = openpyxl.load_workbook(io.BytesIO(dl_dd["content"]))
+				dd_excel_rows = list(wb_dd["Danh_Sach_Chi_Tiet"].iter_rows(min_row=2, values_only=True))
+				self.assertEqual(len(dd_excel_rows), 2)
+				self.assertTrue(all("Hội chợ việc làm VSIP" in str(r[7]) for r in dd_excel_rows))
+
+		# BOD overview on detailed manual source: exact numbers, 0 PII
+		self._as_user("bod@crm.vn")
+		ov_bod = mkt_rpc.get_cskh_overview(
+			source="Hội chợ việc làm VSIP", source_mode="cycle", **common_dates
+		)
+		self.assertFalse(ov_bod["allow_pii"])
+		self.assertEqual(ov_bod["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(ov_bod["summary_cards"]["new_placements_in_period"]["value"], 2)
+		self.assertIn(
+			"Hội chợ việc làm VSIP",
+			[x["source_name"] for x in ov_bod["filter_options"]["lead_sources"]],
+		)
+		bod_txt = json.dumps(ov_bod, ensure_ascii=False)
+		self.assertNotIn("NLĐ Hội Chợ VSIP", bod_txt)
+		self.assertNotIn("0919300002", bod_txt)
+
+	def test_m3_01_unified_group_and_detail_source_filter_admin_manager_scope_and_dedup(self) -> None:
+		"""M3-01: Shared group/detail filter rule for `list_assignable_records` & `assign_by_source` across Admin & Sales Manager with scope & dedup guards."""
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage KCN VSIP", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Facebook Tuyển Gấp Bắc Ninh", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Sự kiện KCN Quế Võ", source_group="other")
+
+		# Team North imports 2 detailed `facebook_ads` sources + 1 `other` source into unassigned pool
+		self._as_user("mgr.north@crm.vn")
+		north_wis_fb: list[str] = []
+		for idx, (src_name, phone) in enumerate(
+			(
+				("Fanpage KCN VSIP", "0919500001"),
+				("Facebook Tuyển Gấp Bắc Ninh", "0919500002"),
+				("Sự kiện KCN Quế Võ", "0919500003"),
+			),
+			start=1,
+		):
+			csv_bytes = f"Họ tên,Số điện thoại\nNLĐ M3 Bắc {idx},{phone}\n".encode()
+			up = mkt_rpc.upload_marketing_import_file(
+				file_name=f"m3_north_{idx}.csv",
+				content_base64=__import__("base64").b64encode(csv_bytes).decode("ascii"),
+			)
+			prev = mkt_rpc.preview_marketing_import(
+				file_name=up["file_id"],
+				mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+				source_detail=src_name,
+				assignment_mode="unassigned_pool",
+			)
+			conf = mkt_rpc.confirm_marketing_import(batch_id=prev["batch_id"])
+			self.assertEqual(conf["queued_unassigned_count"], 1)
+			if src_name != "Sự kiện KCN Quế Võ":
+				listed = mkt_rpc.list_assignable_records(import_batch=prev["batch_id"])
+				north_wis_fb.append(str(listed["items"][0]["work_item"]))
+
+		# Admin imports 2 detailed `facebook_ads` records (outside Team North scope!)
+		self._as_user("admin@crm.vn")
+		adm_csv = ("Họ tên,Số điện thoại\nNLĐ M3 Admin 1,0919500011\nNLĐ M3 Admin 2,0919500012\n").encode()
+		up_a = mkt_rpc.upload_marketing_import_file(
+			file_name="m3_admin_fb.csv",
+			content_base64=__import__("base64").b64encode(adm_csv).decode("ascii"),
+		)
+		prev_a = mkt_rpc.preview_marketing_import(
+			file_name=up_a["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage KCN VSIP",
+			assignment_mode="unassigned_pool",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_a["batch_id"])
+		admin_fb_wis = [
+			str(r["work_item"])
+			for r in mkt_rpc.list_assignable_records(import_batch=prev_a["batch_id"])["items"]
+		]
+		self.assertEqual(len(admin_fb_wis), 2)
+
+		# 1. Verify ALL group-filter representations match identically between `list_assignable_records` & `assign_by_source(dry_run=True)`
+		group_filter_variants = (
+			{"source": "facebook_ads"},
+			{"source": "Facebook Ads"},
+			{"source": "Quảng cáo Facebook"},
+			{"source": "Facebook Ads", "source_group": "facebook_ads", "source_detail": "Facebook Ads"},
+		)
+		for actor_u, target_u, expected_cnt in (
+			("mgr.north@crm.vn", "staff.a@crm.vn", 2),
+			("admin@crm.vn", "staff.a@crm.vn", 4),
+		):
+			self._as_user(actor_u)
+			for filt in group_filter_variants:
+				listed = mkt_rpc.list_assignable_records(record_type="all_unassigned", **filt)
+				dry = mkt_rpc.assign_by_source(
+					assignment_mode="explicit_user",
+					target_user=target_u,
+					record_type="all_unassigned",
+					dry_run=True,
+					**filt,
+				)
+				self.assertEqual(listed["total"], expected_cnt, f"{actor_u} list mismatch for {filt}")
+				self.assertEqual(dry["total_matched"], expected_cnt, f"{actor_u} dry_run mismatch for {filt}")
+				self.assertEqual(listed["filters"]["source_group"], "facebook_ads")
+				self.assertIsNone(listed["filters"]["source_detail"])
+				self.assertEqual(
+					[r["work_item"] for r in listed["items"]],
+					[p["work_item"] for p in dry["planned_items"]],
+				)
+
+		# 2. Sales Manager assigns detailed-source records while filtering by group (explicit selection + group batch),
+		#    still blocked (`403`) on cross-team IDs and protected against duplicate assignment!
+		self._as_user("mgr.north@crm.vn")
+		with self.assertRaises(Forbidden):
+			mkt_rpc.assign_by_source(
+				assignment_mode="explicit_user",
+				target_user="staff.a@crm.vn",
+				work_items=[admin_fb_wis[0]],
+				source="Facebook Ads",
+				source_group="facebook_ads",
+				source_detail="Facebook Ads",
+			)
+
+		# Explicit detailed-source record under group filter succeeds for Sales Manager
+		mgr_exp = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.a@crm.vn",
+			work_items=[north_wis_fb[0]],
+			source="Facebook Ads",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+			reason="M3-01 Sales Manager giao nguồn chi tiết khi lọc theo nhóm",
+		)
+		self.assertEqual(mgr_exp["total_matched"], 1)
+		self.assertEqual(mgr_exp["assigned_count"], 1)
+		self.assertEqual(self.h.get_value("CSKH Work Item", north_wis_fb[0], "assigned_to"), "staff.a@crm.vn")
+
+		# Duplicate assignment guard: re-assigning the already-assigned record under `queued` assigns 0 & never duplicates claim/history!
+		dup_res = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.b@crm.vn",
+			work_items=[north_wis_fb[0]],
+			record_type="queued",
+			source="facebook_ads",
+		)
+		self.assertEqual(dup_res["total_matched"], 0)
+		self.assertEqual(dup_res["assigned_count"], 0)
+		self.assertEqual(self.h.get_value("CSKH Work Item", north_wis_fb[0], "assigned_to"), "staff.a@crm.vn")
+		self.assertEqual(
+			self.h.sql(
+				"SELECT COUNT(*) FROM `tabCSKH Assignment History` WHERE `work_item` = %s AND `action` = 'assign'",
+				(north_wis_fb[0],),
+			)[0][0],
+			1,
+		)
+
+		# Remaining detailed-source record in Team North under group filter assigns cleanly
+		mgr_grp_rem = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.b@crm.vn",
+			source="Facebook Ads",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+		)
+		self.assertEqual(mgr_grp_rem["assigned_count"], 1)
+		self.assertEqual(self.h.get_value("CSKH Work Item", north_wis_fb[1], "assigned_to"), "staff.b@crm.vn")
+		self.assertEqual(mkt_rpc.list_assignable_records(source="facebook_ads")["total"], 0)
+
+		# 3. Admin assigns remaining 2 detailed-source records while filtering by group (`Facebook Ads`)
+		self._as_user("admin@crm.vn")
+		adm_grp_res = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.other@crm.vn"],
+			source="Facebook Ads",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+		)
+		self.assertEqual(adm_grp_res["total_matched"], 2)
+		self.assertEqual(adm_grp_res["assigned_count"], 2)
+		self.assertEqual(adm_grp_res["per_user_counts"], {"staff.a@crm.vn": 1, "staff.other@crm.vn": 1})
+		self.assertEqual(mkt_rpc.list_assignable_records(source="facebook_ads")["total"], 0)
+
+	def test_m4_01_run_history_campaign_free_manager_scope_total_matched_legacy_compat_and_bod_redaction(
+		self,
+	) -> None:
+		"""M4-01: Sales Manager sees own-team campaign-free runs, `total_matched` & legacy runs reconcile, BOD hides IDs & emails across new and legacy APIs."""
+		from crm_cskh.api import distribution as distribution_api
+		from crm_cskh.api import run_history as run_history_api
+
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		# Seed Team South manager (`mgr.south@crm.vn`) in `CRM Sales Hierarchy` above `NODE-OTHER`
+		self.h.roles_by_user["mgr.south@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "mgr.south@crm.vn", "full_name": "Quản lý Miền Nam", "enabled": 1}
+		).insert()
+		for rname in ("Sales Manager", "Sales User"):
+			self.h.make_doc(
+				{"doctype": "Has Role", "parent": "mgr.south@crm.vn", "parenttype": "User", "role": rname}
+			).insert()
+		self.h.conn.execute("UPDATE `tabCRM Sales Hierarchy` SET `rgt` = 12 WHERE `name` = 'NODE-ROOT'")
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `lft` = 9, `rgt` = 10 WHERE `name` = 'NODE-OTHER'"
+		)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MGR-S",
+				"user": "mgr.south@crm.vn",
+				"lft": 8,
+				"rgt": 11,
+				"enabled": 1,
+			}
+		).insert()
+
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage Miền Bắc M4", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Fanpage Miền Nam M4", source_group="facebook_ads")
+
+		# 1. Team North Manager runs a campaign-free assignment (`total_matched = 3`)
+		self._as_user("mgr.north@crm.vn")
+		n_csv = (
+			"Họ tên,Số điện thoại\n"
+			"NLĐ M4 Bắc 1,0919600001\nNLĐ M4 Bắc 2,0919600002\nNLĐ M4 Bắc 3,0919600003\n"
+		).encode()
+		up_n = mkt_rpc.upload_marketing_import_file(
+			file_name="m4_north.csv",
+			content_base64=__import__("base64").b64encode(n_csv).decode("ascii"),
+		)
+		prev_n = mkt_rpc.preview_marketing_import(
+			file_name=up_n["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage Miền Bắc M4",
+			assignment_mode="unassigned_pool",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_n["batch_id"])
+		north_run = mkt_rpc.assign_by_source(
+			assignment_mode="round_robin",
+			assignment_targets=["staff.a@crm.vn", "staff.b@crm.vn"],
+			import_batch=prev_n["batch_id"],
+		)
+		north_run_id = str(north_run["run_id"])
+		self.assertEqual(north_run["total_matched"], 3)
+
+		# 2. Team South Manager runs a separate campaign-free assignment (`total_matched = 2`)
+		self._as_user("mgr.south@crm.vn")
+		s_csv = "Họ tên,Số điện thoại\nNLĐ M4 Nam 1,0919600011\nNLĐ M4 Nam 2,0919600012\n".encode()
+		up_s = mkt_rpc.upload_marketing_import_file(
+			file_name="m4_south.csv",
+			content_base64=__import__("base64").b64encode(s_csv).decode("ascii"),
+		)
+		prev_s = mkt_rpc.preview_marketing_import(
+			file_name=up_s["file_id"],
+			mapping={"full_name": "Họ tên", "phone": "Số điện thoại"},
+			source_detail="Fanpage Miền Nam M4",
+			assignment_mode="unassigned_pool",
+		)
+		mkt_rpc.confirm_marketing_import(batch_id=prev_s["batch_id"])
+		south_run = mkt_rpc.assign_by_source(
+			assignment_mode="explicit_user",
+			target_user="staff.other@crm.vn",
+			import_batch=prev_s["batch_id"],
+		)
+		south_run_id = str(south_run["run_id"])
+
+		# 3. Seed a legacy shared-campaign distribution run with legacy `eligible_count`/`assigned`/`created`/`errors`/`skipped`
+		self._as_user("admin@crm.vn")
+		legacy_camp = self.h.make_doc(
+			{
+				"doctype": "CSKH Campaign",
+				"code": "CAMP-M4-LEGACY",
+				"title": "Chiến dịch lịch sử M4",
+				"status": "Active",
+				"target_workdays": 8,
+				"team_scope": None,
+			}
+		).insert()
+		legacy_run = self.h.make_doc(
+			{
+				"doctype": "CSKH Distribution Run",
+				"campaign": legacy_camp.name,
+				"status": "completed_with_errors",
+				"rule_version": 2,
+				"idempotency_key": "m4-legacy-idem-secret",
+				"selection_fingerprint": "m4-legacy-fp-secret",
+				"progress": 4,
+				"preview_json": json.dumps(
+					{
+						"eligible_count": 4,
+						"excluded_count": 1,
+						"targets": [
+							{"user": "staff.a@crm.vn", "weight": 50, "planned": 2},
+							{"user": "staff.other@crm.vn", "weight": 50, "planned": 2},
+						],
+						"simulated": {"staff.a@crm.vn": 2, "staff.other@crm.vn": 2},
+						"excluded_assignees": [{"user": "staff.b@crm.vn", "reason": "capacity_full"}],
+					}
+				),
+				"actual_json": json.dumps(
+					{
+						"total": 4,
+						"created": 3,
+						"errors": 1,
+						"assigned": {"staff.a@crm.vn": 2, "staff.other@crm.vn": 1},
+						"skipped": [{"lead": "LEAD-M4-SKIP-SECRET", "reason": "capacity_full"}],
+					}
+				),
+			}
+		).insert()
+		legacy_run_id = str(legacy_run.name)
+
+		# 4. Sales Manager (`mgr.north@crm.vn`) sees own-team campaign-free run + scoped legacy run, NEVER Team South's run!
+		self._as_user("mgr.north@crm.vn")
+		mgr_src_runs = mkt_rpc.list_source_assignment_runs()
+		mgr_src_ids = {r["run_id"] for r in mgr_src_runs["items"]}
+		self.assertIn(north_run_id, mgr_src_ids)
+		self.assertNotIn(south_run_id, mgr_src_ids)
+
+		mgr_legacy_runs = run_history_api.runs()
+		mgr_by_id = {r["run_id"]: r for r in mgr_legacy_runs["items"]}
+		self.assertIn(north_run_id, mgr_by_id)
+		self.assertNotIn(south_run_id, mgr_by_id)
+		self.assertIn(legacy_run_id, mgr_by_id)
+		# Verify `total_matched` & counts on campaign-free run in legacy `run_history.runs`
+		mgr_cf_row = mgr_by_id[north_run_id]
+		self.assertIsNone(mgr_cf_row["campaign"])
+		self.assertEqual(mgr_cf_row["total"], 3)
+		self.assertEqual(mgr_cf_row["total_matched"], 3)
+		self.assertEqual(mgr_cf_row["created"], 3)
+		self.assertEqual(mgr_cf_row["assigned"], {"staff.a@crm.vn": 2, "staff.b@crm.vn": 1})
+		# Verify legacy shared-campaign run preserves team-scoped counts & excludes `staff.other`
+		mgr_leg_row = mgr_by_id[legacy_run_id]
+		self.assertEqual(mgr_leg_row["assigned"], {"staff.a@crm.vn": 2})
+		self.assertEqual(mgr_leg_row["created"], 2)
+		self.assertNotIn("staff.other@crm.vn", json.dumps(mgr_legacy_runs, ensure_ascii=False, default=str))
+
+		# 5. Admin sees BOTH new (`total_matched = 3`) & legacy (`total = 4, created = 3, errors = 1`) accurately across all APIs
+		self._as_user("admin@crm.vn")
+		adm_hist = run_history_api.runs()
+		adm_by_id = {r["run_id"]: r for r in adm_hist["items"]}
+		self.assertEqual(adm_by_id[north_run_id]["total"], 3)
+		self.assertEqual(adm_by_id[north_run_id]["total_matched"], 3)
+		self.assertEqual(adm_by_id[north_run_id]["created"], 3)
+		self.assertEqual(adm_by_id[legacy_run_id]["total"], 4)
+		self.assertEqual(adm_by_id[legacy_run_id]["created"], 3)
+		self.assertEqual(adm_by_id[legacy_run_id]["errors"], 1)
+		adm_get_new = distribution_api.get_run(run_id=north_run_id)
+		self.assertEqual(adm_get_new["total"], 3)
+		self.assertEqual(adm_get_new["total_matched"], 3)
+		self.assertEqual(adm_get_new["created"], 3)
+
+		# 6. BOD receives exact aggregate counts with ALL identifiers & assignee emails hidden across ALL THREE history APIs!
+		self._as_user("bod@crm.vn")
+		bod_new_runs = mkt_rpc.list_source_assignment_runs()
+		bod_legacy_runs = run_history_api.runs()
+		bod_get_new = distribution_api.get_run(run_id=north_run_id)
+		bod_get_leg = distribution_api.get_run(run_id=legacy_run_id)
+
+		self.assertFalse(bod_new_runs["allow_pii"])
+		self.assertTrue(bod_new_runs["pii_redacted"])
+		self.assertFalse(bod_legacy_runs["allow_pii"])
+		self.assertTrue(bod_legacy_runs["pii_redacted"])
+		self.assertEqual(bod_get_new["total"], 3)
+		self.assertEqual(bod_get_new["total_matched"], 3)
+		self.assertEqual(bod_get_new["created"], 3)
+		self.assertEqual(bod_get_new["assigned"], {})
+		self.assertEqual(bod_get_leg["total"], 4)
+		self.assertEqual(bod_get_leg["created"], 3)
+		self.assertEqual(bod_get_leg["errors"], 1)
+		self.assertEqual(bod_get_leg["assigned"], {})
+		self.assertEqual(bod_get_leg["skipped"], [])
+		self.assertEqual(bod_get_leg["excluded_assignees"], [])
+
+		for item in (*bod_new_runs["items"], *bod_legacy_runs["items"]):
+			self.assertIsNone(item.get("run_id"))
+			self.assertIsNone(item.get("import_batch"))
+			self.assertIsNone(item.get("campaign"))
+		for item in bod_legacy_runs["items"]:
+			self.assertIsNone(item.get("idempotency_key"))
+			self.assertIsNone(item.get("selection_fingerprint"))
+			self.assertEqual(item.get("assigned"), {})
+			self.assertEqual(item.get("active_owned"), {})
+			self.assertEqual(item.get("skipped"), [])
+			self.assertEqual(item["preview"]["targets"], [])
+			self.assertEqual(item["preview"]["simulated"], {})
+			self.assertEqual(item["preview"]["excluded_assignees"], [])
+
+		bod_all_dump = json.dumps(
+			{
+				"new_runs": bod_new_runs,
+				"legacy_runs": bod_legacy_runs,
+				"get_new": bod_get_new,
+				"get_leg": bod_get_leg,
+			},
+			ensure_ascii=False,
+			default=str,
+		)
+		for secret_tok in (
+			north_run_id,
+			south_run_id,
+			legacy_run_id,
+			prev_n["batch_id"],
+			prev_s["batch_id"],
+			"m4-legacy-idem-secret",
+			"m4-legacy-fp-secret",
+			"LEAD-M4-SKIP-SECRET",
+			"staff.a@crm.vn",
+			"staff.b@crm.vn",
+			"staff.other@crm.vn",
+			"mgr.north@crm.vn",
+			"mgr.south@crm.vn",
+			"@crm.vn",
+		):
+			self.assertNotIn(secret_tok, bod_all_dump)
+
+	def test_m4_02_and_m4_03_excel_theo_nguon_detail_breakdown_and_role_payload_reconciliation(
+		self,
+	) -> None:
+		"""M4-02/M4-03: Excel `Theo_Nguon` includes detailed source breakdown, Overview-Drilldown-Excel reconcile per role, and BOD individual rows strip IDs/emails."""
+		self.h.conn.execute("DELETE FROM `tabCSKH Campaign`")
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage Bắc Ninh M4", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Hội chợ VSIP M4", source_group="facebook_ads")
+		mkt_rpc.create_lead_source(source_name="Sự kiện KCN Nam M4", source_group="facebook_ads")
+
+		# Seed 3 workers across Team North (`staff.a`, `staff.b`) & Team South (`staff.other`)
+		seeded = [
+			(
+				"staff.a@crm.vn",
+				"0919700001",
+				"NLĐ Bắc Fanpage",
+				"Fanpage Bắc Ninh M4",
+				"Canon Bắc Ninh",
+				"CTV-B1",
+			),
+			(
+				"staff.b@crm.vn",
+				"0919700002",
+				"NLĐ Bắc VSIP",
+				"Hội chợ VSIP M4",
+				"Foxconn Bắc Giang",
+				"CTV-B2",
+			),
+			(
+				"staff.other@crm.vn",
+				"0919700003",
+				"NLĐ Nam Sự Kiện",
+				"Sự kiện KCN Nam M4",
+				"Samsung Thái Nguyên",
+				"CTV-N1",
+			),
+		]
+		for staff_u, phone, fname, src_det, factory, ref_code in seeded:
+			self._as_user(staff_u)
+			w = worker_intake.add_self_sourced_worker(
+				phone=phone,
+				full_name=fname,
+				source_detail=src_det,
+				target_factory=factory,
+				actor=staff_u,
+			)
+			self.h.set_value("CSKH Work Item", w["work_item"], "referrer", ref_code, update_modified=False)
+			mkt_rpc.schedule_interview(
+				work_item=w["work_item"],
+				scheduled_at="2026-11-06 09:00:00",
+				receiving_company=factory,
+				industrial_zone="KCN Quế Võ",
+			)
+			plc = mkt_rpc.confirm_actual_placement(
+				work_item=w["work_item"],
+				actual_start_date="2026-11-07",
+				receiving_company=factory,
+				industrial_zone="KCN Quế Võ",
+				idempotency_key=f"m402-plc-{phone}",
+			)
+			mkt_rpc.record_workday_confirmation(
+				placement=plc["placement_id"],
+				check_date="2026-11-16",
+				confirmed_days=8,
+				employment_status="working",
+				source_type="factory_attendance_list",
+				basis_note="Đủ 8 công M4-02",
+				idempotency_key=f"m402-wd-{phone}",
+			)
+
+		common_dates = {
+			"date_from": "2026-11-01",
+			"date_to": "2026-11-20",
+			"as_of": "2026-11-20 12:00:00",
+		}
+
+		# 1. Legacy/mixed caller passing manual detailed source in `cycle_source_group` MUST NOT collapse to `'other'`
+		self._as_user("admin@crm.vn")
+		ov_compat = mkt_rpc.get_cskh_overview(
+			source="Hội chợ VSIP M4",
+			source_mode="cycle",
+			cycle_source_group="Hội chợ VSIP M4",
+			**common_dates,
+		)
+		self.assertEqual(ov_compat["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+		self.assertEqual(ov_compat["filter_echo"]["cycle_source_detail"], "Hội chợ VSIP M4")
+		self.assertIsNone(ov_compat["filter_echo"]["cycle_source_group"])
+
+		# 2. Verify Overview - Drilldown - Excel `Theo_Nguon` 1:1 reconciliation across ALL 4 roles
+		role_expectations = [
+			("admin@crm.vn", {"Fanpage Bắc Ninh M4", "Hội chợ VSIP M4", "Sự kiện KCN Nam M4"}, 3),
+			("mgr.north@crm.vn", {"Fanpage Bắc Ninh M4", "Hội chợ VSIP M4"}, 2),
+			("staff.a@crm.vn", {"Fanpage Bắc Ninh M4"}, 1),
+			("bod@crm.vn", {"Fanpage Bắc Ninh M4", "Hội chợ VSIP M4", "Sự kiện KCN Nam M4"}, 3),
+		]
+		with tempfile.TemporaryDirectory() as tmpdir:
+			os.makedirs(os.path.join(tmpdir, "private", "files"), exist_ok=True)
+			with mock.patch.object(
+				frappe, "get_site_path", side_effect=lambda *parts: os.path.join(tmpdir, *parts), create=True
+			):
+				for actor_u, expected_details, expected_total in role_expectations:
+					self._as_user(actor_u)
+					ov = mkt_rpc.get_cskh_overview(source="facebook_ads", **common_dates)
+					dd_cyc = mkt_rpc.get_marketing_drilldown(
+						metric_key="cycles_opened_in_period", source="facebook_ads", **common_dates
+					)
+					dd_plc = mkt_rpc.get_marketing_drilldown(
+						metric_key="new_placements_in_period", source="facebook_ads", **common_dates
+					)
+					self.assertEqual(ov["summary_cards"]["cycles_opened_in_period"]["value"], expected_total)
+					self.assertEqual(ov["summary_cards"]["new_placements_in_period"]["value"], expected_total)
+					self.assertEqual(dd_cyc["total"], expected_total)
+					self.assertEqual(dd_plc["total"], expected_total)
+
+					exp_ov = mkt_rpc.export_marketing_excel(
+						export_target="overview_per_cskh",
+						source="facebook_ads",
+						**common_dates,
+					)
+					dl_ov = mkt_rpc.download_marketing_export(job_id=exp_ov["job_id"])
+					wb_ov = openpyxl.load_workbook(io.BytesIO(dl_ov["content"]))
+					ws_src = wb_ov["Theo_Nguon"]
+					src_rows = list(ws_src.iter_rows(min_row=2, values_only=True))
+					grp_rows = [r for r in src_rows if r[0] == "Nhóm nguồn"]
+					det_rows = [r for r in src_rows if r[0] == "Nguồn chi tiết"]
+					self.assertEqual(len(grp_rows), 1)
+					self.assertEqual({str(r[3]) for r in det_rows}, expected_details)
+					self.assertEqual(sum(int(r[4] or 0) for r in grp_rows), expected_total)
+					self.assertEqual(sum(int(r[4] or 0) for r in det_rows), expected_total)
+					self.assertEqual(sum(int(r[5] or 0) for r in det_rows), expected_total)
+					self.assertEqual(sum(int(r[6] or 0) for r in det_rows), expected_total)
+					self.assertEqual(sum(int(r[7] or 0) for r in det_rows), expected_total)
+
+					# For BOD, verify individual drilldown JSON, overview feed rows & Drilldown Excel strip ALL IDs, CTV & owner emails
+					if actor_u == "bod@crm.vn":
+						self.assertFalse(ov["allow_pii"])
+						for row_b in (
+							*ov["upcoming_interviews"],
+							*ov["workday_monitoring_list"],
+							*ov["recent_contact_logs"],
+							*dd_cyc["items"],
+							*dd_plc["items"],
+						):
+							for hidden_k in (
+								"worker_code",
+								"lead",
+								"work_item",
+								"worker_name",
+								"primary_phone",
+								"campaign",
+								"referrer",
+								"current_owner",
+								"assigned_to",
+								"owner_at_placement",
+								"attributed_user",
+							):
+								self.assertIsNone(row_b.get(hidden_k), f"BOD row leaked {hidden_k}")
+						dd_dump = json.dumps(dd_cyc, ensure_ascii=False, default=str)
+						for bad_tok in (
+							"staff.a@crm.vn",
+							"staff.b@crm.vn",
+							"staff.other@crm.vn",
+							"CTV-B1",
+							"CTV-B2",
+							"CTV-N1",
+							"NLĐ Bắc",
+							"0919700001",
+							"WKR-",
+						):
+							self.assertNotIn(bad_tok, dd_dump)
+
+						exp_dd_bod = mkt_rpc.export_marketing_excel(
+							export_target="drilldown",
+							metric_key="new_placements_in_period",
+							source="facebook_ads",
+							**common_dates,
+						)
+						dl_dd_bod = mkt_rpc.download_marketing_export(job_id=exp_dd_bod["job_id"])
+						wb_dd_bod = openpyxl.load_workbook(io.BytesIO(dl_dd_bod["content"]))
+						bod_dd_rows = list(
+							wb_dd_bod["Danh_Sach_Chi_Tiet"].iter_rows(min_row=2, values_only=True)
+						)
+						self.assertEqual(len(bod_dd_rows), 3)
+						bod_dd_text = " ".join(str(c or "") for r in bod_dd_rows for c in r)
+						for bad_tok in (
+							"staff.a@crm.vn",
+							"staff.b@crm.vn",
+							"staff.other@crm.vn",
+							"CTV-B1",
+							"NLĐ Bắc",
+							"0919700001",
+							"WKR-",
+							"None",
+						):
+							self.assertNotIn(bad_tok, bod_dd_text)
+
+	def test_defect_m4_03_residual_bod_anonymous_staff_api_excel_filter_and_distribution_parity(
+		self,
+	) -> None:
+		"""DEFECT-M4-03-RESIDUAL: Backend BOD anonymization across Overview, Cohort, Drilldown, dashboard.distribution & XLSX (`Tong_Quan_CSKH`, `Cohort_Giu_Chan_7Ngay`) with consistent filterable codes."""
+		import io
+		import re
+
+		import openpyxl
+
+		from crm_cskh.api import dashboard as dashboard_api
+		from crm_cskh.api import marketing_crm as mkt_rpc
+		from crm_cskh.services import bod_anonymizer, worker_intake
+
+		# Ensure distinct real full names for staff and mark `NODE-MGR-N` as a team group node
+		self.h.set_value("User", "staff.a@crm.vn", "full_name", "Nguyễn Thị Ánh CSKH")
+		self.h.set_value("User", "staff.b@crm.vn", "full_name", "Trần Văn Bình CSKH")
+		self.h.set_value("User", "staff.other@crm.vn", "full_name", "Lê Văn Cường Nam")
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `is_group` = 1, `full_name` = 'Đội Miền Bắc' WHERE `name` = 'NODE-MGR-N'"
+		)
+
+		self.h.now = datetime(2026, 12, 10, 9, 0, 0)
+		self._as_user("admin@crm.vn")
+		mkt_rpc.create_lead_source(source_name="Fanpage KCN BOD", source_group="facebook_ads")
+
+		# Create a legacy campaign rule for `staff.a@crm.vn` (to verify weight/capacity preservation in `dashboard.distribution`)
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Campaign",
+				"name": "CAMP-BOD-ANON",
+				"code": "CAMP-BOD-ANON",
+				"title": "Chiến dịch Kiểm định BOD",
+				"status": "Active",
+				"target_workdays": 8,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Assignment Rule",
+				"name": "RULE-BOD-A",
+				"campaign": "CAMP-BOD-ANON",
+				"user": "staff.a@crm.vn",
+				"weight": 60,
+				"capacity_limit": 20,
+				"enabled": 1,
+				"version": 1,
+			}
+		).insert()
+
+		# Seed 3 workers across 2 teams: 2 for `staff.a@crm.vn` (1 campaign-bound + 1 campaign-free) and 1 for `staff.other@crm.vn`
+		seeded_meta = [
+			("staff.a@crm.vn", "0919800001", "NLĐ Ánh Một", "CTV-ANON-A", "CAMP-BOD-ANON", 8),
+			("staff.a@crm.vn", "0919800002", "NLĐ Ánh Hai", "CTV-ANON-A2", None, 4),
+			("staff.other@crm.vn", "0919800003", "NLĐ Cường Một", "CTV-ANON-C", None, 8),
+		]
+		for owner_u, phone, wname, ref_code, camp_id, days in seeded_meta:
+			self._as_user(owner_u)
+			add_r = worker_intake.add_self_sourced_worker(
+				phone=phone,
+				full_name=wname,
+				source_group="facebook_ads",
+				source_detail="Fanpage KCN BOD",
+				campaign=camp_id,
+				target_factory="Canon Quế Võ",
+				target_industrial_zone="KCN Quế Võ",
+				actor=owner_u,
+			)
+			wi_id = add_r["work_item"]
+			self.h.set_value("CSKH Work Item", wi_id, "referrer", ref_code)
+			plc_r = mkt_rpc.confirm_actual_placement(
+				work_item=wi_id,
+				actual_start_date="2026-12-01",
+				receiving_company="Canon Quế Võ",
+				industrial_zone="KCN Quế Võ",
+				idempotency_key=f"bod-anon-plc-{phone}",
+			)
+			mkt_rpc.record_workday_confirmation(
+				placement=plc_r["placement_id"],
+				check_date="2026-12-09",
+				confirmed_days=days,
+				employment_status="working",
+				source_type="attendance_sheet",
+				basis_note="Đối soát bảng công kiểm định BOD",
+				idempotency_key=f"bod-anon-wd-{phone}",
+			)
+
+		common_dates = {
+			"date_from": "2026-12-01",
+			"date_to": "2026-12-31",
+			"as_of": "2026-12-10 12:00:00",
+		}
+		anon_a = bod_anonymizer.anonymize_staff_user("staff.a@crm.vn")
+		anon_other = bod_anonymizer.anonymize_staff_user("staff.other@crm.vn")
+		self.assertRegex(anon_a, r"^CSKH-[0-9A-F]{8}$")
+		self.assertRegex(anon_other, r"^CSKH-[0-9A-F]{8}$")
+		self.assertNotEqual(anon_a, anon_other)
+
+		forbidden_pii_tokens = (
+			"staff.a@crm.vn",
+			"staff.b@crm.vn",
+			"staff.other@crm.vn",
+			"mgr.north@crm.vn",
+			"admin@crm.vn",
+			"Nguyễn Thị Ánh CSKH",
+			"Trần Văn Bình CSKH",
+			"Lê Văn Cường Nam",
+			"CTV-ANON-A",
+			"CTV-ANON-A2",
+			"CTV-ANON-C",
+			"NLĐ Ánh Một",
+			"NLĐ Ánh Hai",
+			"NLĐ Cường Một",
+			"0919800001",
+			"0919800002",
+			"0919800003",
+			"@",
+		)
+
+		# 1. BOD calls `get_cskh_overview`, `get_placement_cohort_report`, and `dashboard.distribution`
+		self._as_user("bod@crm.vn")
+		ov_bod = mkt_rpc.get_cskh_overview(**common_dates)
+		coh_bod = mkt_rpc.get_placement_cohort_report(**common_dates)
+		dist_bod = dashboard_api.distribution()
+
+		self.assertFalse(ov_bod["allow_pii"])
+		self.assertTrue(ov_bod["pii_redacted"])
+		self.assertFalse(coh_bod["allow_pii"])
+		self.assertTrue(coh_bod["pii_redacted"])
+		self.assertFalse(dist_bod["allow_pii"])
+		self.assertTrue(dist_bod["pii_redacted"])
+		self.assertEqual(ov_bod["filter_options"]["referrers"], [])
+
+		# Zero raw emails / real names / CTVs / worker PII anywhere in API JSON responses
+		for label, payload in (
+			("get_cskh_overview", ov_bod),
+			("get_placement_cohort_report", coh_bod),
+			("dashboard.distribution", dist_bod),
+		):
+			dumped = json.dumps(payload, ensure_ascii=False, default=str)
+			for tok in forbidden_pii_tokens:
+				self.assertNotIn(tok, dumped, f"BOD {label} leaked forbidden token '{tok}'")
+
+		# Consistent anonymous codes across `per_cskh_rows`, `filter_options.staff`, `per_cskh_cohort_rows`, `dashboard.distribution.per_user`
+		ov_staff_map = {r["staff"]: r for r in ov_bod["per_cskh_rows"]}
+		opt_staff_map = {s["user"]: s for s in ov_bod["filter_options"]["staff"]}
+		coh_staff_map = {r["owner_at_placement"]: r for r in coh_bod["per_cskh_cohort_rows"]}
+		dist_staff_map = {r["user"]: r for r in dist_bod["per_user"]}
+
+		self.assertEqual(set(ov_staff_map.keys()), {anon_a, anon_other})
+		self.assertTrue({anon_a, anon_other}.issubset(set(opt_staff_map.keys())))
+		self.assertEqual(set(coh_staff_map.keys()), {anon_a, anon_other})
+		self.assertEqual(set(dist_staff_map.keys()), {anon_a, anon_other})
+
+		# Verify numeric metrics, labels & capacity preserved accurately under anonymous codes
+		self.assertEqual(ov_staff_map[anon_a]["staff_user"], anon_a)
+		self.assertEqual(ov_staff_map[anon_a]["staff_name"], f"Nhân sự {anon_a}")
+		self.assertTrue(ov_staff_map[anon_a]["is_anonymized"])
+		self.assertEqual(ov_staff_map[anon_a]["cycles_opened_in_period"], 2)
+		self.assertEqual(ov_staff_map[anon_a]["new_placements_in_period"], 2)
+		self.assertEqual(ov_staff_map[anon_a]["milestones_confirmed_in_period"], 1)
+		self.assertEqual(ov_staff_map[anon_other]["cycles_opened_in_period"], 1)
+		self.assertEqual(ov_staff_map[anon_other]["milestones_confirmed_in_period"], 1)
+
+		self.assertEqual(opt_staff_map[anon_a]["full_name"], f"Nhân sự {anon_a}")
+		self.assertTrue(opt_staff_map[anon_a]["is_anonymized"])
+
+		self.assertEqual(coh_staff_map[anon_a]["staff_name"], f"Nhân sự {anon_a}")
+		self.assertEqual((coh_staff_map[anon_a]["N"], coh_staff_map[anon_a]["A"]), (2, 1))
+		self.assertEqual((coh_staff_map[anon_other]["N"], coh_staff_map[anon_other]["A"]), (1, 1))
+
+		self.assertEqual(dist_staff_map[anon_a]["display_name"], f"Nhân sự {anon_a}")
+		self.assertTrue(dist_staff_map[anon_a]["is_anonymized"])
+		self.assertEqual(dist_staff_map[anon_a]["current_total"], 2)
+		self.assertEqual(dist_staff_map[anon_a]["weight"], 60)
+		self.assertEqual(dist_staff_map[anon_other]["current_total"], 1)
+		self.assertEqual(dist_bod["cards"]["assigned_work_items"], 3)
+
+		# 2. BOD exports `overview_per_cskh` (`Tong_Quan_CSKH`) & `placement_cohort` (`Cohort_Giu_Chan_7Ngay`) -> exact API == XLSX parity & 0 leaks
+		exp_ov_bod = mkt_rpc.export_marketing_excel(export_target="overview_per_cskh", **common_dates)
+		dl_ov_bod = mkt_rpc.download_marketing_export(job_id=exp_ov_bod["job_id"])
+		wb_ov_bod = openpyxl.load_workbook(io.BytesIO(dl_ov_bod["content"]))
+		tq_rows = list(wb_ov_bod["Tong_Quan_CSKH"].iter_rows(min_row=2, values_only=True))
+		self.assertEqual(len(tq_rows), 2)
+		tq_by_code = {str(r[0]): r for r in tq_rows}
+		self.assertEqual(set(tq_by_code.keys()), {anon_a, anon_other})
+		self.assertEqual(str(tq_by_code[anon_a][1]), f"Nhân sự {anon_a}")
+		self.assertEqual(int(tq_by_code[anon_a][5]), 2)  # cycles_opened_in_period
+		self.assertEqual(int(tq_by_code[anon_a][11]), 2)  # new_placements_in_period
+		self.assertEqual(int(tq_by_code[anon_a][14]), 1)  # milestones_confirmed_in_period
+
+		exp_coh_bod = mkt_rpc.export_marketing_excel(export_target="placement_cohort", **common_dates)
+		dl_coh_bod = mkt_rpc.download_marketing_export(job_id=exp_coh_bod["job_id"])
+		wb_coh_bod = openpyxl.load_workbook(io.BytesIO(dl_coh_bod["content"]))
+		cg_rows = list(wb_coh_bod["Cohort_Giu_Chan_7Ngay"].iter_rows(min_row=2, values_only=True))
+		self.assertEqual(len(cg_rows), 2)
+		cg_by_code = {str(r[0]): r for r in cg_rows}
+		self.assertEqual(set(cg_by_code.keys()), {anon_a, anon_other})
+		self.assertEqual(str(cg_by_code[anon_a][1]), f"Nhân sự {anon_a}")
+		self.assertEqual((int(cg_by_code[anon_a][2]), int(cg_by_code[anon_a][3])), (2, 1))
+		self.assertEqual((int(cg_by_code[anon_other][2]), int(cg_by_code[anon_other][3])), (1, 1))
+
+		for wb_label, wb_obj in (("Tong_Quan_CSKH", wb_ov_bod), ("Cohort_Giu_Chan_7Ngay", wb_coh_bod)):
+			all_cells_text = " ".join(
+				str(c or "")
+				for sheet in wb_obj.worksheets
+				for row in sheet.iter_rows(values_only=True)
+				for c in row
+			)
+			for tok in forbidden_pii_tokens:
+				self.assertNotIn(tok, all_cells_text, f"BOD XLSX {wb_label} leaked '{tok}'")
+			for r_code in (anon_a, anon_other):
+				self.assertIn(r_code, all_cells_text)
+
+		# 3. BOD filters by anonymous staff code (`staff=anon_a` / `staff_row=anon_a`) across Overview, Cohort, Drilldown & XLSX!
+		ov_filt = mkt_rpc.get_cskh_overview(staff=anon_a, **common_dates)
+		self.assertEqual(ov_filt["filter_echo"]["staff"], anon_a)
+		self.assertEqual(ov_filt["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual([r["staff"] for r in ov_filt["per_cskh_rows"]], [anon_a])
+		# Dropdown still exposes both anonymous staff codes so BOD can switch filters directly
+		self.assertTrue(
+			{anon_a, anon_other}.issubset({s["user"] for s in ov_filt["filter_options"]["staff"]})
+		)
+
+		coh_filt = mkt_rpc.get_placement_cohort_report(staff=anon_a, **common_dates)
+		self.assertEqual(coh_filt["filter_echo"]["staff"], anon_a)
+		self.assertEqual(coh_filt["cohort_totals"]["N"], 2)
+		self.assertEqual([r["owner_at_placement"] for r in coh_filt["per_cskh_cohort_rows"]], [anon_a])
+
+		dd_filt = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period", staff_row=anon_a, **common_dates
+		)
+		self.assertEqual(dd_filt["staff_row"], anon_a)
+		self.assertEqual(dd_filt["total"], 2)
+		self.assertNotIn("@", json.dumps(dd_filt, ensure_ascii=False, default=str))
+
+		# Team + staff intersection works cleanly for BOD (`NODE-MGR-N` contains `staff.a`, NOT `staff.other`)
+		ov_team_hit = mkt_rpc.get_cskh_overview(team="NODE-MGR-N", staff=anon_a, **common_dates)
+		self.assertEqual(ov_team_hit["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		ov_team_miss = mkt_rpc.get_cskh_overview(team="NODE-MGR-N", staff=anon_other, **common_dates)
+		self.assertEqual(ov_team_miss["summary_cards"]["cycles_opened_in_period"]["value"], 0)
+		self.assertEqual(ov_team_miss["per_cskh_rows"], [])
+
+		# Unknown valid-format anonymous code returns clean empty result (no error)
+		ov_unknown = mkt_rpc.get_cskh_overview(staff="CSKH-00000000", **common_dates)
+		self.assertEqual(ov_unknown["summary_cards"]["cycles_opened_in_period"]["value"], 0)
+		self.assertEqual(ov_unknown["filter_echo"]["staff"], "CSKH-00000000")
+
+		# Filtered BOD XLSX exports & `CSKH Export Job` metadata contain ZERO raw emails
+		exp_ov_filt = mkt_rpc.export_marketing_excel(
+			export_target="overview_per_cskh", staff=anon_a, **common_dates
+		)
+		exp_coh_filt = mkt_rpc.export_marketing_excel(
+			export_target="placement_cohort", staff=anon_a, **common_dates
+		)
+		exp_dd_filt = mkt_rpc.export_marketing_excel(
+			export_target="drilldown",
+			metric_key="cycles_opened_in_period",
+			staff_row=anon_a,
+			**common_dates,
+		)
+		self.assertEqual(exp_ov_filt["row_count"], 1)
+		self.assertEqual(exp_coh_filt["row_count"], 1)
+		self.assertEqual(exp_dd_filt["row_count"], 2)
+		for job_res in (exp_ov_filt, exp_coh_filt, exp_dd_filt):
+			j_scope = str(self.h.get_value("CSKH Export Job", job_res["job_id"], "scope_id") or "")
+			j_payload = str(
+				self.h.get_value("CSKH Export Job", job_res["job_id"], "filter_payload_json") or ""
+			)
+			self.assertNotIn("staff.a@crm.vn", j_scope + j_payload)
+			self.assertNotIn("@", j_scope + j_payload)
+
+		# 4. BOD probing raw staff email is rejected fail-closed (`InvalidRequest`) across all endpoints (zero oracle)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.get_cskh_overview(staff="staff.a@crm.vn", **common_dates)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.get_placement_cohort_report(staff="staff.a@crm.vn", **common_dates)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.get_marketing_drilldown(
+				metric_key="cycles_opened_in_period", staff_row="staff.a@crm.vn", **common_dates
+			)
+		with self.assertRaises(InvalidRequest):
+			mkt_rpc.export_marketing_excel(
+				export_target="overview_per_cskh", staff="staff.a@crm.vn", **common_dates
+			)
+
+		# 5. Non-BOD roles (`Admin`, `Sales Manager`, `Sales User`) preserve real staff identities & exact RBAC scopes
+		self._as_user("admin@crm.vn")
+		ov_adm = mkt_rpc.get_cskh_overview(**common_dates)
+		dist_adm = dashboard_api.distribution()
+		self.assertTrue(ov_adm["allow_pii"])
+		self.assertFalse(ov_adm["pii_redacted"])
+		self.assertEqual(
+			{r["staff"] for r in ov_adm["per_cskh_rows"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+		)
+		self.assertEqual({r["user"] for r in dist_adm["per_user"]}, {"staff.a@crm.vn", "staff.other@crm.vn"})
+		self.assertTrue(all(not r["is_anonymized"] for r in ov_adm["per_cskh_rows"]))
+
+		self._as_user("mgr.north@crm.vn")
+		ov_mgr = mkt_rpc.get_cskh_overview(**common_dates)
+		dist_mgr = dashboard_api.distribution()
+		self.assertEqual({r["staff"] for r in ov_mgr["per_cskh_rows"]}, {"staff.a@crm.vn"})
+		self.assertEqual({r["user"] for r in dist_mgr["per_user"]}, {"staff.a@crm.vn"})
+		self.assertTrue(re.match(r".+@.+", ov_mgr["per_cskh_rows"][0]["staff"]))
+
+		self._as_user("staff.a@crm.vn")
+		ov_staff = mkt_rpc.get_cskh_overview(**common_dates)
+		self.assertEqual({r["staff"] for r in ov_staff["per_cskh_rows"]}, {"staff.a@crm.vn"})
+		with self.assertRaises(Forbidden):
+			mkt_rpc.get_cskh_overview(staff="staff.other@crm.vn", **common_dates)
+
+	def test_m4_03_residual_b1_b2_b3_b4_bod_anonymization_csv_and_4role_rbac(self) -> None:
+		"""M4-03-RESIDUAL-B1..B4:
+		- B1: `workflow.progress_summary` uses `bod_anonymizer` matching Overview 1:1 & redacts `team` for BOD.
+		- B2/B3: `worker_intake.acceptance_board` & `export_acceptance_csv` share exact anonymized data for BOD.
+		- B4: `campaigns.rules` revokes BOD at server (403 Forbidden) while preserving Admin & scoped Sales Manager.
+		- Full 4-role RBAC regression (`Admin`, `BOD`, `Sales Manager`, `Sales User`) + `Guest`.
+		"""
+		import csv as _csv
+		import io as _io
+		import re
+
+		from crm_cskh.api import campaigns as campaigns_api
+		from crm_cskh.api import worker_intake as worker_intake_api
+		from crm_cskh.api import workflow as workflow_api
+		from crm_cskh.p1_permissions import campaign_has_permission
+		from crm_cskh.services import bod_anonymizer
+
+		# Ensure hierarchy names explicitly test both personal leaf node & leader node leak vectors
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `full_name` = 'Nguyễn Văn A (Staff A)' WHERE `user` = 'staff.a@crm.vn'"
+		)
+		self.h.conn.execute(
+			"UPDATE `tabCRM Sales Hierarchy` SET `full_name` = 'Trần Thị Khác (Staff Other)' WHERE `user` = 'staff.other@crm.vn'"
+		)
+		self.h.conn.execute(
+			"UPDATE `tabUser` SET `full_name` = 'Nguyễn Văn A' WHERE `name` = 'staff.a@crm.vn'"
+		)
+		self.h.conn.execute(
+			"UPDATE `tabUser` SET `full_name` = 'Trần Thị Khác' WHERE `name` = 'staff.other@crm.vn'"
+		)
+
+		# Pure Sales Manager (without Sales User) for strict 4-role RBAC checks
+		self.h.roles_by_user["mgr.pure@crm.vn"] = {"Sales Manager"}
+		self.h.make_doc(
+			{"doctype": "User", "name": "mgr.pure@crm.vn", "full_name": "Quản lý Thuần", "enabled": 1}
+		).insert()
+
+		# Seed 2 campaigns (Team North + Foreign Team B + Shared) & assignment rules for B4
+		camp_north = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"name": "CAMP-B4-NORTH",
+					"code": "CAMP-B4-NORTH",
+					"title": "Đơn hàng Miền Bắc",
+					"status": "Active",
+					"team_scope": "NODE-MGR-N",
+					"rule_version": 1,
+				}
+			)
+			.insert()
+			.name
+		)
+		camp_other = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"name": "CAMP-B4-OTHER",
+					"code": "CAMP-B4-OTHER",
+					"title": "Đơn hàng Nhóm Khác",
+					"status": "Active",
+					"team_scope": "NODE-OTHER",
+					"rule_version": 1,
+				}
+			)
+			.insert()
+			.name
+		)
+		camp_shared = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"name": "CAMP-B4-SHARED",
+					"code": "CAMP-B4-SHARED",
+					"title": "Đơn hàng Dùng Chung",
+					"status": "Active",
+					"team_scope": None,
+					"rule_version": 1,
+				}
+			)
+			.insert()
+			.name
+		)
+		for c_name, u_name, t_node in (
+			(camp_north, "staff.a@crm.vn", "NODE-MGR-N"),
+			(camp_other, "staff.other@crm.vn", "NODE-OTHER"),
+			(camp_shared, "staff.a@crm.vn", "NODE-MGR-N"),
+			(camp_shared, "staff.other@crm.vn", "NODE-OTHER"),
+		):
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment Rule",
+					"campaign": c_name,
+					"user": u_name,
+					"team": t_node,
+					"weight": 50,
+					"capacity_limit": 20,
+					"enabled": 1,
+					"version": 1,
+				}
+			).insert()
+
+		# Seed workers, work items, contact attempts, follow-up task, and 7-day completion
+		self._as_user("staff.a@crm.vn")
+		w_a = worker_intake.add_self_sourced_worker(
+			phone="0914555001",
+			full_name="=SUM(1,2)",
+			source_group="facebook_ads",
+			source_detail="TikTok",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		wi_a = w_a["work_item"]
+		lead_a = w_a["lead"]
+		contact_attempt.record_attempt(
+			work_item=wi_a,
+			channel="phone_call",
+			outcome_code="working_elsewhere",
+			note="Đã trao đổi B1 với ứng viên A",
+			idempotency_key="b14-att-a",
+			actor="staff.a@crm.vn",
+		)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Task",
+				"title": "Gọi lại B1",
+				"status": "Todo",
+				"due_date": "2026-10-16 10:00:00",
+				"assigned_to": "staff.a@crm.vn",
+				"reference_doctype": "CRM Lead",
+				"reference_docname": lead_a,
+				"cskh_work_item": wi_a,
+				"cskh_is_followup": 1,
+			}
+		).insert()
+
+		# Second worker completed 7 workdays for `staff.a@crm.vn` (B2/B3)
+		w_a2 = worker_intake.add_self_sourced_worker(
+			phone="0914555002",
+			full_name="=CMD|' /C calc'!A0",
+			source_group="self_sourced",
+			source_detail="Tự khai thác",
+			target_factory="Canon Quế Võ",
+			target_industrial_zone="KCN Quế Võ",
+			actor="staff.a@crm.vn",
+		)
+		wi_a2 = w_a2["work_item"]
+		lead_a2 = w_a2["lead"]
+		self.h.set_value(
+			"CSKH Work Item",
+			wi_a2,
+			{
+				"status": "closed",
+				"worker_stage": "completed_7_days",
+				"workdays_completed": 7,
+				"completed_7d_at": "2026-10-15 11:00:00",
+				"owner_at_close": "staff.a@crm.vn",
+				"closed_by": "staff.a@crm.vn",
+				"closed_at": "2026-10-15 11:00:00",
+				"assigned_to": None,
+			},
+			update_modified=False,
+		)
+
+		self._as_user("staff.other@crm.vn")
+		w_o = worker_intake.add_self_sourced_worker(
+			phone="0914555003",
+			full_name="Lê Minh Đội Khác",
+			source_group="facebook_ads",
+			source_detail="Facebook Ads",
+			target_factory="Samsung Bắc Ninh",
+			target_industrial_zone="KCN Yên Phong",
+			actor="staff.other@crm.vn",
+		)
+		wi_o = w_o["work_item"]
+		lead_o = w_o["lead"]
+		contact_attempt.record_attempt(
+			work_item=wi_o,
+			channel="zalo",
+			outcome_code="no_answer",
+			note="Không nghe máy đội khác",
+			idempotency_key="b14-att-o",
+			actor="staff.other@crm.vn",
+		)
+		self.h.set_value(
+			"CSKH Work Item",
+			wi_o,
+			{
+				"worker_stage": "working_care",
+				"workdays_completed": 3,
+				"onboard_date": "2026-10-13",
+			},
+			update_modified=False,
+		)
+
+		code_a, label_a = bod_anonymizer.anonymize_staff_identity("staff.a@crm.vn")
+		code_o, label_o = bod_anonymizer.anonymize_staff_identity("staff.other@crm.vn")
+
+		# ------------------------------------------------------------------
+		# B1: `workflow.progress_summary` parity with Overview & zero-leak BOD
+		# ------------------------------------------------------------------
+		self._as_user("bod@crm.vn")
+		ov_bod = mkt_rpc.get_cskh_overview(date_from="2026-10-01", date_to="2026-10-31")
+		ov_codes = {r["staff"] for r in ov_bod["per_cskh_rows"]}
+		self.assertEqual(ov_codes, {code_a, code_o})
+
+		with (
+			mock.patch("crm_cskh.services.read_model.get_system_timezone", return_value="Asia/Ho_Chi_Minh"),
+			mock.patch("frappe.utils.get_system_timezone", return_value="Asia/Ho_Chi_Minh"),
+			mock.patch("frappe.get_system_settings", return_value="Asia/Ho_Chi_Minh", create=True),
+		):
+			prog_bod = workflow_api.progress_summary()
+			self.assertEqual(prog_bod["scope"], "all")
+			self.assertFalse(prog_bod["allow_pii"])
+			self.assertTrue(prog_bod["pii_redacted"])
+			self.assertEqual(prog_bod["cards"]["effective_attempts"], 2)
+			self.assertEqual(prog_bod["cards"]["connected_attempts"], 1)
+			self.assertEqual(prog_bod["cards"]["open_followups"], 1)
+			prog_by_user = {r["user"]: r for r in prog_bod["per_user"]}
+			self.assertEqual(set(prog_by_user), ov_codes)
+			self.assertEqual([r["user"] for r in prog_bod["per_user"]], sorted([code_a, code_o]))
+			self.assertEqual(prog_by_user[code_a]["display_name"], label_a)
+			self.assertTrue(prog_by_user[code_a]["is_anonymized"])
+			self.assertIsNone(prog_by_user[code_a]["team"])
+			self.assertEqual(prog_by_user[code_a]["effective_attempts"], 1)
+			self.assertEqual(prog_by_user[code_a]["connected_attempts"], 1)
+			self.assertEqual(prog_by_user[code_a]["open_followups"], 1)
+			self.assertEqual(prog_by_user[code_a]["closed"], 1)
+			self.assertEqual(prog_by_user[code_o]["display_name"], label_o)
+			self.assertTrue(prog_by_user[code_o]["is_anonymized"])
+			self.assertIsNone(prog_by_user[code_o]["team"])
+			self.assertEqual(prog_by_user[code_o]["effective_attempts"], 1)
+			self.assertEqual(prog_by_user[code_o]["connected_attempts"], 0)
+			prog_bod_json = json.dumps(prog_bod, ensure_ascii=False, default=str)
+			for secret_tok in (
+				"staff.a@crm.vn",
+				"staff.other@crm.vn",
+				"Nguyễn Văn A",
+				"Trần Thị Khác",
+				"NODE-STAFF-A",
+				"NODE-OTHER",
+				"NODE-MGR-N",
+				"0914555001",
+				"0914555002",
+				"0914555003",
+				lead_a,
+				lead_a2,
+				lead_o,
+				wi_a,
+				wi_a2,
+				wi_o,
+				"@",
+			):
+				self.assertNotIn(secret_tok, prog_bod_json)
+
+			# 4-role RBAC regression on `workflow.progress_summary`
+			self._as_user("admin@crm.vn")
+			prog_adm = workflow_api.progress_summary()
+			self.assertEqual(prog_adm["scope"], "all")
+			self.assertTrue(prog_adm["allow_pii"])
+			self.assertFalse(prog_adm["pii_redacted"])
+			self.assertEqual(
+				{r["user"] for r in prog_adm["per_user"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+			)
+			self.assertEqual(
+				{r["user"]: r["team"] for r in prog_adm["per_user"]}["staff.a@crm.vn"], "NODE-STAFF-A"
+			)
+
+			self._as_user("mgr.north@crm.vn")
+			prog_mgr = workflow_api.progress_summary()
+			self.assertEqual(prog_mgr["scope"], "team")
+			self.assertTrue(prog_mgr["allow_pii"])
+			self.assertEqual({r["user"] for r in prog_mgr["per_user"]}, {"staff.a@crm.vn"})
+
+			self._as_user("staff.a@crm.vn")
+			prog_staff = workflow_api.progress_summary()
+			self.assertEqual(prog_staff["scope"], "self")
+			self.assertTrue(prog_staff["allow_pii"])
+			self.assertEqual({r["user"] for r in prog_staff["per_user"]}, {"staff.a@crm.vn"})
+
+			self._as_user("Guest")
+			with self.assertRaises(Forbidden):
+				workflow_api.progress_summary()
+
+			# ------------------------------------------------------------------
+			# B2 & B3: `worker_intake.acceptance_board` & `export_acceptance_csv`
+			# ------------------------------------------------------------------
+			self._as_user("bod@crm.vn")
+			board_bod = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			csv_bod = worker_intake_api.export_acceptance_csv(date_from="2026-10-01", date_to="2026-10-31")
+			self.assertFalse(board_bod["allow_pii"])
+			self.assertTrue(board_bod["pii_redacted"])
+			self.assertEqual(board_bod["pending_interviews"], [])
+			self.assertEqual(board_bod["pending_workdays"], [])
+			self.assertEqual(board_bod["completed_7d_items"], [])
+			self.assertEqual(board_bod["summary"]["completed_7_days_period"], 1)
+			self.assertEqual(board_bod["summary"]["working_1_to_6"], 1)
+			board_staff_map = {r["user"]: r for r in board_bod["per_staff"]}
+			self.assertEqual(set(board_staff_map), {code_a, code_o})
+			self.assertEqual(board_staff_map[code_a]["full_name"], label_a)
+			self.assertEqual(board_staff_map[code_a]["display_name"], label_a)
+			self.assertTrue(board_staff_map[code_a]["is_anonymized"])
+			self.assertEqual(board_staff_map[code_a]["completed_7_days_period"], 1)
+			self.assertEqual(board_staff_map[code_o]["full_name"], label_o)
+			self.assertEqual(board_staff_map[code_o]["working_1_to_6"], 1)
+
+			self.assertFalse(csv_bod["allow_pii"])
+			self.assertTrue(csv_bod["pii_redacted"])
+			self.assertEqual(csv_bod["row_count"], len(board_bod["per_staff"]))
+			csv_rows = list(_csv.reader(_io.StringIO(csv_bod["csv_content"].lstrip("\ufeff"))))
+			self.assertEqual(csv_rows[0][0], "Mã nhân sự (ẩn danh)")
+			self.assertEqual(csv_rows[0][1], "Nhân sự CSKH")
+			csv_data_rows = csv_rows[1:]
+			self.assertEqual([r[0] for r in csv_data_rows], [r["user"] for r in board_bod["per_staff"]])
+			self.assertEqual(
+				[r[1] for r in csv_data_rows], [r["display_name"] for r in board_bod["per_staff"]]
+			)
+			for r_csv, r_json in zip(csv_data_rows, board_bod["per_staff"], strict=True):
+				self.assertTrue(re.match(r"^CSKH-[0-9A-F]{8}$", r_csv[0]))
+				self.assertEqual(int(r_csv[2]), r_json["self_sourced_period"])
+				self.assertEqual(int(r_csv[3]), r_json["active_protected"])
+				self.assertEqual(int(r_csv[5]), r_json["working_1_to_6"])
+				self.assertEqual(int(r_csv[7]), r_json["completed_7_days_period"])
+
+			board_bod_json = json.dumps(board_bod, ensure_ascii=False, default=str)
+			for payload_text in (board_bod_json, csv_bod["csv_content"]):
+				for secret_tok in (
+					"staff.a@crm.vn",
+					"staff.other@crm.vn",
+					"Nguyễn Văn A",
+					"Trần Thị Khác",
+					"Lê Minh Đội Khác",
+					"=SUM",
+					"=CMD",
+					"0914555001",
+					"0914555002",
+					"0914555003",
+					lead_a,
+					lead_a2,
+					lead_o,
+					wi_a,
+					wi_a2,
+					wi_o,
+					"@",
+				):
+					self.assertNotIn(secret_tok, payload_text)
+
+			# 4-role RBAC regression on `acceptance_board` & `export_acceptance_csv`
+			self._as_user("admin@crm.vn")
+			board_adm = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			csv_adm = worker_intake_api.export_acceptance_csv(date_from="2026-10-01", date_to="2026-10-31")
+			self.assertTrue(board_adm["allow_pii"])
+			self.assertEqual(
+				{r["user"] for r in board_adm["per_staff"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+			)
+			self.assertIn("'=CMD|' /C calc'!A0", csv_adm["csv_content"])
+
+			self._as_user("mgr.pure@crm.vn")
+			board_mgr_pure = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			self.assertTrue(board_mgr_pure["allow_pii"])
+
+			self._as_user("staff.a@crm.vn")
+			board_staff = worker_intake_api.acceptance_board(
+				target_date="2026-10-15", date_from="2026-10-01", date_to="2026-10-31"
+			)
+			self.assertEqual(board_staff["scope"], "self")
+			self.assertTrue(board_staff["allow_pii"])
+			self.assertEqual(len(board_staff["completed_7d_items"]), 1)
+
+			self._as_user("Guest")
+			with self.assertRaises(Forbidden):
+				worker_intake_api.acceptance_board(target_date="2026-10-15")
+			with self.assertRaises(Forbidden):
+				worker_intake_api.export_acceptance_csv(date_from="2026-10-01", date_to="2026-10-31")
+
+		# ------------------------------------------------------------------
+		# B4: `campaigns.rules` revokes BOD (403 Forbidden), preserves Admin & Sales Manager
+		# ------------------------------------------------------------------
+		def _fake_has_perm(doctype, ptype="read", doc=None, user=None, throw=False):
+			if doctype == "CSKH Campaign":
+				return campaign_has_permission(doc, ptype=ptype, user=user) is not False
+			return True
+
+		def _fake_get_list_rules(doctype, filters=None, fields=None, order_by=None, limit_page_length=0):
+			rows = self.h.get_all(doctype, filters=filters, fields=fields, order_by=order_by)
+			if doctype == "CSKH Assignment Rule":
+				actor = frappe.session.user
+				roles = self.h.roles_by_user.get(actor, set())
+				if actor != "Administrator" and "CSKH CRM Admin" not in roles and "Sales Manager" in roles:
+					team_u = {"staff.a@crm.vn", "mgr.north@crm.vn"} if actor == "mgr.north@crm.vn" else set()
+					rows = [r for r in rows if r.get("user") in team_u]
+			return rows
+
+		with (
+			mock.patch.object(frappe, "has_permission", side_effect=_fake_has_perm, create=True),
+			mock.patch.object(frappe, "get_list", side_effect=_fake_get_list_rules, create=True),
+		):
+			# BOD denied on valid, shared, AND nonexistent campaign (no existence oracle), while `campaigns.list` remains allowed
+			self._as_user("bod@crm.vn")
+			for target_camp in (camp_north, camp_shared, "CAMP-NONEXISTENT"):
+				with self.assertRaises(Forbidden) as bod_ctx:
+					campaigns_api.rules(campaign=target_camp)
+				self.assertEqual(bod_ctx.exception.code, "FORBIDDEN")
+				self.assertEqual(bod_ctx.exception.http_status, 403)
+			bod_camps = campaigns_api.list()
+			self.assertGreaterEqual(bod_camps["total"], 3)
+
+			# Sales User & Guest denied (403 Forbidden)
+			for denied_actor in ("staff.a@crm.vn", "Guest"):
+				self._as_user(denied_actor)
+				with self.assertRaises(Forbidden) as denied_ctx:
+					campaigns_api.rules(campaign=camp_north)
+				self.assertEqual(denied_ctx.exception.code, "FORBIDDEN")
+				self.assertEqual(denied_ctx.exception.http_status, 403)
+
+			# CSKH CRM Admin & Administrator allowed across all campaigns
+			for adm_actor in ("admin@crm.vn", "Administrator"):
+				self._as_user(adm_actor)
+				adm_rules = campaigns_api.rules(campaign=camp_shared)
+				self.assertEqual(adm_rules["campaign"], camp_shared)
+				self.assertEqual(
+					{r["user"] for r in adm_rules["eligible"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+				)
+
+			# Sales Manager allowed on own-team & shared (filtered to own team), denied on foreign team
+			self._as_user("mgr.north@crm.vn")
+			mgr_own = campaigns_api.rules(campaign=camp_north)
+			self.assertEqual([r["user"] for r in mgr_own["eligible"]], ["staff.a@crm.vn"])
+			mgr_shared = campaigns_api.rules(campaign=camp_shared)
+			self.assertEqual([r["user"] for r in mgr_shared["eligible"]], ["staff.a@crm.vn"])
+			with self.assertRaises(Forbidden) as mgr_foreign_ctx:
+				campaigns_api.rules(campaign=camp_other)
+			self.assertEqual(mgr_foreign_ctx.exception.code, "FORBIDDEN")
+			self.assertEqual(mgr_foreign_ctx.exception.http_status, 403)
+
+	def test_s1_s2_s3_s4_bod_blocks_desk_rest_p3_modes_and_prepatch_export_guard(self) -> None:
+		"""S1-S4: Block BOD on ownership_ui/ownership.history/workflow.reconcile + Desk/REST DocTypes;
+		anonymize P3 employee_quality/filter_options/aggregate CSV consistently with Overview;
+		block BOD on get_metric_drilldown & detailed CSV (primary + alias + pre-patch re-download);
+		verify P3 default/enabled/disabled modes and 4-role RBAC scopes.
+		"""
+		import csv as _csv
+		import io as _io
+		import json as _json
+		from pathlib import Path as _Path
+
+		from crm_cskh import p1_permissions, p3_permissions
+		from crm_cskh.api import ownership as ownership_api
+		from crm_cskh.api import ownership_ui, p3_reporting
+		from crm_cskh.api import reporting as reporting_alias
+		from crm_cskh.api import workflow as workflow_api
+		from crm_cskh.services import bod_anonymizer, p3_export
+		from crm_cskh.services.errors import ForbiddenScope, P3DisabledError
+
+		self.h.now = datetime(2026, 10, 15, 10, 0, 0)
+		self.h.roles_by_user.update(
+			{
+				"mgr.north@crm.vn": {"Sales Manager", "Sales User"},
+				"mgr.other@crm.vn": {"Sales Manager", "Sales User"},
+				"staff.other@crm.vn": {"Sales User"},
+				"bod@crm.vn": {"CSKH BOD Viewer"},
+				"Guest": set(),
+			}
+		)
+		for u_id, u_name in (
+			("mgr.north@crm.vn", "Quản Lý Nhóm Bắc"),
+			("mgr.other@crm.vn", "Quản Lý Nhóm Khác"),
+			("staff.other@crm.vn", "Trần Thị Khác"),
+			("bod@crm.vn", "Giám Đốc BOD"),
+		):
+			if not self.h.exists("User", u_id):
+				self.h.conn.execute(
+					"INSERT INTO `tabUser` (`name`, `full_name`, `enabled`) VALUES (?, ?, 1)",
+					(u_id, u_name),
+				)
+
+		self.h.conn.execute("DELETE FROM `tabCRM Sales Hierarchy`")
+		for node_name, user_id, rep_to, is_grp, lft, rgt in (
+			("NODE-ROOT", "admin@crm.vn", None, 1, 1, 10),
+			("NODE-MGR-N", "mgr.north@crm.vn", "NODE-ROOT", 1, 2, 5),
+			("NODE-STAFF-A", "staff.a@crm.vn", "NODE-MGR-N", 0, 3, 4),
+			("NODE-MGR-O", "mgr.other@crm.vn", "NODE-ROOT", 1, 6, 9),
+			("NODE-OTHER", "staff.other@crm.vn", "NODE-MGR-O", 0, 7, 8),
+		):
+			self.h.conn.execute(
+				"""
+				INSERT INTO `tabCRM Sales Hierarchy` (`name`, `user`, `reports_to`, `is_group`, `lft`, `rgt`)
+				VALUES (?, ?, ?, ?, ?, ?)
+				""",
+				(node_name, user_id, rep_to, is_grp, lft, rgt),
+			)
+		self.h.conn.commit()
+
+		# Seed 2 campaigns (Team North + Team Other) and 2 Work Items + Assignment History + Attempts
+		camp_north = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"code": "CAMP-S14-N",
+					"title": "Chiến dịch S1-S4 Bắc",
+					"status": "Active",
+					"team_scope": "NODE-MGR-N",
+				}
+			)
+			.insert()
+			.name
+		)
+		camp_other = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Campaign",
+					"code": "CAMP-S14-O",
+					"title": "Chiến dịch S1-S4 Khác",
+					"status": "Active",
+					"team_scope": "NODE-MGR-O",
+				}
+			)
+			.insert()
+			.name
+		)
+		lead_a = (
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"first_name": "Nguyễn",
+					"last_name": "Văn Bắc",
+					"lead_name": "Nguyễn Văn Bắc",
+					"mobile_no": "0914999001",
+					"source": "Facebook Ads",
+					"lead_owner": "staff.a@crm.vn",
+				}
+			)
+			.insert()
+			.name
+		)
+		lead_o = (
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"first_name": "Lê",
+					"last_name": "Thị Khác",
+					"lead_name": "Lê Thị Khác",
+					"mobile_no": "0914999002",
+					"source": "Zalo OA",
+					"lead_owner": "staff.other@crm.vn",
+				}
+			)
+			.insert()
+			.name
+		)
+		wi_a = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"campaign": camp_north,
+					"lead": lead_a,
+					"status": "assigned",
+					"assigned_to": "staff.a@crm.vn",
+					"assigned_at": "2026-10-05 09:00:00",
+					"cycle_source_group": "facebook_ads",
+					"active_lead_lock": lead_a,
+				}
+			)
+			.insert()
+			.name
+		)
+		wi_o = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"campaign": camp_other,
+					"lead": lead_o,
+					"status": "assigned",
+					"assigned_to": "staff.other@crm.vn",
+					"assigned_at": "2026-10-05 09:30:00",
+					"cycle_source_group": "zalo_ads",
+					"active_lead_lock": lead_o,
+				}
+			)
+			.insert()
+			.name
+		)
+		ah_a = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment History",
+					"work_item": wi_a,
+					"action": "assign",
+					"to_user": "staff.a@crm.vn",
+					"actor": "admin@crm.vn",
+					"event_at": "2026-10-05 09:00:00",
+					"ownership_start": "2026-10-05 09:00:00",
+					"reason": "Phân công Bắc",
+					"team_at_assignment": "NODE-MGR-N",
+					"attribution_status": "authoritative",
+				}
+			)
+			.insert()
+			.name
+		)
+		ah_o = (
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Assignment History",
+					"work_item": wi_o,
+					"action": "assign",
+					"to_user": "staff.other@crm.vn",
+					"actor": "admin@crm.vn",
+					"event_at": "2026-10-05 09:30:00",
+					"ownership_start": "2026-10-05 09:30:00",
+					"reason": "Phân công Khác",
+					"team_at_assignment": "NODE-MGR-O",
+					"attribution_status": "authoritative",
+				}
+			)
+			.insert()
+			.name
+		)
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"work_item": wi_a,
+				"lead": lead_a,
+				"campaign": camp_north,
+				"ownership_event": ah_a,
+				"owner_at_attempt": "staff.a@crm.vn",
+				"performed_by": "staff.a@crm.vn",
+				"occurred_at": "2026-10-06 10:00:00",
+				"recorded_at": "2026-10-06 10:00:00",
+				"channel": "phone_call",
+				"outcome_code": "connected_interested",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 1,
+				"complete_fields": 1,
+				"note": "Ghi chú riêng miền Bắc",
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH Contact Attempt",
+				"work_item": wi_o,
+				"lead": lead_o,
+				"campaign": camp_other,
+				"ownership_event": ah_o,
+				"owner_at_attempt": "staff.other@crm.vn",
+				"performed_by": "staff.other@crm.vn",
+				"occurred_at": "2026-10-06 11:00:00",
+				"recorded_at": "2026-10-06 11:00:00",
+				"channel": "phone_call",
+				"outcome_code": "no_answer",
+				"contact_attempt_snapshot": 1,
+				"connected_snapshot": 0,
+				"complete_fields": 1,
+				"note": "Ghi chú riêng miền Khác",
+			}
+		).insert()
+
+		# ------------------------------------------------------------------
+		# S1: `ownership_ui.assigned_list` blocks BOD & Guest; preserves Admin/Leader/Staff
+		# ------------------------------------------------------------------
+		for denied_u in ("bod@crm.vn", "Guest"):
+			self._as_user(denied_u)
+			with self.assertRaises(Forbidden) as s1_ctx:
+				ownership_ui.assigned_list(page=1, page_size=50)
+			self.assertEqual(s1_ctx.exception.http_status, 403)
+
+		self._as_user("admin@crm.vn")
+		adm_asg = ownership_ui.assigned_list(page=1, page_size=50)
+		self.assertIn(adm_asg["scope"], ("all", "system"))
+		self.assertTrue(adm_asg["can_manage"])
+		self.assertEqual({r["work_item"] for r in adm_asg["items"]}, {wi_a, wi_o})
+
+		self._as_user("mgr.north@crm.vn")
+		mgr_asg = ownership_ui.assigned_list(page=1, page_size=50)
+		self.assertEqual(mgr_asg["scope"], "team")
+		self.assertEqual({r["work_item"] for r in mgr_asg["items"]}, {wi_a})
+
+		self._as_user("staff.a@crm.vn")
+		stf_asg = ownership_ui.assigned_list(page=1, page_size=50)
+		self.assertEqual(stf_asg["scope"], "self")
+		self.assertEqual({r["work_item"] for r in stf_asg["items"]}, {wi_a})
+
+		# ------------------------------------------------------------------
+		# S2: `ownership.history` blocks BOD & Guest (zero existence oracle); preserves Admin/Leader/Staff
+		# ------------------------------------------------------------------
+		def _fake_wi_has_perm(doctype, ptype="read", doc=None, user=None, throw=False):
+			if doctype == "CSKH Work Item":
+				return p1_permissions.work_item_has_permission(doc, ptype=ptype, user=user) is not False
+			if doctype == "CSKH Assignment History":
+				return (
+					p1_permissions.assignment_history_has_permission(doc, ptype=ptype, user=user) is not False
+				)
+			return True
+
+		def _fake_get_list_hist(
+			doctype, filters=None, fields=None, order_by=None, limit_start=0, limit_page_length=50
+		):
+			actor_u = frappe.session.user
+			if doctype == "CSKH Assignment History":
+				cond = p1_permissions.assignment_history_query_conditions(actor_u)
+				if cond == "1=0":
+					raise frappe.PermissionError("Denied")
+				rows = self.h.get_all(doctype, filters=filters, fields=fields, order_by=order_by)
+				return [
+					r
+					for r in rows
+					if p1_permissions.assignment_history_has_permission(r["name"], "read", user=actor_u)
+					is not False
+				]
+			return self.h.get_all(doctype, filters=filters, fields=fields, order_by=order_by)
+
+		with (
+			mock.patch.object(frappe, "has_permission", side_effect=_fake_wi_has_perm, create=True),
+			mock.patch.object(frappe, "get_list", side_effect=_fake_get_list_hist, create=True),
+		):
+			for denied_u in ("bod@crm.vn", "Guest"):
+				self._as_user(denied_u)
+				for target_wi in (wi_a, wi_o, "WI-NONEXISTENT-999"):
+					with self.assertRaises(Forbidden) as s2_ctx:
+						ownership_api.history(work_item=target_wi)
+					self.assertEqual(s2_ctx.exception.http_status, 403)
+
+			self._as_user("admin@crm.vn")
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_a)["total"], 1)
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_o)["total"], 1)
+
+			self._as_user("mgr.north@crm.vn")
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_a)["total"], 1)
+			with self.assertRaises(Forbidden):
+				ownership_api.history(work_item=wi_o)
+
+			self._as_user("staff.a@crm.vn")
+			self.assertGreaterEqual(ownership_api.history(work_item=wi_a)["total"], 1)
+			with self.assertRaises(Forbidden):
+				ownership_api.history(work_item=wi_o)
+
+		# ------------------------------------------------------------------
+		# S3: `workflow.reconcile` blocks BOD, Sales Manager, Sales User, Guest; allows Admin/System
+		# ------------------------------------------------------------------
+		for denied_u in ("bod@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn", "Guest"):
+			self._as_user(denied_u)
+			with self.assertRaises(Forbidden) as s3_ctx:
+				workflow_api.reconcile()
+			self.assertEqual(s3_ctx.exception.http_status, 403)
+
+		for ok_u in ("admin@crm.vn", "Administrator"):
+			self._as_user(ok_u)
+			rec = workflow_api.reconcile()
+			self.assertIsInstance(rec, dict)
+			self.assertIn("ok", rec)
+
+		# ------------------------------------------------------------------
+		# Desk/REST direct DocType alignment: `CSKH Work Item` & `CSKH Assignment History`
+		# ------------------------------------------------------------------
+		app_root = _Path(__file__).resolve().parents[1] / "crm_cskh" / "doctype"
+		for dt_slug in ("cskh_work_item", "cskh_assignment_history"):
+			dt_json = _json.loads((app_root / dt_slug / f"{dt_slug}.json").read_text(encoding="utf-8"))
+			dt_roles = [p.get("role") for p in dt_json.get("permissions") or []]
+			self.assertNotIn(
+				"CSKH BOD Viewer", dt_roles, f"BOD must not have direct DocType read on {dt_slug}"
+			)
+			self.assertIn("CSKH CRM Admin", dt_roles)
+			self.assertIn("Sales Manager", dt_roles)
+			self.assertIn("Sales User", dt_roles)
+
+		self.assertEqual(p1_permissions.work_item_query_conditions("bod@crm.vn"), "1=0")
+		self.assertEqual(p1_permissions.assignment_history_query_conditions("bod@crm.vn"), "1=0")
+		self.assertIs(p1_permissions.work_item_has_permission(None, "read", user="bod@crm.vn"), False)
+		self.assertIs(p1_permissions.work_item_has_permission(wi_a, "read", user="bod@crm.vn"), False)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(None, "read", user="bod@crm.vn"), False
+		)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(ah_a, "read", user="bod@crm.vn"), False
+		)
+
+		# Operational roles keep exact Desk/REST DocType scopes (`None` = allowed, `False` = denied)
+		self.assertEqual(p1_permissions.work_item_query_conditions("admin@crm.vn"), "")
+		self.assertIsNot(p1_permissions.work_item_has_permission(wi_a, "read", user="admin@crm.vn"), False)
+		self.assertIsNot(
+			p1_permissions.work_item_has_permission(wi_a, "read", user="mgr.north@crm.vn"), False
+		)
+		self.assertIs(p1_permissions.work_item_has_permission(wi_o, "read", user="mgr.north@crm.vn"), False)
+		self.assertIsNot(p1_permissions.work_item_has_permission(wi_a, "read", user="staff.a@crm.vn"), False)
+		self.assertIs(p1_permissions.work_item_has_permission(wi_o, "read", user="staff.a@crm.vn"), False)
+		self.assertIsNot(
+			p1_permissions.assignment_history_has_permission(ah_a, "read", user="mgr.north@crm.vn"), False
+		)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(ah_o, "read", user="mgr.north@crm.vn"), False
+		)
+		self.assertIsNot(
+			p1_permissions.assignment_history_has_permission(ah_a, "read", user="staff.a@crm.vn"), False
+		)
+		self.assertIs(
+			p1_permissions.assignment_history_has_permission(ah_o, "read", user="staff.a@crm.vn"), False
+		)
+
+		# ------------------------------------------------------------------
+		# S4: Seed published P3 KPI Run & Snapshots + verify consistency with Overview,
+		#     anonymized employee_quality/filter_options/CSV, drilldown/detailed CSV blocks,
+		#     pre-patch export re-download guard, and P3 default/enabled/disabled modes!
+		# ------------------------------------------------------------------
+		self._as_user("bod@crm.vn")
+		ov_mkt = mkt_rpc.get_cskh_overview(date_from="2026-10-01", date_to="2026-10-31")
+		ov_codes = {r["staff"] for r in ov_mkt["per_cskh_rows"]}
+		code_a, label_a = bod_anonymizer.anonymize_staff_identity("staff.a@crm.vn")
+		code_o, label_o = bod_anonymizer.anonymize_staff_identity("staff.other@crm.vn")
+		self.assertEqual(ov_codes, {code_a, code_o})
+
+		run_doc = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "all",
+				"scope_id": "__company__",
+				"target_scope_type": "all",
+				"target_scope_id": "__company__",
+				"run_mode": "full",
+				"status": "completed",
+				"metric_version": "cskh-metrics-v2",
+				"as_of": "2026-10-15 10:00:00",
+				"is_latest_published": 1,
+				"is_restated": 0,
+				"requested_by": "admin@crm.vn",
+			}
+		).insert()
+
+		def _snap_metrics(attempts: int, connected: int, score: float) -> str:
+			return _json.dumps(
+				{
+					"PROCESS_SCORE": {
+						"value": score,
+						"numerator": int(score),
+						"denominator": 100,
+						"unit": "score",
+						"status": "provisional",
+					},
+					"FIRST_ATTEMPT_SLA_RATE": {
+						"value": 100.0,
+						"numerator": 1,
+						"denominator": 1,
+						"unit": "percent",
+						"status": "ok",
+					},
+					"FOLLOWUP_SLA_RATE": {
+						"value": None,
+						"numerator": 0,
+						"denominator": 0,
+						"unit": "percent",
+						"status": "na",
+					},
+					"CONNECTED_RATE": {
+						"value": round((connected / attempts) * 100.0, 2) if attempts else None,
+						"numerator": connected,
+						"denominator": attempts,
+						"unit": "percent",
+						"status": "ok" if attempts else "na",
+					},
+					"CONTACT_ATTEMPT_COUNT": {
+						"value": attempts,
+						"numerator": attempts,
+						"denominator": attempts,
+						"unit": "count",
+						"status": "ok",
+					},
+					"CONNECTED_ATTEMPT_COUNT": {
+						"value": connected,
+						"numerator": connected,
+						"denominator": attempts,
+						"unit": "count",
+						"status": "ok",
+					},
+				},
+				ensure_ascii=False,
+			)
+
+		abd_a = _json.dumps(
+			{"attempted": 1, "connected": 1, "self_reported": 1, "verified": 0, "disputed": 0}
+		)
+		abd_o = _json.dumps(
+			{"attempted": 1, "connected": 0, "self_reported": 1, "verified": 0, "disputed": 0}
+		)
+		abd_all = _json.dumps(
+			{"attempted": 2, "connected": 1, "self_reported": 2, "verified": 0, "disputed": 0}
+		)
+		excl_zero = _json.dumps(
+			{
+				"historical_attribution_unknown": 0,
+				"waived_obligations": 0,
+				"canceled_validly_dnc": 0,
+				"voided_attempts": 0,
+			}
+		)
+
+		snap_company = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"scope_label": "Toàn công ty",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"active_staff_count": 2,
+				"distinct_work_items": 2,
+				"ownership_intervals_count": 2,
+				"work_items_touched": 2,
+				"contact_attempt_count": 2,
+				"connected_attempt_count": 1,
+				"metrics_json": _snap_metrics(2, 1, 88.5),
+				"attempt_breakdown_json": abd_all,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		snap_emp_a = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "employee",
+				"scope_id": "staff.a@crm.vn",
+				"scope_label": "Nguyễn Văn A",
+				"parent_team_id": "NODE-MGR-N",
+				"parent_team_label": "Nhóm Miền Bắc",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"ownership_intervals_count": 1,
+				"work_items_touched": 1,
+				"contact_attempt_count": 1,
+				"connected_attempt_count": 1,
+				"metrics_json": _snap_metrics(1, 1, 92.0),
+				"attempt_breakdown_json": abd_a,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "employee",
+				"scope_id": "staff.other@crm.vn",
+				"scope_label": "Trần Thị Khác",
+				"parent_team_id": "NODE-MGR-O",
+				"parent_team_label": "mgr.other@crm.vn",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"ownership_intervals_count": 1,
+				"work_items_touched": 1,
+				"contact_attempt_count": 1,
+				"connected_attempt_count": 0,
+				"metrics_json": _snap_metrics(1, 0, 74.0),
+				"attempt_breakdown_json": abd_o,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "employee_team",
+				"scope_id": "staff.a@crm.vn::NODE-MGR-N",
+				"scope_label": "Nguyễn Văn A",
+				"parent_team_id": "NODE-MGR-N",
+				"parent_team_label": "Nhóm Miền Bắc",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"ownership_intervals_count": 1,
+				"work_items_touched": 1,
+				"contact_attempt_count": 1,
+				"connected_attempt_count": 1,
+				"metrics_json": _snap_metrics(1, 1, 92.0),
+				"attempt_breakdown_json": abd_a,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Snapshot",
+				"kpi_run": run_doc.name,
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"scope_type": "team",
+				"scope_id": "NODE-MGR-N",
+				"scope_label": "Nhóm Miền Bắc",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"active_staff_count": 1,
+				"distinct_work_items": 1,
+				"ownership_intervals_count": 1,
+				"contact_attempt_count": 1,
+				"metrics_json": _snap_metrics(1, 1, 92.0),
+				"attempt_breakdown_json": abd_a,
+				"exclusion_counts_json": excl_zero,
+			}
+		).insert()
+
+		# Direct `CSKH KPI Snapshot` ORM permission: BOD sees `company`, blocked on `employee` snapshots!
+		self.assertTrue(p3_permissions.kpi_snapshot_has_permission(snap_company, "read", user="bod@crm.vn"))
+		self.assertFalse(p3_permissions.kpi_snapshot_has_permission(snap_emp_a, "read", user="bod@crm.vn"))
+		self.assertIn(
+			"('company', 'team', 'campaign')", p3_permissions.kpi_snapshot_query_conditions("bod@crm.vn")
+		)
+
+		# Seed pre-patch BOD export jobs BEFORE running mode checks:
+		# (1) pre-patch `metric_drilldown` (`includes_pii=0`, completed, file on disk)
+		# (2) pre-patch `employee_quality` (NO `bod_staff_anonymized` marker, completed, un-anonymized CSV on disk)
+		# (3) pre-patch `metric_drilldown` (queued)
+		f_leg_dd = self.h.make_doc(
+			{
+				"doctype": "File",
+				"file_name": "legacy_dd.csv",
+				"is_private": 1,
+				"owner": "Administrator",
+				"content": b"lead,owner_user\nLEAD-1,staff.a@crm.vn\n",
+				"attached_to_doctype": "CSKH Export Job",
+			}
+		).insert()
+		f_leg_eq = self.h.make_doc(
+			{
+				"doctype": "File",
+				"file_name": "legacy_eq.csv",
+				"is_private": 1,
+				"owner": "Administrator",
+				"content": "employee_id,employee_name\nstaff.a@crm.vn,Nguyễn Văn A\n".encode(),
+				"attached_to_doctype": "CSKH Export Job",
+			}
+		).insert()
+		from frappe.utils import add_to_date as _add_to_date
+		from frappe.utils import now_datetime as _now_dt
+
+		future_exp = _add_to_date(_now_dt(), seconds=3600).strftime("%Y-%m-%d %H:%M:%S")
+		legacy_dd_job = self.h.make_doc(
+			{
+				"doctype": "CSKH Export Job",
+				"report_type": "metric_drilldown",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"metric_code": "CONTACT_ATTEMPT_COUNT",
+				"export_format": "csv",
+				"includes_pii": 0,
+				"requested_by": "bod@crm.vn",
+				"status": "completed",
+				"row_count": 1,
+				"requested_at": "2026-10-15 09:00:00",
+				"completed_at": "2026-10-15 09:01:00",
+				"expires_at": future_exp,
+				"file_doc": f_leg_dd.name,
+				"file_url": f_leg_dd.file_url,
+				"filter_payload_json": _json.dumps({"report_type": "metric_drilldown", "include_pii": False}),
+			}
+		).insert()
+		legacy_eq_job = self.h.make_doc(
+			{
+				"doctype": "CSKH Export Job",
+				"report_type": "employee_quality",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"export_format": "csv",
+				"includes_pii": 0,
+				"requested_by": "bod@crm.vn",
+				"status": "completed",
+				"row_count": 1,
+				"requested_at": "2026-10-15 09:00:00",
+				"completed_at": "2026-10-15 09:01:00",
+				"expires_at": future_exp,
+				"file_doc": f_leg_eq.name,
+				"file_url": f_leg_eq.file_url,
+				"filter_payload_json": _json.dumps({"report_type": "employee_quality", "include_pii": False}),
+			}
+		).insert()
+		legacy_queued_dd = self.h.make_doc(
+			{
+				"doctype": "CSKH Export Job",
+				"report_type": "metric_drilldown",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"scope_type": "company",
+				"scope_id": "__company__",
+				"metric_code": "CONTACT_ATTEMPT_COUNT",
+				"export_format": "csv",
+				"includes_pii": 0,
+				"requested_by": "bod@crm.vn",
+				"status": "queued",
+				"row_count": 0,
+				"requested_at": "2026-10-15 09:50:00",
+				"expires_at": future_exp,
+				"filter_payload_json": _json.dumps({"report_type": "metric_drilldown", "include_pii": False}),
+			}
+		).insert()
+
+		def _assert_p3_active_contract(mode_label: str) -> str:
+			self._as_user("bod@crm.vn")
+			for api_mod in (p3_reporting, reporting_alias):
+				# 1. `get_employee_quality` returns consistent anonymized codes & zero staff/customer PII
+				eq_bod = api_mod.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertTrue(eq_bod["ok"], mode_label)
+				self.assertFalse(eq_bod["allow_pii"], mode_label)
+				self.assertTrue(eq_bod["pii_redacted"], mode_label)
+				self.assertFalse(eq_bod["actor_scope"]["drilldown_allowed"], mode_label)
+				eq_by_id = {r["employee_id"]: r for r in eq_bod["rows"]}
+				self.assertEqual(set(eq_by_id), {code_a, code_o}, mode_label)
+				self.assertEqual(eq_by_id[code_a]["employee_name"], label_a)
+				self.assertTrue(eq_by_id[code_a]["is_anonymized"])
+				self.assertEqual(eq_by_id[code_a]["team_name"], "Nhóm Miền Bắc")
+				self.assertEqual(eq_by_id[code_o]["employee_name"], label_o)
+				self.assertIsNone(eq_by_id[code_o]["team_name"])  # email-shaped team label stripped!
+
+				# Filter by anonymous code succeeds; raw email rejected with 400 InvalidRequest
+				eq_filt = api_mod.get_employee_quality(
+					period_type="monthly", period_key="2026-10", employee=code_a.lower()
+				)
+				self.assertEqual([r["employee_id"] for r in eq_filt["rows"]], [code_a])
+				with self.assertRaises(InvalidRequest):
+					api_mod.get_employee_quality(
+						period_type="monthly", period_key="2026-10", employee="staff.a@crm.vn"
+					)
+
+				# 2. `get_filter_options` returns anonymized `employees` matching Overview & zero emails/real names
+				opts_bod = api_mod.get_filter_options(period_type="monthly", period_key="2026-10")
+				self.assertFalse(opts_bod["allow_pii"])
+				self.assertTrue(opts_bod["pii_redacted"])
+				opt_ids = {e["employee_id"] for e in opts_bod["employees"]}
+				self.assertIn(code_a, opt_ids)
+				self.assertIn(code_o, opt_ids)
+				for e in opts_bod["employees"]:
+					self.assertTrue(e["is_anonymized"])
+					self.assertTrue(str(e["employee_id"]).startswith("CSKH-"))
+					self.assertTrue(str(e["label"]).startswith("Nhân sự CSKH-"))
+
+				dump_bod = _json.dumps([eq_bod, opts_bod], ensure_ascii=False, default=str)
+				for secret_tok in (
+					"staff.a@crm.vn",
+					"staff.other@crm.vn",
+					"mgr.north@crm.vn",
+					"mgr.other@crm.vn",
+					"Nguyễn Văn A",
+					"Trần Thị Khác",
+					"Quản Lý Nhóm Bắc",
+					"Quản Lý Nhóm Khác",
+					"Nguyễn Văn Bắc",
+					"0914999001",
+				):
+					self.assertNotIn(secret_tok, dump_bod, f"{mode_label}: leaked {secret_tok!r}")
+				# Data payloads (excluding caller's own `actor_scope.user`) must contain ZERO `@`
+				data_only_dump = _json.dumps(
+					{
+						"rows": eq_bod["rows"],
+						"teams": opts_bod["teams"],
+						"employees": opts_bod["employees"],
+						"campaigns": opts_bod["campaigns"],
+						"lead_sources": opts_bod["lead_sources"],
+					},
+					ensure_ascii=False,
+					default=str,
+				)
+				self.assertNotIn("@", data_only_dump, f"{mode_label}: leaked email in P3 data payload")
+
+				# 3. `get_metric_drilldown` & detailed CSV `request_export` strictly blocked (403 ForbiddenScope)
+				for pii_arg in (None, 0, 1):
+					with self.assertRaises(ForbiddenScope):
+						api_mod.get_metric_drilldown(
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							scope_type="company",
+							include_pii=pii_arg,
+						)
+					with self.assertRaises(ForbiddenScope):
+						api_mod.request_export(
+							report_type="metric_drilldown",
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							include_pii=pii_arg,
+						)
+
+			# 4. Aggregate `employee_quality` CSV export works for BOD with anonymized staff rows & rejects raw email scope_id
+			with self.assertRaises(InvalidRequest):
+				p3_reporting.request_export(
+					report_type="employee_quality",
+					period_type="monthly",
+					period_key="2026-10",
+					scope_type="employee",
+					scope_id="staff.a@crm.vn",
+				)
+			exp_req = p3_reporting.request_export(
+				report_type="employee_quality",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="company",
+			)
+			self._as_user("Administrator")
+			exec_res = p3_export.execute_export_job_now(exp_req["export_id"])
+			self.assertTrue(exec_res["ok"], exec_res)
+			self.assertEqual(exec_res["status"], "completed")
+
+			self._as_user("bod@crm.vn")
+			self.assertTrue(
+				p3_permissions.is_export_file_downloadable(exp_req["export_id"], user="bod@crm.vn")
+			)
+			st_ok = reporting_alias.get_export_status(export_id=exp_req["export_id"])
+			self.assertEqual(st_ok["status"], "completed")
+			frappe.local.response = frappe._dict()
+			dl_res = reporting_alias.download_export(export_id=exp_req["export_id"])
+			self.assertTrue(dl_res["ok"])
+			csv_text = frappe.local.response["filecontent"].decode("utf-8")
+			csv_rows = list(_csv.reader(_io.StringIO(csv_text)))
+			self.assertEqual(csv_rows[0][:2], ["employee_id", "employee_name"])
+			self.assertEqual({r[0] for r in csv_rows[1:]}, {code_a, code_o})
+			for secret_tok in ("staff.a@crm.vn", "staff.other@crm.vn", "Nguyễn Văn A", "Trần Thị Khác", "@"):
+				self.assertNotIn(secret_tok, csv_text)
+			return exp_req["export_id"]
+
+		# Mode 1: P3 DEFAULT (no `frappe.conf` overrides; `CSKH Policy` default enabled=1)
+		with mock.patch.object(frappe, "set_user", side_effect=self._as_user):
+			frappe.conf = frappe._dict()
+			valid_postpatch_jid = _assert_p3_active_contract("default")
+
+			# Pre-patch export re-download & worker execution guard checks!
+			self._as_user("Administrator")
+			rev_queued = p3_export.execute_export_job_now(legacy_queued_dd.name)
+			self.assertFalse(rev_queued["ok"])
+			self.assertEqual(rev_queued["status"], "revoked")
+
+			self._as_user("bod@crm.vn")
+			for legacy_jid in (legacy_dd_job.name, legacy_eq_job.name):
+				self.assertFalse(p3_permissions.is_export_file_downloadable(legacy_jid, user="bod@crm.vn"))
+				self.assertFalse(
+					p3_permissions.export_job_has_permission(legacy_jid, "read", user="bod@crm.vn")
+				)
+				for api_mod in (p3_reporting, reporting_alias):
+					with self.assertRaises(ForbiddenScope):
+						api_mod.get_export_status(export_id=legacy_jid)
+					with self.assertRaises(ForbiddenScope):
+						api_mod.download_export(export_id=legacy_jid)
+				self.assertEqual(self.h.get_value("CSKH Export Job", legacy_jid, "status"), "revoked")
+
+			# Operational roles retain full scoped P3 reporting + drilldown + export!
+			self._as_user("admin@crm.vn")
+			eq_adm = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+			self.assertTrue(eq_adm["allow_pii"])
+			self.assertTrue(eq_adm["actor_scope"]["drilldown_allowed"])
+			self.assertEqual(
+				{r["employee_id"] for r in eq_adm["rows"]}, {"staff.a@crm.vn", "staff.other@crm.vn"}
+			)
+			dd_adm = p3_reporting.get_metric_drilldown(
+				metric_code="CONTACT_ATTEMPT_COUNT",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="company",
+			)
+			self.assertTrue(dd_adm["ok"])
+			self.assertEqual(dd_adm["pagination"]["total"], 2)
+
+			self._as_user("mgr.north@crm.vn")
+			eq_mgr = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+			self.assertTrue(eq_mgr["allow_pii"])
+			mgr_emp_ids = {r["employee_id"] for r in eq_mgr["rows"]}
+			self.assertIn("staff.a@crm.vn", mgr_emp_ids)
+			self.assertNotIn("staff.other@crm.vn", mgr_emp_ids)
+			self.assertNotIn("mgr.other@crm.vn", mgr_emp_ids)
+			dd_mgr = p3_reporting.get_metric_drilldown(
+				metric_code="CONTACT_ATTEMPT_COUNT",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="team",
+				scope_id="NODE-MGR-N",
+			)
+			self.assertTrue(dd_mgr["ok"])
+			self.assertEqual(dd_mgr["pagination"]["total"], 1)
+			with self.assertRaises(ForbiddenScope):
+				p3_reporting.get_metric_drilldown(
+					metric_code="CONTACT_ATTEMPT_COUNT",
+					period_type="monthly",
+					period_key="2026-10",
+					scope_type="team",
+					scope_id="NODE-MGR-O",
+				)
+
+			self._as_user("staff.a@crm.vn")
+			eq_stf = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+			self.assertEqual({r["employee_id"] for r in eq_stf["rows"]}, {"staff.a@crm.vn"})
+			dd_stf = p3_reporting.get_metric_drilldown(
+				metric_code="CONTACT_ATTEMPT_COUNT",
+				period_type="monthly",
+				period_key="2026-10",
+				scope_type="employee",
+				scope_id="staff.a@crm.vn",
+			)
+			self.assertTrue(dd_stf["ok"])
+			self.assertEqual(dd_stf["pagination"]["total"], 1)
+			with self.assertRaises(ForbiddenScope):
+				p3_reporting.get_employee_quality(
+					period_type="monthly", period_key="2026-10", employee="staff.other@crm.vn"
+				)
+
+			# Mode 2: P3 EXPLICITLY ENABLED via `frappe.conf`
+			frappe.conf = frappe._dict(
+				cskh_p3_enabled=True,
+				cskh_p3_reporting_enabled=True,
+				cskh_p3_export_enabled=True,
+				cskh_p3_sla_enabled=True,
+			)
+			_assert_p3_active_contract("enabled")
+
+			# Mode 3: P3 DISABLED via `frappe.conf` (and via DB `CSKH Policy.p3_reporting_enabled=0`),
+			# verified under BOTH direct Python AND simulated HTTP `frappe.local.request`!
+			prev_local_flags = getattr(frappe.local, "flags", None)
+			prev_local_req = getattr(frappe.local, "request", None)
+			frappe.local.flags = frappe._dict(in_test=True)
+			frappe.conf = frappe._dict(cskh_p3_enabled=False, cskh_p3_reporting_enabled=False)
+			try:
+				self._as_user("bod@crm.vn")
+				# RBAC denial on drilldown & detailed CSV MUST STILL return `403 ForbiddenScope` even when P3 is disabled!
+				for api_mod in (p3_reporting, reporting_alias):
+					with self.assertRaises(ForbiddenScope):
+						api_mod.get_metric_drilldown(
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							include_pii=0,
+						)
+					with self.assertRaises(ForbiddenScope):
+						api_mod.request_export(
+							report_type="metric_drilldown",
+							metric_code="CONTACT_ATTEMPT_COUNT",
+							period_type="monthly",
+							period_key="2026-10",
+							include_pii=0,
+						)
+
+				# Aggregate read endpoints return `disabled_by_policy` in direct Python & raise `P3DisabledError` (503) over HTTP
+				frappe.local.request = None
+				eq_dis = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertFalse(eq_dis["reporting_enabled"])
+				self.assertEqual(eq_dis["status"], "disabled_by_policy")
+				opts_dis = reporting_alias.get_filter_options(period_type="monthly", period_key="2026-10")
+				self.assertFalse(opts_dis["reporting_enabled"])
+				self.assertEqual(opts_dis["status"], "disabled_by_policy")
+
+				frappe.local.request = frappe._dict(method="POST")
+				with self.assertRaises(P3DisabledError) as dis_http_ctx:
+					p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertEqual(dis_http_ctx.exception.http_status, 503)
+				with self.assertRaises(P3DisabledError):
+					reporting_alias.get_filter_options(period_type="monthly", period_key="2026-10")
+				with self.assertRaises(P3DisabledError):
+					p3_reporting.request_export(
+						report_type="executive_overview", period_type="monthly", period_key="2026-10"
+					)
+				with self.assertRaises(P3DisabledError):
+					p3_reporting.download_export(export_id=valid_postpatch_jid)
+				self.assertFalse(
+					p3_permissions.is_export_file_downloadable(valid_postpatch_jid, user="bod@crm.vn")
+				)
+
+				# Also verify DB `CSKH Policy.p3_reporting_enabled = 0` without `frappe.conf` overrides
+				frappe.conf = frappe._dict()
+				self.h.conn.execute("UPDATE `tabCSKH Policy` SET `p3_reporting_enabled` = 0")
+				frappe.local.request = None
+				eq_pol_dis = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+				self.assertFalse(eq_pol_dis["reporting_enabled"])
+				self.assertEqual(eq_pol_dis["status"], "disabled_by_policy")
+				with self.assertRaises(ForbiddenScope):
+					p3_reporting.get_metric_drilldown(
+						metric_code="CONTACT_ATTEMPT_COUNT",
+						period_type="monthly",
+						period_key="2026-10",
+						include_pii=0,
+					)
+			finally:
+				self.h.conn.execute("UPDATE `tabCSKH Policy` SET `p3_reporting_enabled` = 1")
+				frappe.local.request = prev_local_req
+				frappe.local.flags = prev_local_flags
+				frappe.conf = frappe._dict()
+
+	def test_r1_to_r5_export_isolation_kpi_run_sync_rule_referrer_blocks_and_permlevel_protection(
+		self,
+	) -> None:
+		"""R1-R5 E2E regression across test accounts (legacy & new exports, KPI Run sync, Rule/Referrer Desk/REST blocks, permlevel=1 protection & BOD aggregate health)."""
+		import hashlib
+		import io
+		import json as _json
+		import tempfile
+		from unittest import mock
+
+		import openpyxl
+
+		from crm_cskh import hooks as cskh_hooks
+		from crm_cskh import p1_permissions, p3_permissions, permissions, v6_permissions
+		from crm_cskh.api import dashboard as dashboard_api
+		from crm_cskh.api import distribution as distribution_api
+		from crm_cskh.api import guarded_crm, p3_reporting
+		from crm_cskh.api import reporting as reporting_alias
+		from crm_cskh.api import run_history as run_history_api
+		from crm_cskh.api import worker_intake as worker_intake_api
+		from crm_cskh.api import workflow as workflow_api
+		from crm_cskh.services import bod_anonymizer, kpi_runs, p3_export
+		from crm_cskh.services.errors import Forbidden, ForbiddenScope
+
+		# Ensure standard P3 policy is enabled and seed clean test dataset
+		self.h.conn.execute("UPDATE `tabCSKH Policy` SET `p3_reporting_enabled` = 1")
+		frappe.conf = frappe._dict()
+		self.h.now = datetime(2026, 10, 20, 10, 0, 0)
+
+		# Seed 2 workers (team north: staff.a, outside team: staff.other), 1 Referrer (PII), 1 Rule, 1 Distribution Run
+		ref_doc = self.h.make_doc(
+			{
+				"doctype": "CSKH Referrer",
+				"referrer_code": "CTV-R4-01",
+				"full_name": "Nguyễn CTV Bí Mật R4",
+				"phone": "+84988777666",
+				"active": 1,
+			}
+		).insert()
+		rule_doc = self.h.make_doc(
+			{
+				"doctype": "CSKH Assignment Rule",
+				"campaign": "CAMP-KCN-01",
+				"user": "staff.a@crm.vn",
+				"team": "NODE-MGR-N",
+				"weight": 50,
+				"capacity_limit": 20,
+				"enabled": 1,
+			}
+		).insert()
+		imp_batch = self.h.make_doc(
+			{
+				"doctype": "CSKH Import Batch",
+				"file_name": "r5-secret-batch.xlsx",
+				"status": "completed",
+			}
+		).insert()
+		dist_run = self.h.make_doc(
+			{
+				"doctype": "CSKH Distribution Run",
+				"campaign": "CAMP-KCN-01",
+				"idempotency_key": "r5-dist-run-01",
+				"rule_version": 1,
+				"selection_fingerprint": "fp-r5-01",
+				"status": "completed",
+				"progress": 2,
+				"requested_by": "admin@crm.vn",
+				"import_batch": imp_batch.name,
+				"team_scope": "NODE-MGR-N",
+				"preview_json": _json.dumps({"total_matched": 2, "eligible_count": 2}),
+				"actual_json": _json.dumps(
+					{
+						"total_matched": 2,
+						"created": 2,
+						"assigned": {"staff.a@crm.vn": 1, "staff.other@crm.vn": 1},
+					}
+				),
+				"state_json": _json.dumps({"offset": 2}),
+			}
+		).insert()
+
+		for idx, (uid, wname, phone) in enumerate(
+			(
+				("staff.a@crm.vn", "Lê Công Nhân R1A", "0912000101"),
+				("staff.other@crm.vn", "Phạm Công Nhân R1B", "0912000102"),
+			),
+			start=1,
+		):
+			lid = f"LEAD-R1R5-{idx}"
+			wid = f"WI-R1R5-{idx}"
+			self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"name": lid,
+					"first_name": wname,
+					"lead_name": wname,
+					"mobile_no": phone,
+					"lead_owner": uid,
+					"cskh_worker_code": f"WKR-R1R5-{idx}",
+					"cskh_initial_source_group": "facebook_ads",
+					"cskh_initial_source_detail": "Fanpage VSIP",
+				}
+			).insert()
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"name": wid,
+					"campaign": "CAMP-KCN-01",
+					"lead": lid,
+					"status": "in_progress",
+					"assigned_to": uid,
+					"assigned_at": "2026-10-10 08:00:00",
+					"cycle_number": 1,
+					"cycle_source_group": "facebook_ads",
+					"acquisition_channel": "Fanpage VSIP",
+					"referrer": ref_doc.name,
+					"worker_stage": "new_contact",
+					"attempt_count": 1,
+					"connected_attempt_count": 1,
+				}
+			).insert()
+
+		# Seed KPI Runs for R2 & P3 aggregate exports
+		run_pub_all = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"target_scope_type": "all",
+				"target_scope_id": "__company__",
+				"run_mode": "full",
+				"status": "completed",
+				"metric_version": "cskh-metrics-v2",
+				"as_of": "2026-10-20 09:00:00",
+				"is_latest_published": 1,
+				"requested_by": "admin@crm.vn",
+			}
+		).insert()
+		run_pub_team = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"target_scope_type": "team",
+				"target_scope_id": "NODE-MGR-N",
+				"run_mode": "incremental",
+				"status": "completed",
+				"metric_version": "cskh-metrics-v2",
+				"as_of": "2026-10-20 09:05:00",
+				"is_latest_published": 1,
+				"requested_by": "mgr.north@crm.vn",
+			}
+		).insert()
+		run_old_superseded = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"target_scope_type": "all",
+				"target_scope_id": "__company__",
+				"run_mode": "full",
+				"status": "completed",
+				"metric_version": "cskh-metrics-v2",
+				"as_of": "2026-10-19 09:00:00",
+				"is_latest_published": 0,
+				"requested_by": "admin@crm.vn",
+			}
+		).insert()
+		run_queued = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"target_scope_type": "all",
+				"target_scope_id": "__company__",
+				"run_mode": "full",
+				"status": "queued",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"requested_by": "admin@crm.vn",
+			}
+		).insert()
+		run_failed = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"target_scope_type": "all",
+				"target_scope_id": "__company__",
+				"run_mode": "full",
+				"status": "failed",
+				"metric_version": "cskh-metrics-v2",
+				"is_latest_published": 1,
+				"requested_by": "admin@crm.vn",
+			}
+		).insert()
+		run_emp_pub = self.h.make_doc(
+			{
+				"doctype": "CSKH KPI Run",
+				"period_type": "monthly",
+				"period_key": "2026-10",
+				"from_date": "2026-10-01",
+				"to_date": "2026-10-31",
+				"campaign_filter": "",
+				"target_scope_type": "employee",
+				"target_scope_id": "staff.a@crm.vn",
+				"run_mode": "incremental",
+				"status": "completed",
+				"metric_version": "cskh-metrics-v2",
+				"as_of": "2026-10-20 09:10:00",
+				"is_latest_published": 1,
+				"requested_by": "mgr.north@crm.vn",
+			}
+		).insert()
+
+		snap_metrics_json = _json.dumps(
+			{
+				"PROCESS_SCORE": {
+					"value": 88.0,
+					"numerator": 88,
+					"denominator": 100,
+					"unit": "score",
+					"status": "provisional",
+				},
+				"CONTACT_ATTEMPT_COUNT": {
+					"value": 2,
+					"numerator": 2,
+					"denominator": 2,
+					"unit": "count",
+					"status": "ok",
+				},
+			}
+		)
+		for stype, sid, slabel, pteam, plabel in (
+			("company", "__company__", "Toàn công ty", None, None),
+			("team", "NODE-MGR-N", "Nhóm Miền Bắc", None, None),
+			("employee", "staff.a@crm.vn", "Staff A", "NODE-MGR-N", "Nhóm Miền Bắc"),
+			("employee", "staff.other@crm.vn", "Staff Other", "NODE-OTHER", "Nhóm Miền Nam"),
+		):
+			self.h.make_doc(
+				{
+					"doctype": "CSKH KPI Snapshot",
+					"kpi_run": run_pub_all.name,
+					"period_type": "monthly",
+					"period_key": "2026-10",
+					"from_date": "2026-10-01",
+					"to_date": "2026-10-31",
+					"campaign_filter": "",
+					"lead_source_filter": "",
+					"scope_type": stype,
+					"scope_id": sid,
+					"scope_label": slabel,
+					"parent_team_id": pteam,
+					"parent_team_label": plabel,
+					"metric_version": "cskh-metrics-v2",
+					"is_latest_published": 1,
+					"active_staff_count": 2 if stype == "company" else 1,
+					"distinct_work_items": 2 if stype == "company" else 1,
+					"work_items_touched": 2 if stype == "company" else 1,
+					"contact_attempt_count": 2 if stype == "company" else 1,
+					"connected_attempt_count": 2 if stype == "company" else 1,
+					"metrics_json": snap_metrics_json,
+					"attempt_breakdown_json": _json.dumps({"total": 2, "verified": 1, "self_reported": 1}),
+					"exclusion_counts_json": _json.dumps({}),
+					"score_components_json": _json.dumps({}),
+					"trend_series_json": _json.dumps([]),
+					"extra_json": _json.dumps({}),
+				}
+			).insert()
+
+		code_a, label_a = bod_anonymizer.anonymize_staff_identity("staff.a@crm.vn")
+		code_o, label_o = bod_anonymizer.anonymize_staff_identity("staff.other@crm.vn")
+
+		# ==================================================================
+		# R1: Export API isolation, file ownership/binding & legacy BOD proof
+		# ==================================================================
+		with tempfile.TemporaryDirectory() as tmpdir:
+			priv_dir = os.path.join(tmpdir, "private", "files")
+			os.makedirs(priv_dir, exist_ok=True)
+			with (
+				mock.patch.object(
+					frappe,
+					"get_site_path",
+					side_effect=lambda *parts: os.path.join(tmpdir, *parts),
+					create=True,
+				),
+				mock.patch.object(frappe, "set_user", side_effect=self._as_user),
+			):
+				# 1a. Valid NEW Marketing XLSX exports for BOD, Manager & Staff
+				self._as_user("bod@crm.vn")
+				bod_ov_exp = mkt_rpc.export_marketing_excel(
+					export_target="overview_per_cskh", date_from="2026-10-01", date_to="2026-10-31"
+				)
+				bod_coh_exp = mkt_rpc.export_marketing_excel(
+					export_target="placement_cohort", date_from="2026-10-01", date_to="2026-10-31"
+				)
+				bod_dd_exp = mkt_rpc.export_marketing_excel(
+					export_target="drilldown",
+					metric_key="active_cycles_now",
+					date_from="2026-10-01",
+					date_to="2026-10-31",
+				)
+				# Verify File binding & BOD anonymization proof persisted on job + File
+				bod_job_row = self.h.get_value(
+					"CSKH Export Job",
+					bod_ov_exp["job_id"],
+					["report_type", "export_format", "file_doc", "filter_payload_json"],
+					as_dict=True,
+				)
+				self.assertEqual(bod_job_row["report_type"], "marketing_cskh_overview")
+				self.assertEqual(bod_job_row["export_format"], "xlsx")
+				bod_payload = _json.loads(bod_job_row["filter_payload_json"])
+				self.assertTrue(bod_payload["bod_staff_anonymized"])
+				self.assertGreaterEqual(bod_payload["bod_export_policy_version"], 2)
+				self.assertIs(bod_payload["allow_pii"], False)
+				self.assertEqual(bod_payload["actor_role_profile"], "bod")
+				self.assertTrue(bod_payload.get("sha256"))
+				bod_file_row = self.h.get_value(
+					"File",
+					bod_job_row["file_doc"],
+					["owner", "is_private", "attached_to_doctype", "attached_to_name"],
+					as_dict=True,
+				)
+				self.assertEqual(bod_file_row["owner"], "Administrator")
+				self.assertEqual(bod_file_row["is_private"], 1)
+				self.assertEqual(bod_file_row["attached_to_doctype"], "CSKH Export Job")
+				self.assertEqual(bod_file_row["attached_to_name"], bod_ov_exp["job_id"])
+
+				# BOD downloads all 3 new valid Marketing XLSX files cleanly via download_marketing_export
+				for valid_bod_exp in (bod_ov_exp, bod_coh_exp, bod_dd_exp):
+					dl_ok = mkt_rpc.download_marketing_export(job_id=valid_bod_exp["job_id"])
+					self.assertTrue(dl_ok["content"].startswith(b"PK\x03\x04"))
+					wb = openpyxl.load_workbook(io.BytesIO(dl_ok["content"]))
+					all_text = " ".join(
+						str(c or "")
+						for ws in wb.worksheets
+						for row in ws.iter_rows(values_only=True)
+						for c in row
+					)
+					for secret in (
+						"staff.a@crm.vn",
+						"staff.other@crm.vn",
+						"Lê Công Nhân R1A",
+						"Phạm Công Nhân R1B",
+						"0912000101",
+						"0912000102",
+						"Nguyễn CTV Bí Mật R4",
+						"0988777666",
+					):
+						self.assertNotIn(secret, all_text)
+				wb_ov = openpyxl.load_workbook(
+					io.BytesIO(mkt_rpc.download_marketing_export(job_id=bod_ov_exp["job_id"])["content"])
+				)
+				ov_txt = " ".join(
+					str(c or "") for r in wb_ov["Tong_Quan_CSKH"].iter_rows(values_only=True) for c in r
+				)
+				self.assertIn(code_a, ov_txt)
+				self.assertIn(label_a, ov_txt)
+				self.assertIn(code_o, ov_txt)
+				self.assertIn(label_o, ov_txt)
+
+				# Raw `/private/files/...` ACL must still block Marketing XLSX for ALL non-system roles
+				bod_fdoc = self.h.get_doc("File", bod_job_row["file_doc"])
+				for non_sys in ("bod@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn", "admin@crm.vn"):
+					self.assertFalse(permissions.linked_lead_has_permission(bod_fdoc, "read", user=non_sys))
+					self.assertFalse(
+						p3_permissions.is_export_file_downloadable(bod_ov_exp["job_id"], user=non_sys)
+					)
+				self.assertIsNone(
+					permissions.linked_lead_has_permission(bod_fdoc, "read", user="Administrator")
+				)
+
+				# Operational roles download their own valid Marketing XLSX cleanly
+				self._as_user("mgr.north@crm.vn")
+				mgr_ov_exp = mkt_rpc.export_marketing_excel(
+					export_target="overview_per_cskh", date_from="2026-10-01", date_to="2026-10-31"
+				)
+				self.assertTrue(
+					mkt_rpc.download_marketing_export(job_id=mgr_ov_exp["job_id"])["content"].startswith(
+						b"PK\x03\x04"
+					)
+				)
+				self._as_user("staff.a@crm.vn")
+				staff_ov_exp = mkt_rpc.export_marketing_excel(
+					export_target="overview_per_cskh", date_from="2026-10-01", date_to="2026-10-31"
+				)
+				self.assertTrue(
+					mkt_rpc.download_marketing_export(job_id=staff_ov_exp["job_id"])["content"].startswith(
+						b"PK\x03\x04"
+					)
+				)
+
+				# 1b. Valid NEW P3 aggregate CSV exports for BOD & Manager on P3 APIs (primary & alias)
+				self._as_user("bod@crm.vn")
+				p3_bod_eq = p3_reporting.request_export(
+					report_type="employee_quality", period_type="monthly", period_key="2026-10"
+				)
+				p3_bod_exec = p3_reporting.request_export(
+					report_type="executive_overview", period_type="monthly", period_key="2026-10"
+				)
+				self.assertEqual(
+					p3_export.execute_export_job_now(p3_bod_eq["export_id"])["status"], "completed"
+				)
+				self.assertEqual(
+					p3_export.execute_export_job_now(p3_bod_exec["export_id"])["status"], "completed"
+				)
+				self._as_user("bod@crm.vn")
+				frappe.local.response = frappe._dict()
+				dl_p3_eq = p3_reporting.download_export(export_id=p3_bod_eq["export_id"])
+				self.assertTrue(dl_p3_eq["ok"])
+				csv_eq_text = frappe.local.response["filecontent"].decode("utf-8")
+				self.assertIn(code_a, csv_eq_text)
+				self.assertNotIn("staff.a@crm.vn", csv_eq_text)
+				self.assertTrue(reporting_alias.download_export(export_id=p3_bod_exec["export_id"])["ok"])
+
+				self._as_user("mgr.north@crm.vn")
+				p3_mgr_tc = p3_reporting.request_export(
+					report_type="team_comparison",
+					period_type="monthly",
+					period_key="2026-10",
+					scope_type="team",
+					scope_id="NODE-MGR-N",
+				)
+				self.assertEqual(
+					p3_export.execute_export_job_now(p3_mgr_tc["export_id"])["status"], "completed"
+				)
+				self._as_user("mgr.north@crm.vn")
+				self.assertTrue(p3_reporting.download_export(export_id=p3_mgr_tc["export_id"])["ok"])
+
+				# 1c. Cross-API isolation: P3 CSV job rejected on download_marketing_export; Marketing XLSX job rejected on P3 download_export/get_export_status!
+				for cross_actor, p3_jid, mkt_jid in (
+					("bod@crm.vn", p3_bod_eq["export_id"], bod_ov_exp["job_id"]),
+					("bod@crm.vn", p3_bod_exec["export_id"], bod_coh_exp["job_id"]),
+					("admin@crm.vn", p3_bod_eq["export_id"], bod_ov_exp["job_id"]),
+					("mgr.north@crm.vn", p3_mgr_tc["export_id"], mgr_ov_exp["job_id"]),
+				):
+					self._as_user(cross_actor)
+					with self.assertRaises(Forbidden):
+						mkt_rpc.download_marketing_export(job_id=p3_jid)
+					for p3_mod in (p3_reporting, reporting_alias):
+						with self.assertRaises(ForbiddenScope):
+							p3_mod.download_export(export_id=mkt_jid)
+						with self.assertRaises(ForbiddenScope):
+							p3_mod.get_export_status(export_id=mkt_jid)
+
+				# 1d. Legacy / pre-patch BOD Marketing XLSX files MUST be blocked & revoked!
+				self._as_user("bod@crm.vn")
+				valid_xlsx_bytes = mkt_rpc.download_marketing_export(job_id=bod_ov_exp["job_id"])["content"]
+				valid_sha = hashlib.sha256(valid_xlsx_bytes).hexdigest()
+
+				def _seed_bod_mkt_job(
+					tag: str,
+					*,
+					payload_obj: dict,
+					file_bytes: bytes = valid_xlsx_bytes,
+					file_name: str | None = None,
+					file_owner: str = "Administrator",
+					is_private: int = 1,
+					attach_dt: str | None = "CSKH Export Job",
+					attach_dn: str | None = "__SELF__",
+					job_file_url_override: str | None = None,
+					scope_type: str = "company",
+					scope_id: str = "",
+					includes_pii: int = 0,
+					export_format: str = "xlsx",
+					report_type: str = "marketing_cskh_overview",
+				) -> str:
+					fn = file_name or f"cskh-marketing-legacy-{tag}.xlsx"
+					furl = f"/private/files/{fn}"
+					fdoc_rec = self.h.make_doc(
+						{
+							"doctype": "File",
+							"file_name": fn,
+							"file_url": furl,
+							"is_private": is_private,
+							"owner": file_owner,
+							"content": file_bytes,
+						}
+					).insert()
+					self.h.file_blobs[fdoc_rec.name] = file_bytes
+					jdoc_rec = self.h.make_doc(
+						{
+							"doctype": "CSKH Export Job",
+							"report_type": report_type,
+							"export_format": export_format,
+							"scope_type": scope_type,
+							"scope_id": scope_id,
+							"includes_pii": includes_pii,
+							"requested_by": "bod@crm.vn",
+							"status": "completed",
+							"row_count": 2,
+							"expires_at": "2026-10-21 10:00:00",
+							"file_doc": fdoc_rec.name,
+							"file_url": job_file_url_override or furl,
+							"filter_payload_json": _json.dumps(payload_obj, ensure_ascii=False),
+						}
+					).insert()
+					eff_dn = jdoc_rec.name if attach_dn == "__SELF__" else attach_dn
+					self.h.set_value(
+						"File",
+						fdoc_rec.name,
+						{"attached_to_doctype": attach_dt, "attached_to_name": eff_dn},
+						update_modified=False,
+					)
+					return str(jdoc_rec.name)
+
+				legacy_no_proof = _seed_bod_mkt_job(
+					"no-proof",
+					payload_obj={
+						"export_target": "overview_per_cskh",
+						"allow_pii": False,
+						"sha256": valid_sha,
+					},
+				)
+				legacy_old_ver = _seed_bod_mkt_job(
+					"old-ver",
+					payload_obj={
+						"actor_role_profile": "bod",
+						"allow_pii": False,
+						"bod_staff_anonymized": True,
+						"bod_export_policy_version": 1,
+						"sha256": valid_sha,
+					},
+				)
+				legacy_raw_emp_scope = _seed_bod_mkt_job(
+					"raw-emp",
+					scope_type="employee",
+					scope_id="staff.a@crm.vn",
+					payload_obj={
+						"actor_role_profile": "bod",
+						"allow_pii": False,
+						"bod_staff_anonymized": True,
+						"bod_export_policy_version": 2,
+						"sha256": valid_sha,
+					},
+				)
+				legacy_no_sha = _seed_bod_mkt_job(
+					"no-sha",
+					payload_obj={
+						"actor_role_profile": "bod",
+						"allow_pii": False,
+						"bod_staff_anonymized": True,
+						"bod_export_policy_version": 2,
+					},
+				)
+
+				self._as_user("bod@crm.vn")
+				for legacy_jid in (legacy_no_proof, legacy_old_ver, legacy_raw_emp_scope, legacy_no_sha):
+					with self.assertRaises(Forbidden):
+						mkt_rpc.download_marketing_export(job_id=legacy_jid)
+					self.assertEqual(
+						self.h.get_value("CSKH Export Job", legacy_jid, "status"),
+						"revoked",
+					)
+
+				# 1e. File ownership, attachment binding, privacy, format & SHA-256 tamper rejections
+				good_bod_payload = {
+					"actor_role_profile": "bod",
+					"allow_pii": False,
+					"bod_staff_anonymized": True,
+					"bod_export_policy_version": 2,
+					"sha256": valid_sha,
+				}
+				bad_owner_jid = _seed_bod_mkt_job(
+					"bad-owner", payload_obj=good_bod_payload, file_owner="staff.a@crm.vn"
+				)
+				unbound_file_jid = _seed_bod_mkt_job(
+					"unbound", payload_obj=good_bod_payload, attach_dt=None, attach_dn=None
+				)
+				wrong_job_attach_jid = _seed_bod_mkt_job(
+					"wrong-attach",
+					payload_obj=good_bod_payload,
+					attach_dt="CSKH Export Job",
+					attach_dn="OTHER-JOB-ID",
+				)
+				public_file_jid = _seed_bod_mkt_job("public", payload_obj=good_bod_payload, is_private=0)
+				url_mismatch_jid = _seed_bod_mkt_job(
+					"url-mismatch",
+					payload_obj=good_bod_payload,
+					job_file_url_override="/private/files/other.xlsx",
+				)
+				csv_disguised_jid = _seed_bod_mkt_job(
+					"csv-bytes",
+					payload_obj={
+						**good_bod_payload,
+						"sha256": hashlib.sha256(b"col1,col2\n1,2\n").hexdigest(),
+					},
+					file_bytes=b"col1,col2\n1,2\n",
+				)
+				tampered_sha_jid = _seed_bod_mkt_job(
+					"tampered-sha",
+					payload_obj=good_bod_payload,
+					file_bytes=valid_xlsx_bytes + b"TAMPER",
+				)
+				bad_ext_jid = _seed_bod_mkt_job(
+					"bad-ext", payload_obj=good_bod_payload, file_name="cskh-marketing-bad.csv"
+				)
+				for bad_jid in (
+					bad_owner_jid,
+					unbound_file_jid,
+					wrong_job_attach_jid,
+					public_file_jid,
+					url_mismatch_jid,
+					csv_disguised_jid,
+					tampered_sha_jid,
+					bad_ext_jid,
+					mgr_ov_exp["job_id"],
+				):
+					with self.assertRaises(Forbidden):
+						mkt_rpc.download_marketing_export(job_id=bad_jid)
+
+		# ==================================================================
+		# R2: Synchronize get_kpi_run_status with CSKH KPI Run read perms
+		# ==================================================================
+		self._as_user("bod@crm.vn")
+		bod_cond_sql = p3_permissions.kpi_run_query_conditions(user="bod@crm.vn")
+		visible_bod_runs = {
+			str(r["name"])
+			for r in self.h.sql(f"SELECT `name` FROM `tabCSKH KPI Run` WHERE {bod_cond_sql}", as_dict=True)
+		}
+		self.assertEqual(visible_bod_runs, {run_pub_all.name, run_pub_team.name})
+
+		# Allowed latest published aggregate runs across primary API, alias & has_permission
+		for ok_rid in (run_pub_all.name, run_pub_team.name):
+			self.assertTrue(
+				p3_permissions.kpi_run_has_permission(doc=ok_rid, ptype="read", user="bod@crm.vn")
+			)
+			st1 = p3_reporting.get_run_status(run_id=ok_rid)
+			st2 = reporting_alias.get_run_status(run_id=ok_rid)
+			self.assertEqual(st1["run_id"], ok_rid)
+			self.assertEqual(st2["run_id"], ok_rid)
+			self.assertNotIn("requested_by", st1)
+
+		# Denied runs (superseded, queued, failed, employee-scoped, nonexistent) with identical zero-oracle message
+		oracle_msgs: set[str] = set()
+		for denied_rid in (
+			run_old_superseded.name,
+			run_queued.name,
+			run_failed.name,
+			run_emp_pub.name,
+			"KPI-RUN-DOES-NOT-EXIST",
+		):
+			if denied_rid != "KPI-RUN-DOES-NOT-EXIST":
+				self.assertFalse(
+					p3_permissions.kpi_run_has_permission(doc=denied_rid, ptype="read", user="bod@crm.vn")
+				)
+			for p3_mod in (p3_reporting, reporting_alias):
+				with self.assertRaises(ForbiddenScope) as r2_ctx:
+					p3_mod.get_run_status(run_id=denied_rid)
+				oracle_msgs.add(str(r2_ctx.exception))
+		self.assertEqual(len(oracle_msgs), 1, f"R2 zero-oracle violation: {oracle_msgs}")
+
+		# `get_filter_options` revisions for BOD also restricted to latest published aggregate runs only!
+		bod_opts = p3_reporting.get_filter_options(period_type="monthly", period_key="2026-10")
+		bod_rev_ids = {r["run_id"] for r in bod_opts["revisions"]}
+		self.assertEqual(bod_rev_ids, {run_pub_all.name, run_pub_team.name})
+
+		# Operational roles preserved: Admin reads ALL 6 runs; Manager reads own team & employee runs, denied company run; Staff denied all!
+		self._as_user("admin@crm.vn")
+		for any_rid in (
+			run_pub_all.name,
+			run_pub_team.name,
+			run_old_superseded.name,
+			run_queued.name,
+			run_failed.name,
+			run_emp_pub.name,
+		):
+			self.assertTrue(
+				p3_permissions.kpi_run_has_permission(doc=any_rid, ptype="read", user="admin@crm.vn")
+			)
+			self.assertEqual(kpi_runs.get_kpi_run_status(any_rid, actor="admin@crm.vn")["run_id"], any_rid)
+
+		self._as_user("mgr.north@crm.vn")
+		self.assertEqual(
+			kpi_runs.get_kpi_run_status(run_pub_team.name, actor="mgr.north@crm.vn")["run_id"],
+			run_pub_team.name,
+		)
+		self.assertEqual(
+			kpi_runs.get_kpi_run_status(run_emp_pub.name, actor="mgr.north@crm.vn")["run_id"],
+			run_emp_pub.name,
+		)
+		with self.assertRaises(ForbiddenScope):
+			kpi_runs.get_kpi_run_status(run_pub_all.name, actor="mgr.north@crm.vn")
+
+		self._as_user("staff.a@crm.vn")
+		with self.assertRaises(ForbiddenScope):
+			kpi_runs.get_kpi_run_status(run_emp_pub.name, actor="staff.a@crm.vn")
+
+		# ==================================================================
+		# R3 & R4: Block BOD on CSKH Assignment Rule & CSKH Referrer Desk/REST
+		# ==================================================================
+		dt_root = os.path.join(_APP_ROOT, "crm_cskh", "crm_cskh", "doctype")
+		with open(
+			os.path.join(dt_root, "cskh_assignment_rule", "cskh_assignment_rule.json"), encoding="utf-8"
+		) as fh:
+			rule_meta = _json.load(fh)
+		with open(os.path.join(dt_root, "cskh_referrer", "cskh_referrer.json"), encoding="utf-8") as fh:
+			ref_meta = _json.load(fh)
+
+		rule_read_roles = {p["role"] for p in rule_meta.get("permissions", []) if p.get("read")}
+		ref_read_roles = {p["role"] for p in ref_meta.get("permissions", []) if p.get("read")}
+		self.assertNotIn("CSKH BOD Viewer", rule_read_roles)
+		self.assertEqual(rule_read_roles, {"System Manager", "CSKH CRM Admin", "Sales Manager"})
+		self.assertNotIn("CSKH BOD Viewer", ref_read_roles)
+		self.assertEqual(ref_read_roles, {"System Manager", "CSKH CRM Admin", "Sales Manager", "Sales User"})
+
+		# Hooks & GUARDED_SEARCH_DOCTYPES synchronized
+		self.assertEqual(
+			cskh_hooks.permission_query_conditions["CSKH Assignment Rule"],
+			"crm_cskh.p1_permissions.rule_query_conditions",
+		)
+		self.assertEqual(
+			cskh_hooks.has_permission["CSKH Assignment Rule"],
+			"crm_cskh.p1_permissions.rule_has_permission",
+		)
+		self.assertEqual(
+			cskh_hooks.permission_query_conditions["CSKH Referrer"],
+			"crm_cskh.v6_permissions.referrer_query_conditions",
+		)
+		self.assertEqual(
+			cskh_hooks.has_permission["CSKH Referrer"],
+			"crm_cskh.v6_permissions.referrer_has_permission",
+		)
+		self.assertIn("CSKH Assignment Rule", guarded_crm.GUARDED_SEARCH_DOCTYPES)
+		self.assertIn("CSKH Referrer", guarded_crm.GUARDED_SEARCH_DOCTYPES)
+
+		# Hook evaluation for BOD & Guest: 1=0 for list queries (WITHOUT passing `doctype`!), False for doc=None, docname, and Document!
+		for denied_u in ("bod@crm.vn", "Guest"):
+			self.assertEqual(p1_permissions.rule_query_conditions(user=denied_u), "1=0")
+			self.assertFalse(p1_permissions.rule_has_permission(None, "read", user=denied_u))
+			self.assertFalse(p1_permissions.rule_has_permission(rule_doc.name, "read", user=denied_u))
+			self.assertFalse(p1_permissions.rule_has_permission(rule_doc, "read", user=denied_u))
+			self.assertEqual(v6_permissions.referrer_query_conditions(user=denied_u), "1=0")
+			self.assertFalse(v6_permissions.referrer_has_permission(None, "read", user=denied_u))
+			self.assertFalse(v6_permissions.referrer_has_permission(ref_doc.name, "read", user=denied_u))
+			self.assertFalse(v6_permissions.referrer_has_permission(ref_doc, "read", user=denied_u))
+
+		# Operational roles preserved on Assignment Rule & Referrer
+		for op_rule_u in ("Administrator", "admin@crm.vn"):
+			self.assertEqual(p1_permissions.rule_query_conditions(user=op_rule_u), "")
+			self.assertIsNone(p1_permissions.rule_has_permission(rule_doc, "read", user=op_rule_u))
+		self.assertNotEqual(p1_permissions.rule_query_conditions(user="mgr.north@crm.vn"), "1=0")
+		self.assertIsNone(p1_permissions.rule_has_permission(rule_doc, "read", user="mgr.north@crm.vn"))
+		self.assertEqual(p1_permissions.rule_query_conditions(user="staff.a@crm.vn"), "1=0")
+		self.assertFalse(p1_permissions.rule_has_permission(rule_doc, "read", user="staff.a@crm.vn"))
+
+		for op_ref_u in ("Administrator", "admin@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn"):
+			self.assertEqual(v6_permissions.referrer_query_conditions(user=op_ref_u), "")
+			self.assertIsNone(v6_permissions.referrer_has_permission(None, "read", user=op_ref_u))
+			self.assertIsNone(v6_permissions.referrer_has_permission(ref_doc, "read", user=op_ref_u))
+
+		# ==================================================================
+		# R5: Protect requested_by (Distribution Run, KPI Run) & import_batch (Distribution Run)
+		# ==================================================================
+		with open(
+			os.path.join(dt_root, "cskh_distribution_run", "cskh_distribution_run.json"), encoding="utf-8"
+		) as fh:
+			dist_meta = _json.load(fh)
+		with open(os.path.join(dt_root, "cskh_kpi_run", "cskh_kpi_run.json"), encoding="utf-8") as fh:
+			kpi_meta = _json.load(fh)
+
+		dist_fields = {f["fieldname"]: f for f in dist_meta.get("fields", [])}
+		kpi_fields = {f["fieldname"]: f for f in kpi_meta.get("fields", [])}
+		self.assertEqual(dist_fields["requested_by"].get("permlevel"), 1)
+		self.assertEqual(dist_fields["import_batch"].get("permlevel"), 1)
+		self.assertEqual(kpi_fields["requested_by"].get("permlevel"), 1)
+
+		self.assertIn("requested_by", p1_permissions.PERMLEVEL_PROTECTED_FIELDS["CSKH Distribution Run"])
+		self.assertIn("import_batch", p1_permissions.PERMLEVEL_PROTECTED_FIELDS["CSKH Distribution Run"])
+		self.assertIn("requested_by", p1_permissions.PERMLEVEL_PROTECTED_FIELDS["CSKH KPI Run"])
+
+		for dt_check, fld_check in (
+			("CSKH Distribution Run", "requested_by"),
+			("CSKH Distribution Run", "import_batch"),
+			("CSKH KPI Run", "requested_by"),
+		):
+			self.assertTrue(p1_permissions.can_read_protected_field(dt_check, fld_check, "Administrator"))
+			self.assertTrue(p1_permissions.can_read_protected_field(dt_check, fld_check, "admin@crm.vn"))
+			for restricted_u in ("bod@crm.vn", "mgr.north@crm.vn", "staff.a@crm.vn", "Guest"):
+				self.assertFalse(p1_permissions.can_read_protected_field(dt_check, fld_check, restricted_u))
+				with self.assertRaises(frappe.PermissionError):
+					p1_permissions.validate_p1_filter_fields(
+						dt_check, filters={fld_check: "admin@crm.vn"}, user=restricted_u
+					)
+				with self.assertRaises(frappe.PermissionError):
+					p1_permissions.validate_p1_filter_fields(
+						dt_check, filters=[[fld_check, "like", "%"]], user=restricted_u
+					)
+
+		# Verify guarded_crm.client_get_value & validate_link strip protected fields for BOD while keeping them for Admin
+		def _fake_get_attr(path: str):
+			if path == "frappe.client.get_value":
+				return lambda dt, fn, **kw: frappe._dict(
+					name=dist_run.name,
+					status="completed",
+					requested_by="admin@crm.vn",
+					import_batch=imp_batch.name,
+				)
+			return lambda dt, dn, fields=None: frappe._dict(
+				name=dn,
+				status="completed",
+				requested_by="admin@crm.vn",
+				import_batch=imp_batch.name,
+			)
+
+		self._as_user("bod@crm.vn")
+		with mock.patch.object(frappe, "get_attr", side_effect=_fake_get_attr, create=True):
+			bod_gv = guarded_crm.client_get_value(
+				"CSKH Distribution Run",
+				["name", "status", "requested_by", "import_batch"],
+				filters=dist_run.name,
+			)
+			self.assertEqual(bod_gv.get("status"), "completed")
+			self.assertNotIn("requested_by", bod_gv)
+			self.assertNotIn("import_batch", bod_gv)
+			bod_gv_only_secret = guarded_crm.client_get_value(
+				"CSKH KPI Run", ["requested_by"], filters=run_pub_all.name
+			)
+			self.assertEqual(bod_gv_only_secret, {})
+			with mock.patch.object(frappe, "has_permission", return_value=True, create=True):
+				bod_vl = guarded_crm.validate_link(
+					"CSKH Distribution Run", dist_run.name, fields=["status", "requested_by", "import_batch"]
+				)
+			self.assertEqual(bod_vl.get("status"), "completed")
+			self.assertNotIn("requested_by", bod_vl)
+			self.assertNotIn("import_batch", bod_vl)
+			# Admin CAN still read protected fields through `guarded_crm.client_get_value`
+			self._as_user("admin@crm.vn")
+			adm_gv = guarded_crm.client_get_value(
+				"CSKH Distribution Run",
+				["name", "status", "requested_by", "import_batch"],
+				filters=dist_run.name,
+			)
+			self.assertEqual(adm_gv.get("requested_by"), "admin@crm.vn")
+			self.assertEqual(adm_gv.get("import_batch"), imp_batch.name)
+
+		# Verify ALL BOD aggregate dashboards/summaries STILL work cleanly with 0 PII & no requested_by/import_batch leaks!
+		self._as_user("bod@crm.vn")
+		bod_mkt_ov = mkt_rpc.get_cskh_overview(date_from="2026-10-01", date_to="2026-10-31")
+		bod_mkt_coh = mkt_rpc.get_placement_cohort_report(date_from="2026-10-01", date_to="2026-10-31")
+		bod_dash_dist = dashboard_api.distribution()
+		with mock.patch.object(frappe, "get_system_settings", return_value="Asia/Ho_Chi_Minh", create=True):
+			bod_prog = workflow_api.progress_summary()
+			bod_acc = worker_intake_api.acceptance_board(date_from="2026-10-01", date_to="2026-10-31")
+		bod_rh = run_history_api.runs()
+		bod_dr = distribution_api.get_run(run_id=dist_run.name)
+		bod_p3_exec = p3_reporting.get_executive_overview(period_type="monthly", period_key="2026-10")
+		bod_p3_team = p3_reporting.get_team_comparison(period_type="monthly", period_key="2026-10")
+		bod_p3_emp = p3_reporting.get_employee_quality(period_type="monthly", period_key="2026-10")
+
+		self.assertFalse(bod_mkt_ov["allow_pii"])
+		self.assertEqual({r["staff"] for r in bod_mkt_ov["per_cskh_rows"]}, {code_a, code_o})
+		self.assertFalse(bod_mkt_coh["allow_pii"])
+		self.assertFalse(bod_dash_dist["allow_pii"])
+		self.assertFalse(bod_prog["allow_pii"])
+		self.assertFalse(bod_acc["allow_pii"])
+		self.assertGreaterEqual(len(bod_rh["items"]), 1)
+		for rh_item in bod_rh["items"]:
+			self.assertIsNone(rh_item.get("import_batch"))
+			self.assertNotIn("requested_by", rh_item)
+		self.assertIsNone(bod_dr["run_id"])
+		self.assertNotIn("requested_by", bod_dr)
+		self.assertNotIn("import_batch", bod_dr)
+		self.assertTrue(bod_p3_exec["ok"])
+		self.assertTrue(bod_p3_team["ok"])
+		self.assertTrue(bod_p3_emp["ok"])
+		self.assertEqual({r["employee_id"] for r in bod_p3_emp["rows"]}, {code_a, code_o})
+
+		bod_agg_dump = _json.dumps(
+			[
+				bod_mkt_ov,
+				bod_mkt_coh,
+				bod_dash_dist,
+				bod_prog,
+				bod_acc,
+				bod_rh,
+				bod_dr,
+				bod_p3_exec,
+				bod_p3_team,
+				bod_p3_emp,
+			],
+			ensure_ascii=False,
+			default=str,
+		)
+		for forbidden_str in (
+			"admin@crm.vn",
+			"staff.a@crm.vn",
+			"staff.other@crm.vn",
+			"mgr.north@crm.vn",
+			imp_batch.name,
+			"Lê Công Nhân R1A",
+			"Phạm Công Nhân R1B",
+			"Nguyễn CTV Bí Mật R4",
+			"0912000101",
+			"0988777666",
+		):
+			self.assertNotIn(forbidden_str, bod_agg_dump)
+
+	def test_bod_filter_options_teams_anonymizes_hierarchy_full_name_from_user_and_preserves_team_filtering(
+		self,
+	) -> None:
+		"""Regression: Frappe auto-fetches `CRM Sales Hierarchy.full_name` from `User.full_name`.
+
+		For pure BOD:
+		  * `filter_options.teams` must sanitize both `label` and filter value `team` using the P3 rule
+		    whenever either contains a staff email or `User.full_name`, falling back to a safe team code.
+		  * Safe non-PII organizational labels (e.g. `Đội Miền Nam`) stay intact.
+		  * Filtering Overview / Cohort / Drilldown / Excel by each safe team code returns exact per-team
+		    metrics matching Admin, while raw email/name probes fail closed (`InvalidRequest`).
+		  * Admin and Sales Manager preserve their existing scope and display labels.
+		"""
+		# Simulate real Frappe `User.full_name` + auto-fetched `CRM Sales Hierarchy.full_name`
+		from crm_cskh.services import bod_anonymizer
+
+		self.h.roles_by_user["mgr.mock@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.roles_by_user["leader.email@crm.vn"] = {"Sales Manager", "Sales User"}
+		self.h.roles_by_user["staff.emailteam@crm.vn"] = {"Sales User"}
+		self.h.roles_by_user["mgr.org@crm.vn"] = {"Sales Manager", "Sales User"}
+		for u_id, full_nm, roles in (
+			("mgr.mock@crm.vn", "[DỮ LIỆU GIẢ LẬP] Trưởng nhóm Marketing A", ("Sales Manager", "Sales User")),
+			("leader.email@crm.vn", "Đội trưởng Lê Thị Bình", ("Sales Manager", "Sales User")),
+			("staff.emailteam@crm.vn", "Nhân viên Email Team", ("Sales User",)),
+			("mgr.org@crm.vn", "Trần Quản Lý Miền Nam", ("Sales Manager", "Sales User")),
+		):
+			self.h.make_doc({"doctype": "User", "name": u_id, "full_name": full_nm, "enabled": 1}).insert()
+			for rname in roles:
+				self.h.make_doc(
+					{"doctype": "Has Role", "parent": u_id, "parenttype": "User", "role": rname}
+				).insert()
+
+		# 1) Update existing `mgr.north@crm.vn` & `NODE-MGR-N` to simulate Frappe `fetch_from: user.full_name`
+		self.h.conn.execute(
+			"update `tabUser` set `full_name` = ? where `name` = ?",
+			("Trưởng nhóm Nguyễn Văn An", "mgr.north@crm.vn"),
+		)
+		self.h.conn.execute(
+			"update `tabCRM Sales Hierarchy` set `is_group` = 1, `full_name` = ? where `name` = ?",
+			("Trưởng nhóm Nguyễn Văn An", "NODE-MGR-N"),
+		)
+		# 2) Group node with bracketed real Frappe mock name
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-MOCK-A",
+				"user": "mgr.mock@crm.vn",
+				"is_group": 1,
+				"full_name": "[DỮ LIỆU GIẢ LẬP] Trưởng nhóm Marketing A",
+				"lft": 11,
+				"rgt": 12,
+				"enabled": 1,
+			}
+		).insert()
+		# 3) Group node whose OWN primary key `name` is an email AND `full_name` is a personal name
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "leader.email@crm.vn",
+				"user": "leader.email@crm.vn",
+				"is_group": 1,
+				"full_name": "Đội trưởng Lê Thị Bình",
+				"lft": 13,
+				"rgt": 16,
+				"enabled": 1,
+			}
+		).insert()
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-STAFF-EMAILTEAM",
+				"user": "staff.emailteam@crm.vn",
+				"is_group": 0,
+				"full_name": "Nhân viên Email Team",
+				"lft": 14,
+				"rgt": 15,
+				"enabled": 1,
+			}
+		).insert()
+		# 4) Group node with safe non-PII organizational label (`Đội Miền Nam`)
+		self.h.make_doc(
+			{
+				"doctype": "CRM Sales Hierarchy",
+				"name": "NODE-ORG-SAFE",
+				"user": "mgr.org@crm.vn",
+				"is_group": 1,
+				"full_name": "Đội Miền Nam",
+				"lft": 17,
+				"rgt": 18,
+				"enabled": 1,
+			}
+		).insert()
+
+		# Seed 2 active work items in Team North (`staff.a@crm.vn`) and 1 in Email Team (`staff.emailteam@crm.vn`)
+		self._as_user("admin@crm.vn")
+		for idx, (phone, assignee) in enumerate(
+			(
+				("0914111001", "staff.a@crm.vn"),
+				("0914111002", "staff.a@crm.vn"),
+				("0914111003", "staff.emailteam@crm.vn"),
+			),
+			start=1,
+		):
+			lead_doc = self.h.make_doc(
+				{
+					"doctype": "CRM Lead",
+					"lead_name": f"NLĐ Kiểm Thử Team {idx}",
+					"first_name": f"NLĐ {idx}",
+					"mobile_no": phone,
+					"lead_owner": assignee,
+					"cskh_initial_source_group": "facebook_ads",
+					"cskh_initial_source_detail": "Facebook Ads",
+					"cskh_worker_code": f"WKR-TM-{idx:03d}",
+				}
+			).insert()
+			self.h.make_doc(
+				{
+					"doctype": "CSKH Work Item",
+					"lead": lead_doc.name,
+					"campaign": "CAMP-KCN-01",
+					"cycle_number": 1,
+					"status": "assigned",
+					"worker_stage": "new_contact",
+					"assigned_to": assignee,
+					"assigned_at": self.h.now,
+					"source_type": "company_data",
+					"cycle_source_group": "facebook_ads",
+					"acquisition_channel": "Facebook Ads",
+				}
+			).insert()
+
+		d_from = self.h.now.date().isoformat()
+		d_to = d_from
+
+		# 1. Pure BOD overview: verify `filter_options.teams` sanitizes both values & labels
+		self._as_user("bod@crm.vn")
+		bod_ov = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to)
+		self.assertFalse(bod_ov["allow_pii"])
+		bod_teams = bod_ov["filter_options"]["teams"]
+		bod_teams_map = {t["team"]: t["label"] for t in bod_teams}
+
+		expected_email_team_code = bod_anonymizer.anonymize_team_id("leader.email@crm.vn")
+		self.assertTrue(bod_anonymizer.is_anonymous_team_code(expected_email_team_code))
+		# Opaque safe node IDs keep their safe code and replace personal-name labels with safe team code
+		self.assertEqual(bod_teams_map.get("NODE-MGR-N"), "NODE-MGR-N")
+		self.assertEqual(bod_teams_map.get("NODE-MOCK-A"), "NODE-MOCK-A")
+		# Email-named node anonymizes BOTH filter value `team` AND `label` to `TEAM-XXXXXXXX`
+		self.assertEqual(bod_teams_map.get(expected_email_team_code), expected_email_team_code)
+		self.assertNotIn("leader.email@crm.vn", bod_teams_map)
+		# Non-PII organizational label is preserved just like P3
+		self.assertEqual(bod_teams_map.get("NODE-ORG-SAFE"), "Đội Miền Nam")
+
+		bod_dump = json.dumps(bod_ov, ensure_ascii=False)
+		self.assertNotIn("@", bod_dump)
+		for bad_identity in (
+			"Trưởng nhóm Nguyễn Văn An",
+			"Trưởng nhóm Marketing A",
+			"Đội trưởng Lê Thị Bình",
+			"Trần Quản Lý Miền Nam",
+			"mgr.north@crm.vn",
+			"mgr.mock@crm.vn",
+			"leader.email@crm.vn",
+			"mgr.org@crm.vn",
+			"staff.a@crm.vn",
+			"staff.emailteam@crm.vn",
+		):
+			self.assertNotIn(bad_identity, bod_dump)
+
+		# 2. Verify BOD team filtering works accurately on BOTH opaque code & anonymized `TEAM-XXXXXXXX`
+		self._as_user("admin@crm.vn")
+		adm_north = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team="NODE-MGR-N")
+		adm_email_team = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team="leader.email@crm.vn")
+		self.assertEqual(adm_north["summary_cards"]["active_cycles_now"]["value"], 2)
+		self.assertEqual(adm_email_team["summary_cards"]["active_cycles_now"]["value"], 1)
+
+		self._as_user("bod@crm.vn")
+		bod_north = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team="NODE-MGR-N")
+		self.assertEqual(bod_north["filter_echo"]["team"], "NODE-MGR-N")
+		self.assertEqual(bod_north["summary_cards"]["active_cycles_now"]["value"], 2)
+		self.assertEqual(bod_north["summary_cards"]["cycles_opened_in_period"]["value"], 2)
+		self.assertEqual(len(bod_north["per_cskh_rows"]), 1)
+		self.assertEqual(
+			bod_north["per_cskh_rows"][0]["staff"], bod_anonymizer.anonymize_staff_user("staff.a@crm.vn")
+		)
+
+		bod_email_team = mkt_rpc.get_cskh_overview(
+			date_from=d_from, date_to=d_to, team=expected_email_team_code
+		)
+		self.assertEqual(bod_email_team["filter_echo"]["team"], expected_email_team_code)
+		self.assertEqual(bod_email_team["summary_cards"]["active_cycles_now"]["value"], 1)
+		self.assertEqual(bod_email_team["summary_cards"]["cycles_opened_in_period"]["value"], 1)
+		self.assertEqual(len(bod_email_team["per_cskh_rows"]), 1)
+		self.assertEqual(
+			bod_email_team["per_cskh_rows"][0]["staff"],
+			bod_anonymizer.anonymize_staff_user("staff.emailteam@crm.vn"),
+		)
+		self.assertNotIn("@", json.dumps(bod_email_team, ensure_ascii=False))
+		self.assertNotIn("Đội trưởng Lê Thị Bình", json.dumps(bod_email_team, ensure_ascii=False))
+
+		# Cohort, Drilldown & Excel accept the safe anonymized team code and match counts
+		bod_coh_et = mkt_rpc.get_placement_cohort_report(
+			date_from=d_from, date_to=d_to, team=expected_email_team_code
+		)
+		self.assertEqual(bod_coh_et["filter_echo"]["team"], expected_email_team_code)
+		bod_dd_et = mkt_rpc.get_marketing_drilldown(
+			metric_key="cycles_opened_in_period",
+			date_from=d_from,
+			date_to=d_to,
+			team=expected_email_team_code,
+		)
+		self.assertEqual(bod_dd_et["total"], 1)
+		self.assertEqual(bod_dd_et["filter_echo"]["team"], expected_email_team_code)
+		bod_xl_et = marketing_reporting.export_marketing_excel(
+			export_target="overview_per_cskh",
+			date_from=d_from,
+			date_to=d_to,
+			team=expected_email_team_code,
+			actor="bod@crm.vn",
+		)
+		xl_job = self.h.get_doc("CSKH Export Job", bod_xl_et["job_id"])
+		self.assertEqual(xl_job.scope_id, expected_email_team_code)
+		xl_payload = json.loads(xl_job.filter_payload_json)
+		self.assertEqual(xl_payload["team"], expected_email_team_code)
+		self.assertNotIn("leader.email@crm.vn", xl_job.filter_payload_json)
+		self.assertNotIn("Đội trưởng Lê Thị Bình", xl_job.filter_payload_json)
+		xl_dl = marketing_reporting.download_marketing_export(job_id=bod_xl_et["job_id"], actor="bod@crm.vn")
+		self.assertTrue(xl_dl["content"].startswith(b"PK\x03\x04"))
+
+		# Raw email / personal-name team filter probes by BOD fail closed
+		for bad_team_probe in (
+			"leader.email@crm.vn",
+			"Trưởng nhóm Nguyễn Văn An",
+			"Đội trưởng Lê Thị Bình",
+		):
+			with self.assertRaises(InvalidRequest):
+				mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to, team=bad_team_probe)
+
+		# 3. Admin and Sales Manager preserve existing permissions & display labels
+		self._as_user("admin@crm.vn")
+		adm_ov = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to)
+		adm_teams_map = {t["team"]: t["label"] for t in adm_ov["filter_options"]["teams"]}
+		self.assertEqual(adm_teams_map.get("NODE-MGR-N"), "Trưởng nhóm Nguyễn Văn An")
+		self.assertEqual(adm_teams_map.get("NODE-MOCK-A"), "[DỮ LIỆU GIẢ LẬP] Trưởng nhóm Marketing A")
+		self.assertEqual(adm_teams_map.get("leader.email@crm.vn"), "Đội trưởng Lê Thị Bình")
+		self.assertEqual(adm_teams_map.get("NODE-ORG-SAFE"), "Đội Miền Nam")
+
+		self._as_user("mgr.north@crm.vn")
+		mgr_ov = mkt_rpc.get_cskh_overview(date_from=d_from, date_to=d_to)
+		mgr_teams_map = {t["team"]: t["label"] for t in mgr_ov["filter_options"]["teams"]}
+		self.assertEqual(mgr_teams_map, {"NODE-MGR-N": "Trưởng nhóm Nguyễn Văn An"})
+		self.assertEqual(mgr_ov["summary_cards"]["active_cycles_now"]["value"], 2)
 
 
 def test_phone_cell_parser_unit_cases() -> None:

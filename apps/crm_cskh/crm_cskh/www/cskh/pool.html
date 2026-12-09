@@ -3,24 +3,23 @@
 {% block cskh_title %}{{ _("Customer pool") }}{% endblock %}
 {% block cskh_subtitle %}{{ _("Leads in your scope, with the derived distribution state.") }}{% endblock %}
 {% block cskh_actions %}
-{% if (cskh_capabilities or {}).get("admin") %}
+{% if (cskh_capabilities or {}).get("admin") or (cskh_capabilities or {}).get("leader") %}
 <a class="cskh-btn is-small" href="/cskh/import">{{ _("Import list") }}</a>
-<a class="cskh-btn is-small is-primary" href="/cskh/campaigns">{{ _("Campaigns and rules") }}</a>
+<a class="cskh-btn is-small is-primary" href="/cskh/phan-cong">{{ _("Assignment") }}</a>
 {% endif %}
 {% endblock %}
 
 {% block cskh_body %}
 <div class="cskh-banner-notice">
-	{{ _("Contact records here correspond directly to CRM Leads along with their campaign distribution status. Use Import list to load new contact files and Campaigns and rules to assign records to staff.") }}
+	{{ _("Contact records here correspond directly to CRM Leads along with their assignment status. Use Import list to load new contact files and Assignment to assign records to staff by source.") }}
 </div>
 
 <div class="cskh-card">
 	<div class="cskh-actions">
 		<label class="cskh-field">
-			{{ _("Campaign") }}
-			<select id="pool-campaign" class="cskh-select">
-				<option value="">{{ _("All") }}</option>
-			</select>
+			{{ _("Sourcing channel") }}
+			<input id="pool-source" class="cskh-input" type="text" list="pool-sources-datalist" placeholder="{{ _('All sources') }}">
+			<datalist id="pool-sources-datalist"></datalist>
 		</label>
 		<label class="cskh-field">
 			{{ _("Distribution state") }}
@@ -34,10 +33,6 @@
 				<option value="closed">{{ _("Closed") }}</option>
 				<option value="invalid">{{ _("Data error") }}</option>
 			</select>
-		</label>
-		<label class="cskh-field">
-			{{ _("Source") }}
-			<input id="pool-source" class="cskh-input" type="text" placeholder="{{ _('Source') }}">
 		</label>
 		<label class="cskh-field">
 			{{ _("Batch") }}
@@ -68,8 +63,7 @@
 				<tr>
 					<th>{{ _("Contact record") }}</th>
 					<th>{{ _("Phone number") }}</th>
-					<th>{{ _("Source") }}</th>
-					<th>{{ _("Campaign") }}</th>
+					<th>{{ _("Sourcing channel") }}</th>
 					<th>{{ _("Distribution state") }}</th>
 					<th>{{ _("Owner") }}</th>
 					<th>{{ _("Created at") }}</th>
@@ -88,5 +82,6 @@
 {% endblock %}
 
 {% block cskh_script %}
+<script src="/assets/crm_cskh/cskh/p2-api.js?v={{ cskh_asset_version | default('') }}"></script>
 <script src="/assets/crm_cskh/cskh/pool.js?v={{ cskh_asset_version | default('') }}"></script>
 {% endblock %}

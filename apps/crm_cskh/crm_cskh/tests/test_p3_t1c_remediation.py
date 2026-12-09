@@ -1369,8 +1369,22 @@ class TestP3T1CRemediation(P3TestCase):
 		ok_team_run = get_kpi_run_status(team_run_doc.name, actor=self.leader_a)
 		self.assertEqual(ok_team_run["run_id"], team_run_doc.name)
 
-		# Positive control: `BOD` & `Admin` CAN read company `CSKH KPI Run`
+		# Positive control: `BOD` & `Admin` CAN read latest published company `CSKH KPI Run` (`R2`),
+		# while `BOD` is denied non-latest / team-unpublished / employee runs & `requested_by` (`R2`, `R5`)!
 		self.assertEqual(get_kpi_run_status(comp_run_id, actor=self.bod_user)["run_id"], comp_run_id)
+		frappe.set_user(self.bod_user)
+		with self.assertRaises(ForbiddenScope):
+			get_kpi_run_status(team_run_doc.name, actor=self.bod_user)
+		self.assertFalse(
+			frappe.has_permission("CSKH KPI Run", ptype="read", doc=team_run_doc, user=self.bod_user)
+		)
+		bod_kpi_list = frappe.get_list("CSKH KPI Run", fields=["name", "requested_by"])
+		self.assertIn(comp_run_id, [r["name"] for r in bod_kpi_list])
+		self.assertNotIn(team_run_doc.name, [r["name"] for r in bod_kpi_list])
+		for row in bod_kpi_list:
+			self.assertNotIn("requested_by", row)
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH KPI Run", filters={"requested_by": self.admin_user})
 
 		# 2. Export `File` query, single-doc, & download lock across revocation and TTL expiry!
 		req_exp = request_export(

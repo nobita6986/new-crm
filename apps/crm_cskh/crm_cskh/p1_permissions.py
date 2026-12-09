@@ -51,7 +51,16 @@ READ_PTYPES = frozenset(("read", "select", "email", "print", "report"))
 
 PERMLEVEL_PROTECTED_FIELDS = {
 	"CSKH Distribution Run": frozenset(
-		("preview_json", "actual_json", "state_json", "progress", "error", "lease_expires_at")
+		(
+			"preview_json",
+			"actual_json",
+			"state_json",
+			"progress",
+			"error",
+			"lease_expires_at",
+			"requested_by",
+			"import_batch",
+		)
 	),
 	"CSKH Campaign": frozenset(("selection_json",)),
 	"CSKH Work Item": frozenset(("completion_reason", "reopen_reason")),
@@ -60,7 +69,7 @@ PERMLEVEL_PROTECTED_FIELDS = {
 	"CSKH SLA Obligation": frozenset(
 		("waive_reason", "policy_snapshot_json", "calendar_snapshot_json", "audit_events_json")
 	),
-	"CSKH KPI Run": frozenset(("reconciliation_json", "checkpoint_json", "error_message")),
+	"CSKH KPI Run": frozenset(("reconciliation_json", "checkpoint_json", "error_message", "requested_by")),
 	"CSKH QA Review": frozenset(("internal_note", "scores_json")),
 	"CSKH Export Job": frozenset(("file_doc", "file_url", "filter_payload_json", "error_summary")),
 }
@@ -253,9 +262,9 @@ def campaign_query_conditions(user=None, **kwargs):
 
 
 def rule_query_conditions(user=None, **kwargs):
-	"""The rules of a campaign follow both campaign scope and assignee team scope."""
+	"""The rules of a campaign follow both campaign scope and assignee team scope (BOD denied, R3)."""
 	user = user or frappe.session.user
-	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
+	if _is_system(user) or ROLE_ADMIN in _roles(user):
 		return ""
 	if _is_leader(user):
 		return _campaign_and_assignee_scope_condition(user, "campaign", "user")
@@ -263,10 +272,10 @@ def rule_query_conditions(user=None, **kwargs):
 
 
 def work_item_query_conditions(user=None, **kwargs):
-	"""A work item is visible to the leader of its team and to its authorized owner."""
+	"""A work item is visible to Admin, the leader of its team, and its authorized owner (BOD denied, S1-S3)."""
 	user = user or frappe.session.user
 	_check_active_db_query_oracles("CSKH Work Item", user)
-	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
+	if _is_system(user) or ROLE_ADMIN in _roles(user):
 		return ""
 	if _is_leader(user):
 		from crm_cskh.p2_permissions import leader_authorized_work_item_sql
@@ -280,10 +289,10 @@ def work_item_query_conditions(user=None, **kwargs):
 
 
 def assignment_history_query_conditions(user=None, **kwargs):
-	"""The history follows the current owner/scope of the work item, not historical `to_user` (`SEC2-04`)."""
+	"""The history follows current work-item authorization (BOD denied on direct reads, `SEC2-04`, S1-S3)."""
 	user = user or frappe.session.user
 	_check_active_db_query_oracles("CSKH Assignment History", user)
-	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
+	if _is_system(user) or ROLE_ADMIN in _roles(user):
 		return ""
 	if _is_leader(user):
 		from crm_cskh.p2_permissions import leader_authorized_work_item_sql
@@ -313,7 +322,20 @@ def distribution_run_query_conditions(user=None, **kwargs):
 	if _is_system(user) or ROLE_ADMIN in _roles(user) or ROLE_BOD in _roles(user):
 		return ""
 	if _is_leader(user):
-		return _campaign_scope_condition(user, "campaign")
+		camp_cond = _campaign_scope_condition(user, "campaign")
+		has_req_by = runtime_cache.has_column("CSKH Distribution Run", "requested_by")
+		has_ts = runtime_cache.has_column("CSKH Distribution Run", "team_scope")
+		if has_req_by or has_ts:
+			no_camp_parts: list[str] = []
+			if has_req_by:
+				no_camp_parts.append(_team_user_condition(user, "requested_by"))
+			if has_ts:
+				no_camp_parts.append(f"`team_scope` in {_hierarchy_subtree(user)}")
+			return (
+				f"((`campaign` is not null and `campaign` != '' and {camp_cond}) "
+				f"or ((`campaign` is null or `campaign` = '') and ({' or '.join(no_camp_parts)})))"
+			)
+		return camp_cond
 	return "1=0"
 
 
@@ -350,7 +372,7 @@ def campaign_has_permission(doc, ptype="read", user=None, **kwargs):
 
 
 def rule_has_permission(doc, ptype="read", user=None, **kwargs):
-	"""Rules are read-only for BOD and scoped leaders; foreign-team rules are denied (`L-29`)."""
+	"""Rules are read-only for Admin and scoped leaders; BOD & foreign-team rules are denied (`L-29`, `R3`)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return None
@@ -358,7 +380,7 @@ def rule_has_permission(doc, ptype="read", user=None, **kwargs):
 	if effective_ptype in WRITE_PTYPES:
 		return False
 	if effective_ptype in READ_PTYPES:
-		if _admin_or_bod(user):
+		if ROLE_ADMIN in _roles(user):
 			return None
 		if _is_leader(user):
 			resolved, is_doctype_level = _resolve_doc("CSKH Assignment Rule", doc)
@@ -385,7 +407,7 @@ def rule_has_permission(doc, ptype="read", user=None, **kwargs):
 
 
 def work_item_has_permission(doc, ptype="read", user=None, **kwargs):
-	"""A staff member may read only the work items they own; a leader only their team."""
+	"""A staff member may read only owned work items; a leader only their team; BOD denied direct reads (S1-S3)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return None
@@ -393,7 +415,7 @@ def work_item_has_permission(doc, ptype="read", user=None, **kwargs):
 	if effective_ptype in WRITE_PTYPES:
 		return False
 	if effective_ptype in READ_PTYPES:
-		if _admin_or_bod(user):
+		if ROLE_ADMIN in _roles(user):
 			return None
 		resolved, is_doctype_level = _resolve_doc("CSKH Work Item", doc)
 		if is_doctype_level:
@@ -408,7 +430,7 @@ def work_item_has_permission(doc, ptype="read", user=None, **kwargs):
 
 
 def assignment_history_has_permission(doc, ptype="read", user=None, **kwargs):
-	"""The history is append-only and follows current work-item authorization (`SEC2-04`)."""
+	"""The history is append-only and follows current work-item authorization; BOD denied direct reads (S1-S3)."""
 	user = user or frappe.session.user
 	if _is_system(user):
 		return None
@@ -416,7 +438,7 @@ def assignment_history_has_permission(doc, ptype="read", user=None, **kwargs):
 	if effective_ptype in WRITE_PTYPES:
 		return False
 	if effective_ptype in READ_PTYPES:
-		if _admin_or_bod(user):
+		if ROLE_ADMIN in _roles(user):
 			return None
 		resolved, is_doctype_level = _resolve_doc("CSKH Assignment History", doc)
 		if is_doctype_level:
@@ -475,6 +497,12 @@ def distribution_run_has_permission(doc, ptype="read", user=None, **kwargs):
 				return False
 			campaign_name = resolved.get("campaign")
 			if not campaign_name:
+				req_by = resolved.get("requested_by")
+				t_scope = resolved.get("team_scope")
+				if req_by and (req_by == user or _in_team(user, req_by)):
+					return None
+				if t_scope and _node_in_subtree(user, t_scope):
+					return None
 				return False
 			campaign_doc = frappe.db.get_value(
 				"CSKH Campaign", campaign_name, ["name", "team_scope"], as_dict=True

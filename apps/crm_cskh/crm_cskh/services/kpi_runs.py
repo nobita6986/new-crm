@@ -1458,6 +1458,12 @@ def get_kpi_run_status(run_id: str, *, actor: str | None = None) -> dict:
 			raise NotFound("Không tìm thấy tiến trình CSKH KPI Run.")
 		raise ForbiddenScope("Bạn không có quyền truy cập tiến trình CSKH KPI Run này.")
 
+	if is_bod and not is_admin:
+		from crm_cskh.p3_permissions import is_kpi_run_readable_by_bod
+
+		if not is_kpi_run_readable_by_bod(row):
+			raise ForbiddenScope("Bạn không có quyền truy cập tiến trình CSKH KPI Run này.")
+
 	if is_leader and not (is_admin or is_bod):
 		t_type = (row.target_scope_type or "all").lower()
 		t_id = row.target_scope_id or ""

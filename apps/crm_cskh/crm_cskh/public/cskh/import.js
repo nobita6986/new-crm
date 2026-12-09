@@ -61,8 +61,8 @@
 		note: 'import-note-column',
 	}
 
+	const leadSourceSelect = document.getElementById('import-lead-source')
 	const sourceGroupSelect = document.getElementById('import-source-group')
-	const campaignInput = document.getElementById('import-campaign')
 	const referrerInput = document.getElementById('import-referrer')
 	const assignmentModeSelect = document.getElementById('import-assignment-mode')
 	const targetsField = document.getElementById('import-targets-field')
@@ -471,7 +471,8 @@
 				csv_encoding: (csvEncodingSelect && csvEncodingSelect.value) || '',
 				accept_missing_zero_suggestion: Boolean(acceptMissingZeroCheck && acceptMissingZeroCheck.checked),
 				source_group: (sourceGroupSelect && sourceGroupSelect.value) || 'other',
-				campaign: (campaignInput && campaignInput.value.trim()) || '',
+				source_detail: (leadSourceSelect && leadSourceSelect.value) || '',
+				lead_source: (leadSourceSelect && leadSourceSelect.value) || '',
 				referrer: (referrerInput && referrerInput.value.trim()) || '',
 				assignment_mode: mode,
 				assignment_targets: targets,
@@ -698,6 +699,20 @@
 					class: 'cskh-btn is-small cskh-download',
 					href: buildErrorDownloadUrl(batchId, 'csv'),
 					text: 'Tải dòng lỗi (.csv)',
+				})
+			)
+		}
+		if (caps.admin || caps.leader) {
+			const batchSrc = (detail && (detail.lead_source || detail.source_detail || detail.source_group)) || (leadSourceSelect && leadSourceSelect.value) || ''
+			actionsBar.appendChild(
+				el('a', {
+					id: 'import-go-assign-batch',
+					class: 'cskh-btn is-primary is-small',
+					href:
+						'/cskh/phan-cong?batch=' +
+						encodeURIComponent(batchId) +
+						(batchSrc ? '&source=' + encodeURIComponent(batchSrc) : ''),
+					text: 'Phân công lô này',
 				})
 			)
 		}
@@ -1012,6 +1027,21 @@
 			},
 		})
 
+		const rowActions = [viewDetailBtn]
+		if ((caps.admin || caps.leader) && item.status !== 'DRY_RUN') {
+			const itemSrc = item.lead_source || item.source_detail || ''
+			rowActions.push(
+				el('a', {
+					class: 'cskh-btn is-primary is-small',
+					href:
+						'/cskh/phan-cong?batch=' +
+						encodeURIComponent(batchId) +
+						(itemSrc ? '&source=' + encodeURIComponent(itemSrc) : ''),
+					text: 'Phân công',
+				})
+			)
+		}
+
 		return el('tr', {}, [
 			el('td', { class: 'cskh-mono', text: batchId || '—' }),
 			el('td', {
@@ -1040,7 +1070,7 @@
 						})
 					: el('span', { class: 'cskh-muted', text: '—' }),
 			]),
-			el('td', {}, [el('div', { class: 'cskh-row-actions' }, [viewDetailBtn])]),
+			el('td', {}, [el('div', { class: 'cskh-row-actions' }, rowActions)]),
 		])
 	}
 
@@ -1122,6 +1152,31 @@
 		loadHistory()
 	})
 
+	async function loadImportLeadSources() {
+		if (!leadSourceSelect || !window.cskhP2Api || !cskhP2Api.loadSourceCatalogSafe) return
+		try {
+			const cat = await cskhP2Api.loadSourceCatalogSafe()
+			cskhP2Api.populateSourceSelect(leadSourceSelect, (cat && cat.items) || [], {
+				placeholder: '-- Theo nhóm nguồn mặc định --',
+				showGroup: true,
+				sourceGroups: cat && cat.source_groups,
+			})
+		} catch (_err) {
+			/* optional */
+		}
+	}
+
+	if (leadSourceSelect && sourceGroupSelect) {
+		leadSourceSelect.addEventListener('change', function () {
+			const opt = leadSourceSelect.options[leadSourceSelect.selectedIndex]
+			const grp = opt && opt.getAttribute('data-source-group')
+			if (grp && sourceGroupSelect.querySelector('option[value="' + grp + '"]')) {
+				sourceGroupSelect.value = grp
+			}
+		})
+	}
+
+	loadImportLeadSources()
 	loadHistory()
 	loadConflictQueue()
 })()

@@ -11,9 +11,56 @@
 (function () {
 	'use strict'
 
-	const caps = cskh.capabilities() || {}
-	const canLoadCampaignList = !!(caps.admin || caps.bod || caps.leader)
 	const reads = cskh.sequencer()
+	const ANON_STAFF_CODE_RE = /^CSKH-[0-9A-F]{8}$/i
+
+	function isAnonymousStaffCode(value) {
+		return ANON_STAFF_CODE_RE.test(String(value || '').trim())
+	}
+
+	function isBodAnonMode(payload) {
+		const caps = (cskh.capabilities && cskh.capabilities()) || {}
+		return (
+			!caps.pii ||
+			Boolean(payload && (payload.allow_pii === false || payload.pii_redacted === true))
+		)
+	}
+
+	function formatProgressOwner(row, anonMode, idx) {
+		const code = String((row && (row.user || row.staff_user || row.staff)) || '').trim()
+		const disp = String(
+			(row && (row.display_name || row.full_name || row.staff_name)) || ''
+		).trim()
+		const isAnon = Boolean(anonMode || (row && row.is_anonymized) || isAnonymousStaffCode(code))
+		if (isAnon) {
+			const normCode = isAnonymousStaffCode(code) ? code.toUpperCase() : ''
+			const safeLabel =
+				disp && disp.indexOf('@') < 0
+					? disp
+					: normCode
+						? 'Nhân sự ' + normCode
+						: 'Nhân sự #' + String((idx || 0) + 1)
+			return {
+				isAnon: true,
+				key: normCode,
+				label: safeLabel,
+				subCode: normCode,
+			}
+		}
+		return {
+			isAnon: false,
+			key: code,
+			label: disp && disp !== code ? disp + ' (' + code + ')' : code || '—',
+			subCode: '',
+		}
+	}
+
+	function formatProgressTeam(row, anonMode) {
+		const rawTeam = String((row && (row.team_label || row.team)) || '').trim()
+		if (!rawTeam) return '—'
+		if (anonMode && rawTeam.indexOf('@') >= 0) return '—'
+		return rawTeam
+	}
 
 	function metric(label, value) {
 		return cskh.el('div', { class: 'cskh-metric' }, [
@@ -126,8 +173,27 @@
 		document.getElementById('prog-cb-card').hidden = false
 
 		// 4. Per-user breakdown
+		const anonMode = isBodAnonMode(data)
 		const usersWrap = document.getElementById('prog-users-wrap')
 		const usersCard = document.getElementById('prog-users-card')
+		const usersHeading = document.getElementById('prog-users-heading')
+		const usersNote = document.getElementById('prog-users-note')
+		if (usersHeading) {
+			usersHeading.textContent = anonMode
+				? cskh.t('Breakdown by anonymous staff code')
+				: cskh.t('Breakdown by assignee in scope')
+		}
+		if (usersNote) {
+			if (anonMode) {
+				usersNote.textContent = cskh.t(
+					'Displays anonymous staff codes (0 PII) consistent with Overview; original names and emails are hidden.'
+				)
+				usersNote.hidden = false
+			} else {
+				usersNote.textContent = ''
+				usersNote.hidden = true
+			}
+		}
 		cskh.clear(usersWrap)
 		if (!perUser.length) {
 			usersWrap.appendChild(
@@ -138,29 +204,43 @@
 			)
 		} else {
 			const tbody = cskh.el('tbody')
-			perUser.forEach(function (u) {
+			perUser.forEach(function (u, idx) {
+				const info = formatProgressOwner(u, anonMode, idx)
+				const ownerCell = info.isAnon
+					? cskh.el('td', {}, [
+							cskh.el('div', { style: 'font-weight: 600;', text: info.label }),
+							info.subCode
+								? cskh.el('div', {
+										class: 'cskh-muted cskh-mono',
+										style: 'font-size: 11.5px;',
+										text: info.subCode,
+									})
+								: null,
+						])
+					: cskh.el('td', { text: info.label })
+				const rowAttrs = info.key ? { 'data-owner-key': info.key } : {}
 				tbody.appendChild(
-					cskh.el('tr', {}, [
-						cskh.el('td', { text: u.user || '—' }),
-						cskh.el('td', { text: u.team || '—' }),
-						cskh.el('td', { class: 'cskh-mono', text: cskh.formatNumber(u.assigned || 0) }),
-						cskh.el('td', { class: 'cskh-mono', text: cskh.formatNumber(u.in_progress || 0) }),
-						cskh.el('td', { class: 'cskh-mono', text: cskh.formatNumber(u.on_hold || 0) }),
-						cskh.el('td', { class: 'cskh-mono', text: cskh.formatNumber(u.closed || 0) }),
+					cskh.el('tr', rowAttrs, [
+						ownerCell,
+						cskh.el('td', { text: formatProgressTeam(u, anonMode) }),
+						cskh.el('td', { class: 'num cskh-mono', text: cskh.formatNumber(u.assigned || 0) }),
+						cskh.el('td', { class: 'num cskh-mono', text: cskh.formatNumber(u.in_progress || 0) }),
+						cskh.el('td', { class: 'num cskh-mono', text: cskh.formatNumber(u.on_hold || 0) }),
+						cskh.el('td', { class: 'num cskh-mono', text: cskh.formatNumber(u.closed || 0) }),
 						cskh.el('td', {
-							class: 'cskh-mono',
+							class: 'num cskh-mono',
 							text: cskh.formatNumber(u.effective_attempts || 0),
 						}),
 						cskh.el('td', {
-							class: 'cskh-mono',
+							class: 'num cskh-mono',
 							text: cskh.formatNumber(u.connected_attempts || 0),
 						}),
 						cskh.el('td', {
-							class: 'cskh-mono',
+							class: 'num cskh-mono',
 							text: cskh.formatNumber(u.open_followups || 0),
 						}),
 						cskh.el('td', {
-							class: 'cskh-mono',
+							class: 'num cskh-mono',
 							text: cskh.formatNumber(u.overdue_followups || 0),
 						}),
 					])
@@ -170,16 +250,18 @@
 				cskh.el('table', { class: 'cskh-table' }, [
 					cskh.el('thead', {}, [
 						cskh.el('tr', {}, [
-							cskh.el('th', { text: cskh.t('Assignee') }),
+							cskh.el('th', {
+								text: anonMode ? cskh.t('Anonymous staff code') : cskh.t('Assignee'),
+							}),
 							cskh.el('th', { text: cskh.t('Team') }),
-							cskh.el('th', { text: cskh.t('Newly assigned') }),
-							cskh.el('th', { text: cskh.t('In progress') }),
-							cskh.el('th', { text: cskh.t('On hold') }),
-							cskh.el('th', { text: cskh.t('Completed care') }),
-							cskh.el('th', { text: cskh.t('Effective contact attempts') }),
-							cskh.el('th', { text: cskh.t('Connected contact attempts') }),
-							cskh.el('th', { text: cskh.t('Open callbacks') }),
-							cskh.el('th', { text: cskh.t('Overdue callbacks') }),
+							cskh.el('th', { class: 'num', text: cskh.t('Newly assigned') }),
+							cskh.el('th', { class: 'num', text: cskh.t('In progress') }),
+							cskh.el('th', { class: 'num', text: cskh.t('On hold') }),
+							cskh.el('th', { class: 'num', text: cskh.t('Completed care') }),
+							cskh.el('th', { class: 'num', text: cskh.t('Effective contact attempts') }),
+							cskh.el('th', { class: 'num', text: cskh.t('Connected contact attempts') }),
+							cskh.el('th', { class: 'num', text: cskh.t('Open callbacks') }),
+							cskh.el('th', { class: 'num', text: cskh.t('Overdue callbacks') }),
 						]),
 					]),
 					tbody,
@@ -192,7 +274,6 @@
 	async function load() {
 		const loading = document.getElementById('prog-loading')
 		const alertBox = document.getElementById('prog-alert')
-		const campaign = document.getElementById('prog-campaign').value
 		const dateFrom = document.getElementById('prog-date-from').value
 		const dateTo = document.getElementById('prog-date-to').value
 
@@ -201,7 +282,6 @@
 		const token = reads.next()
 		try {
 			const data = await cskhP2Api.getProgressSummary({
-				campaign: campaign,
 				date_from: dateFrom,
 				date_to: dateTo,
 			})
@@ -215,37 +295,7 @@
 		}
 	}
 
-	async function loadCampaigns() {
-		const select = document.getElementById('prog-campaign')
-		const known = {}
-		try {
-			if (canLoadCampaignList) {
-				const data = await cskh.get('crm_cskh.api.dashboard.campaigns')
-				;((data && data.campaigns) || []).forEach(function (c) {
-					if (!c.campaign || known[c.campaign]) return
-					known[c.campaign] = true
-					select.appendChild(cskh.el('option', { value: c.campaign, text: c.title || c.code }))
-				})
-			} else {
-				const data = await cskhP2Api.listWorkItems({ page: 1, page_size: 100, status: 'all' })
-				;((data && data.items) || []).forEach(function (item) {
-					if (!item.campaign || known[item.campaign]) return
-					known[item.campaign] = true
-					select.appendChild(
-						cskh.el('option', {
-							value: item.campaign,
-							text: item.campaign_title || item.campaign_code || item.campaign,
-						})
-					)
-				})
-			}
-		} catch (_err) {
-			/* optional */
-		}
-	}
-
 	document.getElementById('prog-refresh').addEventListener('click', load)
-	document.getElementById('prog-campaign').addEventListener('change', load)
 	document.getElementById('prog-date-from').addEventListener('change', load)
 	document.getElementById('prog-date-to').addEventListener('change', load)
 	document.getElementById('prog-clear-dates').addEventListener('click', function () {
@@ -254,6 +304,5 @@
 		load()
 	})
 
-	loadCampaigns()
 	load()
 })()

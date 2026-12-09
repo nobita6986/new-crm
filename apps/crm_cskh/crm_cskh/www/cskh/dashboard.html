@@ -1,17 +1,11 @@
 {% extends "templates/cskh/_shell.html" %}
 
 {% block cskh_title %}{{ _("Distribution dashboard") }}{% endblock %}
-{% block cskh_subtitle %}{{ _("Total pool, assigned, unassigned, per team, per user and per campaign.") }}{% endblock %}
+{% block cskh_subtitle %}{{ _("Total pool, assigned, unassigned, per team and per user.") }}{% endblock %}
 
 {% block cskh_body %}
 <div class="cskh-card">
 	<div class="cskh-actions">
-		<label class="cskh-field">
-			{{ _("Campaign") }}
-			<select id="dash-campaign" class="cskh-select">
-				<option value="">{{ _("All") }}</option>
-			</select>
-		</label>
 		<label class="cskh-field">
 			{{ _("From date") }}
 			<input id="dash-date-from" class="cskh-input" type="date">
@@ -27,7 +21,7 @@
 			</select>
 		</label>
 		<label class="cskh-field">
-			{{ _("Assignee") }}
+			{% if cskh_capabilities and not cskh_capabilities.pii %}{{ _("Anonymous staff code") }}{% else %}{{ _("Assignee") }}{% endif %}
 			<select id="dash-user" class="cskh-select">
 				<option value="">{{ _("All") }}</option>
 			</select>
@@ -41,7 +35,7 @@
 		<button id="dash-refresh" class="cskh-btn is-primary" type="button">
 			{{ _("Refresh") }}
 		</button>
-		<button id="dash-export-csv" class="cskh-btn is-success" type="button">
+		<button id="dash-export-csv" class="cskh-btn is-success" type="button"{% if cskh_capabilities and not cskh_capabilities.pii %} hidden{% endif %}>
 			{{ _("Export 7-workday CSV") }}
 		</button>
 		<button id="dash-clear-dates" class="cskh-btn" type="button">
@@ -54,7 +48,7 @@
 
 <div id="dash-alert" aria-live="polite"></div>
 
-<div class="cskh-card" id="dash-acceptance-card">
+<div class="cskh-card" id="dash-acceptance-card"{% if cskh_capabilities and not cskh_capabilities.pii %} hidden{% endif %}>
 	<div class="cskh-actions" style="justify-content: space-between; align-items: center; margin-bottom: 10px;">
 		<div>
 			<h2 style="margin-bottom: 4px;">{{ _("7-workday funnel & Marketing staff acceptance") }}</h2>
@@ -78,14 +72,9 @@
 				{{ _("Current owners are counted from work items; assignment events come from the audit trail.") }}
 			</p>
 		</div>
-		<a class="cskh-btn is-small" href="/cskh/campaigns">{{ _("Distribution runs") }}</a>
+		<a class="cskh-btn is-small" href="/cskh/phan-cong">{{ _("Assignment") }}</a>
 	</div>
 	<div id="dash-table-wrap"></div>
-</div>
-
-<div class="cskh-card">
-	<h2>{{ _("Per campaign") }}</h2>
-	<div id="dash-campaigns"></div>
 </div>
 
 <div class="cskh-card">

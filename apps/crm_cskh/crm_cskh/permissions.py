@@ -207,12 +207,23 @@ def linked_lead_query_conditions(user=None, doctype=None, **kwargs):
 		if not is_p3_reporting_enabled():
 			return lead_exists_sql
 		if ROLE_ADMIN in frappe.get_roles(user):
+			from crm_cskh.p3_permissions import VALID_P3_EXPORT_REPORT_TYPES
+
 			now_sql = frappe.db.escape(str(now_datetime()), percent=False)
+			p3_types_sql = (
+				"("
+				+ ", ".join(
+					frappe.db.escape(rt, percent=False) for rt in sorted(VALID_P3_EXPORT_REPORT_TYPES)
+				)
+				+ ")"
+			)
 			export_exists_sql = (
 				"EXISTS (SELECT 1 FROM `tabCSKH Export Job` `cskh_exp` "
 				"WHERE `cskh_exp`.`name` = `tabFile`.`attached_to_name` "
 				"AND `tabFile`.`attached_to_doctype` = 'CSKH Export Job' "
 				"AND `cskh_exp`.`status` = 'completed' "
+				f"AND `cskh_exp`.`report_type` IN {p3_types_sql} "
+				"AND coalesce(nullif(`cskh_exp`.`export_format`, ''), 'csv') = 'csv' "
 				f"AND `cskh_exp`.`expires_at` > {now_sql})"
 			)
 			return f"({lead_exists_sql} OR {export_exists_sql})"
@@ -276,6 +287,9 @@ def linked_lead_has_permission(doc, ptype, user, **kwargs):
 			return False
 		return None if {"Sales User", "Sales Manager"}.intersection(frappe.get_roles(user)) else False
 
+	if _is_system(user):
+		return None
+
 	if getattr(doc, "doctype", None) == "File" and doc.get("attached_to_doctype") == "CSKH Export Job":
 		if ptype not in ("read", "select", "print"):
 			return False
@@ -283,9 +297,6 @@ def linked_lead_has_permission(doc, ptype, user, **kwargs):
 
 		if not is_export_file_downloadable(doc.get("attached_to_name"), user=user):
 			return False
-		return None
-
-	if _is_system(user):
 		return None
 
 	link_doctype, link_name = LEAD_LINKS[doc.doctype]

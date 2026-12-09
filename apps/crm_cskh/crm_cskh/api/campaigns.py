@@ -1,8 +1,9 @@
 """P1 API: campaigns and assignment rules.
 
 The CRM Admin business role manages the campaigns and the weighted rules; the
-BOD viewer may read them; a leader may read the campaigns of their own team
-(ADR-P1-07).
+BOD viewer may read campaign list metadata (`campaigns.list`) but is denied on
+per-assignee assignment rules (`campaigns.rules`, M4-03-RESIDUAL-B4); a leader
+may read the campaigns and own-team rules of their subtree (ADR-P1-07).
 """
 
 import json
@@ -27,6 +28,15 @@ def _require_read(user=None):
 	if {"CSKH CRM Admin", "CSKH BOD Viewer", "Sales Manager"} & set(frappe.get_roles(user)):
 		return
 	raise Forbidden("You may not read the campaigns.")
+
+
+def _require_rules_read(user=None):
+	user = user or frappe.session.user
+	if _is_system(user):
+		return
+	if {"CSKH CRM Admin", "Sales Manager"} & set(frappe.get_roles(user)):
+		return
+	raise Forbidden("You may not read the assignment rules.")
 
 
 def _require_write(user=None):
@@ -189,7 +199,7 @@ def save(
 def rules(campaign=None):
 	"""List the assignment rules of a campaign with their eligibility status."""
 	actor = frappe.session.user
-	_require_read(actor)
+	_require_rules_read(actor)
 	campaign_val = parse_optional_str(campaign, "The campaign must be a string.")
 	if not campaign_val:
 		raise InvalidRequest("The campaign is required.")

@@ -1,11 +1,10 @@
 /* Distribution dashboard (P1 §9.5).
 
-   The figures come from `crm_cskh.api.dashboard.distribution` and
-   `crm_cskh.api.dashboard.campaigns`. The backend applies the scope of the
-   actor (whole installation for the BOD viewer and CRM Admin, team subtree for
-   a leader), so the browser never sends a `user` or `team` parameter to widen
-   the scope (ADR-P1-07). The `Team`, `Assignee` and `Run ID` controls narrow
-   the already-scoped breakdown on the client.
+   The figures come from `crm_cskh.api.dashboard.distribution`. The backend applies
+   the scope of the actor (whole installation for the BOD viewer and CRM Admin,
+   team subtree for a leader), so the browser never sends a `user` or `team`
+   parameter to widen the scope (ADR-P1-07). The `Team`, `Assignee` and `Run ID`
+   controls narrow the already-scoped breakdown on the client.
 
    The dashboard distinguishes **current owners** (counted from live work
    items) from **assignment events** (counted from the append-only audit
@@ -15,19 +14,54 @@
 	'use strict'
 
 	const API = 'crm_cskh.api.dashboard.distribution'
-	const API_CAMPAIGNS = 'crm_cskh.api.dashboard.campaigns'
-	const API_RULES = 'crm_cskh.api.campaigns.rules'
 	const API_RUNS = 'crm_cskh.api.run_history.runs'
 	const API_ACCEPTANCE = 'crm_cskh.api.worker_intake.acceptance_board'
 	const API_EXPORT_CSV = 'crm_cskh.api.worker_intake.export_acceptance_csv'
+	const ANON_STAFF_CODE_RE = /^CSKH-[0-9A-F]{8}$/i
 
-	const teamByUser = {}
 	let lastPerUser = []
 	let lastRuns = []
+	let lastAllowPii = Boolean(cskh.capabilities && cskh.capabilities() && cskh.capabilities().pii)
 	let assignedAllRunsByUser = {}
 	let assignedPerRun = {}
 
 	const reads = cskh.sequencer()
+
+	function isAnonymousStaffCode(value) {
+		return ANON_STAFF_CODE_RE.test(String(value || '').trim())
+	}
+
+	function isBodAnonMode(payloadAllowPii) {
+		const caps = (cskh.capabilities && cskh.capabilities()) || {}
+		return !caps.pii || payloadAllowPii === false
+	}
+
+	function formatDashOwner(row, anonMode, idx) {
+		const code = String((row && row.user) || '').trim()
+		const disp = String((row && (row.display_name || row.full_name)) || '').trim()
+		const isAnon = Boolean(anonMode || (row && row.is_anonymized) || isAnonymousStaffCode(code))
+		if (isAnon) {
+			const normCode = isAnonymousStaffCode(code) ? code.toUpperCase() : ''
+			const safeLabel =
+				disp && disp.indexOf('@') < 0
+					? disp
+					: normCode
+						? 'Nhân sự ' + normCode
+						: 'Nhân sự #' + String((idx || 0) + 1)
+			return {
+				isAnon: true,
+				key: normCode || code,
+				label: safeLabel,
+				subCode: normCode,
+			}
+		}
+		return {
+			isAnon: false,
+			key: code,
+			label: disp && disp !== code ? disp + ' (' + code + ')' : code,
+			subCode: '',
+		}
+	}
 
 	function runStatusLabel(value) {
 		const normalized = String(value || '').toLowerCase()
@@ -52,25 +86,7 @@
 		return cskh.stateBadge('eligible')
 	}
 
-	async function loadTeamMap(campaigns) {
-		const list = (campaigns || []).filter(Boolean)
-		for (let index = 0; index < list.length; index += 1) {
-			const campaign = list[index]
-			try {
-				const rules = await cskh.get(API_RULES, { campaign: campaign })
-				const buckets = [].concat(rules.eligible || [], rules.excluded || [])
-				buckets.forEach(function (rule) {
-					if (rule.user && rule.team && !teamByUser[rule.user]) {
-						teamByUser[rule.user] = rule.team
-					}
-				})
-			} catch (error) {
-				/* Optional enrichment: never block the dashboard. */
-			}
-		}
-	}
-
-	async function loadRunsSnapshot(campaign) {
+	async function loadRunsSnapshot() {
 		const allAssigned = {}
 		const byRun = {}
 		let items = []
@@ -78,7 +94,6 @@
 			const runs = await cskh.get(API_RUNS, {
 				page: 1,
 				page_size: 50,
-				campaign: campaign || '',
 			})
 			items = (runs && runs.items) || []
 			items.forEach(function (item) {
@@ -91,7 +106,9 @@
 						allAssigned[user] = (allAssigned[user] || 0) + n
 					}
 				})
-				byRun[item.run_id] = runMap
+				if (item.run_id) {
+					byRun[item.run_id] = runMap
+				}
 			})
 		} catch (error) {
 			/* Optional enrichment: never block the dashboard. */
@@ -117,7 +134,6 @@
 			[cskh.t('Revoked'), cards.revoked_work_items],
 			[cskh.t('Closed'), cards.closed_work_items],
 			[cskh.t('Active claims'), cards.active_claims],
-			[cskh.t('Active campaigns'), cards.active_campaigns],
 			[cskh.t('Failed batches'), cards.failed_batches],
 			[cskh.t('Failed runs'), cards.failed_runs],
 		]
@@ -158,11 +174,12 @@
 		)
 	}
 
-	function refreshNarrowingOptions(perUser, runs) {
+	function refreshNarrowingOptions(perUser, runs, allowPiiFlag) {
 		const teamSelect = document.getElementById('dash-team')
 		const userSelect = document.getElementById('dash-user')
 		const runSelect = document.getElementById('dash-run')
 		if (!teamSelect || !userSelect) return
+		const anonMode = isBodAnonMode(allowPiiFlag)
 
 		const prevTeam = teamSelect.value
 		const prevUser = userSelect.value
@@ -170,10 +187,17 @@
 
 		const teams = {}
 		const users = []
-		;(perUser || []).forEach(function (row) {
-			if (row.user) users.push(row.user)
-			const tName = teamByUser[row.user]
-			if (tName) teams[tName] = true
+		const seenUsers = {}
+		;(perUser || []).forEach(function (row, idx) {
+			const info = formatDashOwner(row, anonMode, idx)
+			if (info.key && !seenUsers[info.key]) {
+				seenUsers[info.key] = true
+				users.push(info)
+			}
+			const tName = row.team || ''
+			if (tName && (!anonMode || String(tName).indexOf('@') < 0)) {
+				teams[tName] = true
+			}
 		})
 
 		cskh.clear(teamSelect)
@@ -187,10 +211,10 @@
 
 		cskh.clear(userSelect)
 		userSelect.appendChild(cskh.el('option', { value: '', text: cskh.t('All') }))
-		users.forEach(function (user) {
-			userSelect.appendChild(cskh.el('option', { value: user, text: user }))
+		users.forEach(function (uInfo) {
+			userSelect.appendChild(cskh.el('option', { value: uInfo.key, text: uInfo.label }))
 		})
-		if (prevUser && users.indexOf(prevUser) >= 0) userSelect.value = prevUser
+		if (prevUser && seenUsers[prevUser]) userSelect.value = prevUser
 
 		if (runSelect) {
 			cskh.clear(runSelect)
@@ -218,15 +242,22 @@
 		const wantTeam = teamSelect ? teamSelect.value : ''
 		const wantUser = userSelect ? userSelect.value : ''
 		const wantRun = runSelect ? runSelect.value : ''
+		const anonMode = isBodAnonMode(lastAllowPii)
 
 		cskh.clear(wrap)
 		const totalWeight = (lastPerUser || []).reduce(function (sum, row) {
 			return sum + (row.weight || 0)
 		}, 0)
 
-		const filtered = (lastPerUser || []).filter(function (row) {
-			if (wantUser && row.user !== wantUser) return false
-			if (wantTeam && (teamByUser[row.user] || '') !== wantTeam) return false
+		const filtered = (lastPerUser || []).filter(function (row, idx) {
+			const info = formatDashOwner(row, anonMode, idx)
+			if (wantUser) {
+				const matched = anonMode
+					? info.key.toUpperCase() === wantUser.toUpperCase()
+					: info.key === wantUser
+				if (!matched) return false
+			}
+			if (wantTeam && (row.team || '') !== wantTeam) return false
 			return true
 		})
 
@@ -245,7 +276,9 @@
 		const table = cskh.el('table', { class: 'cskh-table' }, [
 			cskh.el('thead', {}, [
 				cskh.el('tr', {}, [
-					cskh.el('th', { text: cskh.t('Assignee') }),
+					cskh.el('th', {
+						text: anonMode ? cskh.t('Anonymous staff code') : cskh.t('Assignee'),
+					}),
 					cskh.el('th', { class: 'num', text: cskh.t('Weight') }),
 					cskh.el('th', { class: 'num', text: cskh.t('Share') }),
 					cskh.el('th', { class: 'num', text: cskh.t('Currently assigned') }),
@@ -257,17 +290,32 @@
 			]),
 		])
 		const body = cskh.el('tbody')
-		filtered.forEach(function (row) {
+		filtered.forEach(function (row, idx) {
+			const info = formatDashOwner(row, anonMode, idx)
 			const share = totalWeight ? Math.round((row.weight / totalWeight) * 1000) / 10 : 0
 			const runTotal =
 				wantRun
-					? activeRunMap[row.user] || 0
-					: activeRunMap[row.user] !== undefined
-						? activeRunMap[row.user]
+					? activeRunMap[info.key] || 0
+					: activeRunMap[info.key] !== undefined
+						? activeRunMap[info.key]
 						: row.current_total
+			const ownerCell = info.isAnon
+				? cskh.el('td', {}, [
+						cskh.el('div', { style: 'font-weight: 600;', text: info.label }),
+						info.subCode
+							? cskh.el('div', {
+									class: 'cskh-muted cskh-mono',
+									style: 'font-size: 11.5px;',
+									text: info.subCode,
+								})
+							: null,
+					])
+				: cskh.el('td', { text: info.label })
+			const safeTeam =
+				row.team && (!anonMode || String(row.team).indexOf('@') < 0) ? row.team : '—'
 			body.appendChild(
-				cskh.el('tr', {}, [
-					cskh.el('td', { text: row.user }),
+				cskh.el('tr', { 'data-owner-key': info.key }, [
+					ownerCell,
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(row.weight) }),
 					cskh.el('td', { class: 'num', text: share + '%' }),
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(row.current_total) }),
@@ -280,58 +328,12 @@
 						class: 'num',
 						text: cskh.capacityLabel(row.remaining_capacity),
 					}),
-					cskh.el('td', { text: teamByUser[row.user] || '—' }),
+					cskh.el('td', { text: safeTeam }),
 				])
 			)
 		})
 		table.appendChild(body)
-		wrap.appendChild(table)
-	}
-
-	function renderCampaigns(campaigns) {
-		const box = document.getElementById('dash-campaigns')
-		cskh.clear(box)
-		if (!campaigns || !campaigns.length) {
-			box.appendChild(
-				cskh.el('div', {
-					class: 'cskh-alert is-empty',
-					text: cskh.t('No data in the current scope.'),
-				})
-			)
-			return
-		}
-		const table = cskh.el('table', { class: 'cskh-table' }, [
-			cskh.el('thead', {}, [
-				cskh.el('tr', {}, [
-					cskh.el('th', { text: cskh.t('Campaign') }),
-					cskh.el('th', { text: cskh.t('Status') }),
-					cskh.el('th', { class: 'num', text: cskh.t('Rule version') }),
-					cskh.el('th', { class: 'num', text: cskh.t('Currently assigned') }),
-					cskh.el('th', { class: 'num', text: cskh.t('Eligible in the pool') }),
-				]),
-			]),
-		])
-		const body = cskh.el('tbody')
-		campaigns.forEach(function (campaign) {
-			body.appendChild(
-				cskh.el('tr', {}, [
-					cskh.el('td', { text: campaign.title || campaign.code }),
-					cskh.el('td', {}, [
-						cskh.el('span', {
-							class: cskh.stateBadge(
-								campaign.status === 'Active' ? 'assigned' : 'queued'
-							),
-							text: cskh.campaignStatusLabel(campaign.status),
-						}),
-					]),
-					cskh.el('td', { class: 'num', text: campaign.rule_version }),
-					cskh.el('td', { class: 'num', text: cskh.formatNumber(campaign.assigned) }),
-					cskh.el('td', { class: 'num', text: cskh.formatNumber(campaign.queued) }),
-				])
-			)
-		})
-		table.appendChild(body)
-		box.appendChild(table)
+		wrap.appendChild(cskh.el('div', { class: 'cskh-table-scroll' }, [table]))
 	}
 
 	function renderRuns(runs) {
@@ -361,7 +363,6 @@
 			cskh.el('thead', {}, [
 				cskh.el('tr', {}, [
 					cskh.el('th', { text: cskh.t('Run ID') }),
-					cskh.el('th', { text: cskh.t('Campaign') }),
 					cskh.el('th', { text: cskh.t('Status') }),
 					cskh.el('th', { class: 'num', text: cskh.t('Rule version') }),
 					cskh.el('th', { class: 'num', text: cskh.t('Created') }),
@@ -370,12 +371,16 @@
 				]),
 			]),
 		])
+		const allowPii = !!(cskh.capabilities() && cskh.capabilities().pii)
 		const body = cskh.el('tbody')
-		visible.forEach(function (item) {
+		visible.forEach(function (item, idx) {
+			const runLabel =
+				allowPii && item.allow_pii !== false
+					? item.run_id || '—'
+					: '#' + String(item.row_index || idx + 1)
 			body.appendChild(
 				cskh.el('tr', {}, [
-					cskh.el('td', { class: 'cskh-mono', text: item.run_id || '—' }),
-					cskh.el('td', { text: item.campaign_title || item.campaign || '—' }),
+					cskh.el('td', { class: 'cskh-mono', text: runLabel }),
 					cskh.el('td', {}, [
 						cskh.el('span', {
 							class: runBadgeClass(item.status),
@@ -390,7 +395,7 @@
 			)
 		})
 		table.appendChild(body)
-		box.appendChild(table)
+		box.appendChild(cskh.el('div', { class: 'cskh-table-scroll' }, [table]))
 	}
 
 	function renderAcceptanceSection(board) {
@@ -438,12 +443,14 @@
 				]),
 			]),
 		])
+		const boardAnon = isBodAnonMode(board && board.allow_pii)
 		const tb = cskh.el('tbody')
-		rows.forEach(function (r) {
+		rows.forEach(function (r, idx) {
+			const info = formatDashOwner(r, boardAnon, idx)
 			tb.appendChild(
 				cskh.el('tr', {}, [
 					cskh.el('td', {
-						text: r.full_name && r.full_name !== r.user ? r.full_name + ' (' + r.user + ')' : r.user,
+						text: info.label,
 					}),
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(r.self_sourced_period) }),
 					cskh.el('td', { class: 'num', text: cskh.formatNumber(r.active_protected) }),
@@ -465,7 +472,6 @@
 		loading.hidden = false
 		cskh.clear(alertBox)
 
-		const campaign = document.getElementById('dash-campaign').value
 		const dateFrom = document.getElementById('dash-date-from').value
 		const dateTo = document.getElementById('dash-date-to').value
 		if (dateFrom && dateTo && dateFrom > dateTo) {
@@ -477,43 +483,37 @@
 			loading.hidden = true
 			return
 		}
+		const capsAllowPii = !isBodAnonMode()
+		const exportBtn = document.getElementById('dash-export-csv')
+		if (exportBtn) exportBtn.hidden = !capsAllowPii
 		const mine = reads.next()
 		try {
 			const pair = await Promise.all([
 				cskh.get(API, {
-					campaign: campaign,
 					date_from: dateFrom,
 					date_to: dateTo,
 				}),
-				cskh.get(API_CAMPAIGNS),
-				loadRunsSnapshot(campaign),
-				cskh
-					.get(API_ACCEPTANCE, {
-						campaign: campaign || '',
-						date_from: dateFrom || '',
-						date_to: dateTo || '',
-					})
-					.catch(function () {
-						return null
-					}),
+				loadRunsSnapshot(),
+				capsAllowPii
+					? cskh
+							.get(API_ACCEPTANCE, {
+								date_from: dateFrom || '',
+								date_to: dateTo || '',
+							})
+							.catch(function () {
+								return null
+							})
+					: Promise.resolve(null),
 			])
 			if (mine !== reads.current()) return
 			const data = pair[0]
-			const summary = pair[1]
-			const runSnap = pair[2] || {}
-			const acceptanceBoard = pair[3] || null
+			const runSnap = pair[1] || {}
+			const acceptanceBoard = pair[2] || null
 			lastRuns = runSnap.items || []
 			assignedAllRunsByUser = runSnap.allAssigned || {}
 			assignedPerRun = runSnap.byRun || {}
-
-			const campaignItems = (summary && summary.campaigns) || []
-			const campaignIds = campaign
-				? [campaign]
-				: campaignItems.map(function (item) {
-						return item.campaign
-					})
-			await loadTeamMap(campaignIds)
-			if (mine !== reads.current()) return
+			lastAllowPii =
+				data && data.allow_pii !== undefined ? Boolean(data.allow_pii) : capsAllowPii
 
 			const cards = (data && data.cards) || {}
 			lastPerUser = (data && data.per_user) || []
@@ -522,9 +522,8 @@
 			renderCards(cards, {
 				assignment_events: data && data.assignment_events,
 			})
-			refreshNarrowingOptions(lastPerUser, lastRuns)
+			refreshNarrowingOptions(lastPerUser, lastRuns, lastAllowPii)
 			renderOwners()
-			renderCampaigns(campaignItems)
 			renderRuns(lastRuns)
 
 			document.getElementById('dash-generated').textContent =
@@ -542,31 +541,12 @@
 		}
 	}
 
-	async function loadCampaignFilter() {
-		const select = document.getElementById('dash-campaign')
-		try {
-			const data = await cskh.get(API_CAMPAIGNS)
-			const list = (data && data.campaigns) || []
-			list.forEach(function (campaign) {
-				select.appendChild(
-					cskh.el('option', {
-						value: campaign.campaign,
-						text: campaign.title || campaign.code,
-					})
-				)
-			})
-		} catch (error) {
-			/* The filter is optional. */
-		}
-	}
-
 	const exportCsvBtn = document.getElementById('dash-export-csv')
 	if (exportCsvBtn) {
 		exportCsvBtn.addEventListener('click', async function () {
 			exportCsvBtn.disabled = true
 			try {
 				const res = await cskh.get(API_EXPORT_CSV, {
-					campaign: document.getElementById('dash-campaign').value || '',
 					date_from: document.getElementById('dash-date-from').value || '',
 					date_to: document.getElementById('dash-date-to').value || '',
 				})
@@ -596,9 +576,6 @@
 	document.getElementById('dash-date-to').addEventListener('change', function () {
 		load()
 	})
-	document.getElementById('dash-campaign').addEventListener('change', function () {
-		load()
-	})
 	document.getElementById('dash-team').addEventListener('change', function () {
 		renderOwners()
 	})
@@ -610,6 +587,5 @@
 		renderRuns(lastRuns)
 	})
 
-	loadCampaignFilter()
 	load()
 })()

@@ -60,13 +60,15 @@
 			return
 		}
 
+		const canDrill = api.canViewDrilldown(data.meta)
+
 		const tbody = el(
 			'tbody',
 			{},
 			data.rows.map(function (row) {
 				const campId = row.campaign || row.campaign_id || ''
 				const campLabel = row.campaign_name || row.campaign_label || campId || '—'
-				return el('tr', { 'data-campaign': campId }, [
+				const cells = [
 					el('td', {}, [
 						el('strong', { text: campLabel }),
 						row.lead_source
@@ -112,27 +114,53 @@
 						class: 'num',
 						text: w.formatInlineRateCell(row.dnc_compliance_rate, 'percent'),
 					}),
-					el('td', {}, [
-						el('button', {
-							type: 'button',
-							class: 'cskh-btn is-small',
-							text: t('Drill down'),
-							onclick: function () {
-								const m = api.normalizeMetric(
-									'WORK_ITEM_FIRST_ATTEMPT_SLA_RATE',
-									row.work_item_first_touch_rate || {},
-									{}
-								)
-								w.openDrilldownModal(
-									m,
-									Object.assign({}, filterBar.getState(), { campaign: campId })
-								)
-							},
-						}),
-					]),
-				])
+				]
+				if (canDrill) {
+					cells.push(
+						el('td', {}, [
+							el('button', {
+								type: 'button',
+								class: 'cskh-btn is-small',
+								'data-drilldown-campaign': campId,
+								text: t('Drill down'),
+								onclick: function () {
+									const m = api.normalizeMetric(
+										'WORK_ITEM_FIRST_ATTEMPT_SLA_RATE',
+										row.work_item_first_touch_rate || {},
+										{}
+									)
+									w.openDrilldownModal(
+										m,
+										Object.assign({}, filterBar.getState(), { campaign: campId })
+									)
+								},
+							}),
+						])
+					)
+				}
+				return el('tr', { 'data-campaign': campId }, cells)
 			})
 		)
+
+		const headerCells = [
+			el('th', { text: t('Campaign') }),
+			el('th', { text: t('Policy version') }),
+			el('th', { class: 'num', text: t('Unique assigned work items') }),
+			el('th', { class: 'num', text: t('Assigned intervals') }),
+			el('th', { class: 'num', text: t('First-touch on-time rate (Work Item)') }),
+			el('th', { class: 'num', text: t('First-touch on-time rate') }),
+			el('th', { class: 'num', text: t('Follow-up on-time rate') }),
+			el('th', { class: 'num', text: t('Connected rate') }),
+			el('th', { class: 'num', text: t('Campaign conversion rate') }),
+			el('th', {
+				class: 'num',
+				text: t('First-connected tracking (informational, non-penalizing)'),
+			}),
+			el('th', { class: 'num', text: t('DNC & closure compliance rate') }),
+		]
+		if (canDrill) {
+			headerCells.push(el('th', { text: t('Actions') }))
+		}
 
 		mainHost.appendChild(
 			el('div', { class: 'cskh-card' }, [
@@ -148,25 +176,7 @@
 				]),
 				el('div', { class: 'cskh-table-scroll' }, [
 					el('table', { class: 'cskh-table', id: 'p3-campaign-table' }, [
-						el('thead', {}, [
-							el('tr', {}, [
-								el('th', { text: t('Campaign') }),
-								el('th', { text: t('Policy version') }),
-								el('th', { class: 'num', text: t('Unique assigned work items') }),
-								el('th', { class: 'num', text: t('Assigned intervals') }),
-								el('th', { class: 'num', text: t('First-touch on-time rate (Work Item)') }),
-								el('th', { class: 'num', text: t('First-touch on-time rate') }),
-								el('th', { class: 'num', text: t('Follow-up on-time rate') }),
-								el('th', { class: 'num', text: t('Connected rate') }),
-								el('th', { class: 'num', text: t('Campaign conversion rate') }),
-								el('th', {
-									class: 'num',
-									text: t('First-connected tracking (informational, non-penalizing)'),
-								}),
-								el('th', { class: 'num', text: t('DNC & closure compliance rate') }),
-								el('th', { text: t('Actions') }),
-							]),
-						]),
+						el('thead', {}, [el('tr', {}, headerCells)]),
 						tbody,
 					]),
 				]),

@@ -937,8 +937,62 @@ def audit_and_remediate_misclassified_other_source_groups(
 	}
 
 
+def backfill_lead_source_catalog_metadata() -> dict[str, int]:
+	"""Idempotently backfill `cskh_source_group` and `cskh_normalized_name_key` on pre-existing `CRM Lead Source` rows."""
+	if not frappe.db.table_exists("CRM Lead Source"):
+		return {"updated": 0, "collision_rows_skipped": 0}
+	has_grp = frappe.db.has_column("CRM Lead Source", "cskh_source_group")
+	has_key = frappe.db.has_column("CRM Lead Source", "cskh_normalized_name_key")
+	if not (has_grp or has_key):
+		return {"updated": 0, "collision_rows_skipped": 0}
+
+	from crm_cskh.services.lead_sources import infer_default_source_group, lead_source_dedup_key
+
+	sel_cols = ["`name`", "`source_name`"]
+	if has_grp:
+		sel_cols.append("`cskh_source_group`")
+	if has_key:
+		sel_cols.append("`cskh_normalized_name_key`")
+	rows = (
+		frappe.db.sql(
+			f"select {', '.join(sel_cols)} from `tabCRM Lead Source` order by `creation` asc, `name` asc",
+			as_dict=True,
+		)
+		or []
+	)
+	seen_keys: set[str] = set()
+	if has_key:
+		for r in rows:
+			existing_k = str(r.get("cskh_normalized_name_key") or "").strip()
+			if existing_k:
+				seen_keys.add(existing_k)
+
+	updated_cnt = 0
+	collision_skipped = 0
+	for r in rows:
+		rec_name = str(r.get("name") or "")
+		src_name = str(r.get("source_name") or rec_name).strip()
+		if not rec_name or not src_name:
+			continue
+		updates: dict[str, object] = {}
+		if has_grp and not str(r.get("cskh_source_group") or "").strip():
+			updates["cskh_source_group"] = infer_default_source_group(src_name)
+		if has_key and not str(r.get("cskh_normalized_name_key") or "").strip():
+			dkey = lead_source_dedup_key(src_name)
+			if dkey and dkey not in seen_keys:
+				updates["cskh_normalized_name_key"] = dkey
+				seen_keys.add(dkey)
+			elif dkey:
+				collision_skipped += 1
+		if updates:
+			frappe.db.set_value("CRM Lead Source", rec_name, updates, update_modified=False)
+			updated_cnt += 1
+	return {"updated": updated_cnt, "collision_rows_skipped": collision_skipped}
+
+
 def execute() -> None:
 	ensure_v6_custom_fields()
+	backfill_lead_source_catalog_metadata()
 	backfill_v6_worker_and_cycle_metadata()
 	reconcile_and_migrate_legacy_cycle_meta(dry_run=False)
 	ensure_v6_indexes()

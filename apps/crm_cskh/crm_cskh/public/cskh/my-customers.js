@@ -67,7 +67,6 @@
 	let canTransfer = false
 	let canRevoke = false
 	let cachedOutcomes = null
-	let intakeCampaigns = []
 	let searchDebounceTimer = null
 	let scopeOwnerDebounceTimer = null
 	let phoneCheckTimer = null
@@ -516,6 +515,7 @@
 		const cycleSourceInput = cskh.el('input', {
 			class: 'cskh-input',
 			type: 'text',
+			list: 'cskh-cycle-sources-datalist',
 			value: 'Chăm sóc lại',
 			placeholder: cskh.t('Cycle source'),
 		})
@@ -799,8 +799,11 @@
 					class: 'cskh-btn is-primary is-small',
 					text: cskh.t('Open re-care cycle'),
 					onclick: function () {
+						const srcVal = cycleSourceInput.value.trim() || 'Chăm sóc lại'
 						fireLifecycle('reopen_new_cycle', {
-							cycle_source: cycleSourceInput.value.trim() || 'Chăm sóc lại',
+							cycle_source: srcVal,
+							source_detail: srcVal,
+							lead_source: srcVal,
 							note: noteInput.value.trim() || 'Mở đợt chăm sóc lại',
 						})
 					},
@@ -810,8 +813,11 @@
 					class: 'cskh-btn is-small',
 					text: cskh.t('Switch receiving unit'),
 					onclick: function () {
+						const srcVal = cycleSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận'
 						fireLifecycle('switch_factory_new_cycle', {
-							cycle_source: cycleSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+							cycle_source: srcVal,
+							source_detail: srcVal,
+							lead_source: srcVal,
 							note:
 								noteInput.value.trim() ||
 								'Đổi đơn vị tiếp nhận' +
@@ -1006,7 +1012,6 @@
 		empty.hidden = true
 		cskh.clear(alertBox)
 
-		const campaign = document.getElementById('mine-campaign').value
 		const careFilter = careEl ? careEl.value : ''
 		const search = searchEl ? searchEl.value.trim() : ''
 		if (typeof persistMineFilters === 'function') persistMineFilters()
@@ -1020,7 +1025,6 @@
 					page: requestedPage,
 					pageSize: PAGE_SIZE,
 					careFilter: careFilter,
-					campaign: campaign,
 					assignee: cskh.currentUser(),
 					search: search,
 				})
@@ -1029,7 +1033,6 @@
 				data = await cskhP2Api.listMyCustomers({
 					page: requestedPage,
 					page_size: PAGE_SIZE,
-					campaign: campaign,
 				})
 			}
 			if (mine !== reads.current()) return
@@ -1041,7 +1044,6 @@
 			}
 			lastMineItems = rawItems
 			pager.render()
-			if (!canReadScope) syncMineCampaignFilter(lastMineItems)
 			renderMineTable()
 		} catch (error) {
 			lastMineItems = []
@@ -1075,7 +1077,6 @@
 		empty.hidden = true
 		cskh.clear(rows)
 
-		const campaign = document.getElementById('mine-campaign').value
 		const ownerInput = document.getElementById('mine-scope-owner')
 		const scopeCareSelect = document.getElementById('mine-scope-care-filter')
 		const owner = ownerInput ? ownerInput.value.trim() : ''
@@ -1090,7 +1091,6 @@
 						page: requestedPage,
 						pageSize: PAGE_SIZE,
 						careFilter: scopeCare,
-						campaign: campaign,
 						assignee: owner,
 					})
 				)
@@ -1103,7 +1103,6 @@
 				data = await cskhP2Api.listScopedCustomers({
 					page: requestedPage,
 					page_size: PAGE_SIZE,
-					campaign: campaign,
 					owner: owner,
 				})
 			}
@@ -1234,7 +1233,7 @@
 				class: 'cskh-mono',
 				text: allowPii && item.phone ? cskh.maskPhone(item.phone) : '—',
 			}),
-			cskh.el('td', { text: item.campaign_title || item.campaign_code || item.campaign || '—' }),
+			cskh.el('td', { text: item.cycle_source || item.acquisition_channel || item.source || '—' }),
 			cskh.el('td', { text: item.assigned_to || item.last_owner || item.closed_by || '—' }),
 			cskh.el('td', {}, [renderCareStatusCell(item)]),
 			cskh.el('td', {}, [renderLastOutcomeCell(item)]),
@@ -1307,7 +1306,7 @@
 						: '—'
 				),
 				metric(cskh.t('Current owner'), item.assigned_to || '—'),
-				metric(cskh.t('Campaign'), item.campaign_title || item.campaign || '—'),
+				metric(cskh.t('Sourcing channel'), item.cycle_source || item.acquisition_channel || item.source || '—'),
 				metric(cskh.t('Assigned at'), cskh.formatDate(item.assigned_at)),
 			])
 		)
@@ -1560,41 +1559,37 @@
 		])
 	}
 
-	function syncMineCampaignFilter(items) {
-		const select = document.getElementById('mine-campaign')
-		if (!select) return
-		const known = {}
-		Array.from(select.options).forEach(function (opt) {
-			if (opt.value) known[opt.value] = true
-		})
-		;(items || []).forEach(function (item) {
-			if (!item.campaign || known[item.campaign]) return
-			known[item.campaign] = true
-			select.appendChild(
-				cskh.el('option', {
-					value: item.campaign,
-					text: item.campaign_title || item.campaign_code || item.campaign,
-				})
-			)
-		})
-	}
-
-	async function loadCampaigns() {
-		if (!canReadScope) return
-		const select = document.getElementById('mine-campaign')
+	async function loadIntakeSources() {
+		if (!window.cskhP2Api || !cskhP2Api.loadSourceCatalogSafe) return
 		try {
-			const data = await cskh.get('crm_cskh.api.dashboard.campaigns')
-			const list = (data && data.campaigns) || []
-			list.forEach(function (campaign) {
-				select.appendChild(
-					cskh.el('option', {
-						value: campaign.campaign,
-						text: campaign.title || campaign.code,
-					})
-				)
-			})
-		} catch (_error) {
-			/* The campaign filter is optional. */
+			const cat = await cskhP2Api.loadSourceCatalogSafe()
+			const items = (cat && cat.items) || []
+			const singleSrc = document.getElementById('intake-source')
+			const bulkSrc = document.getElementById('intake-bulk-source')
+			if (singleSrc) {
+				cskhP2Api.populateSourceSelect(singleSrc, items, {
+					showGroup: true,
+					sourceGroups: cat && cat.source_groups,
+					preserveUnknownValue: true,
+				})
+			}
+			if (bulkSrc) {
+				cskhP2Api.populateSourceSelect(bulkSrc, items, {
+					showGroup: true,
+					sourceGroups: cat && cat.source_groups,
+					preserveUnknownValue: true,
+				})
+			}
+			const dl = document.getElementById('cskh-cycle-sources-datalist')
+			if (dl) {
+				cskh.clear(dl)
+				items.forEach(function (src) {
+					if (!src || !src.source_name) return
+					dl.appendChild(cskh.el('option', { value: src.source_name }))
+				})
+			}
+		} catch (_err) {
+			/* optional */
 		}
 	}
 
@@ -1619,13 +1614,11 @@
 
 	function persistMineFilters() {
 		if (!cskh.savePersistedFilters) return
-		const campEl = document.getElementById('mine-campaign')
 		const sortEl = document.getElementById('mine-sort')
 		const ownerEl = document.getElementById('mine-scope-owner')
 		cskh.savePersistedFilters(
 			FILTER_STORAGE_KEY,
 			{
-				campaign: campEl ? campEl.value : '',
 				care_filter: careSelect ? careSelect.value : '',
 				search: searchInput ? searchInput.value.trim() : '',
 				sort: sortEl && sortEl.value !== 'desc' ? sortEl.value : '',
@@ -1641,7 +1634,6 @@
 		try {
 			const saved = cskh.loadPersistedFilters
 				? cskh.loadPersistedFilters(FILTER_STORAGE_KEY, {
-						campaign: '',
 						care_filter: '',
 						search: '',
 						sort: '',
@@ -1727,12 +1719,6 @@
 		load()
 		loadScope()
 	})
-	document.getElementById('mine-campaign').addEventListener('change', function () {
-		pager.goto(1)
-		scopePager.goto(1)
-		load()
-		loadScope()
-	})
 	document.getElementById('mine-sort').addEventListener('change', function () {
 		renderMineTable()
 	})
@@ -1794,39 +1780,6 @@
 		pager.goto(pager.page() + 1)
 		load()
 	})
-
-	async function loadIntakeCampaigns() {
-		if (!allowPii) return
-		try {
-			const res = await cskhP2Api.listIntakeCampaigns()
-			intakeCampaigns = (res && res.items) || []
-			const singleSel = document.getElementById('intake-campaign')
-			const bulkSel = document.getElementById('intake-bulk-campaign')
-			const mineSel = document.getElementById('mine-campaign')
-			const knownMine = {}
-			if (mineSel) {
-				Array.from(mineSel.options).forEach(function (o) {
-					if (o.value) knownMine[o.value] = true
-				})
-			}
-			intakeCampaigns.forEach(function (camp) {
-				const kcn = [camp.factory_name, camp.industrial_zone].filter(Boolean).join(' · ')
-				const label = (camp.title || camp.code) + (kcn ? ' (' + kcn + ')' : '')
-				if (singleSel) {
-					singleSel.appendChild(cskh.el('option', { value: camp.campaign, text: label }))
-				}
-				if (bulkSel) {
-					bulkSel.appendChild(cskh.el('option', { value: camp.campaign, text: label }))
-				}
-				if (mineSel && !knownMine[camp.campaign]) {
-					knownMine[camp.campaign] = true
-					mineSel.appendChild(cskh.el('option', { value: camp.campaign, text: label }))
-				}
-			})
-		} catch (_err) {
-			/* optional */
-		}
-	}
 
 	function setupIntakePanel() {
 		const card = document.getElementById('mine-intake-card')
@@ -1909,6 +1862,7 @@
 			const previewSourceInput = cskh.el('input', {
 				class: 'cskh-input',
 				type: 'text',
+				list: 'cskh-cycle-sources-datalist',
 				value:
 					(document.getElementById('intake-source') &&
 						document.getElementById('intake-source').value) ||
@@ -1936,15 +1890,14 @@
 						text: cskh.t('Open re-care cycle'),
 						onclick: async function () {
 							try {
+								const srcVal = previewSourceInput.value.trim() || 'Chăm sóc lại'
 								const res = await cskhP2Api.executeLifecycleAction({
 									work_item: cur.work_item,
 									action_type: 'reopen_new_cycle',
-									cycle_source: previewSourceInput.value.trim() || 'Chăm sóc lại',
+									cycle_source: srcVal,
+									source_detail: srcVal,
+									lead_source: srcVal,
 									target_factory: previewFactoryInput.value.trim() || null,
-									campaign:
-										(document.getElementById('intake-campaign') &&
-											document.getElementById('intake-campaign').value) ||
-										null,
 									note: 'Mở đợt chăm sóc lại từ tra cứu SĐT',
 								})
 								cskh.toast('success', 'Đã mở đợt chăm sóc mới #' + (res.cycle_number || 2))
@@ -1969,15 +1922,14 @@
 						onclick: async function () {
 							try {
 								const nextFac = previewFactoryInput.value.trim()
+								const srcVal = previewSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận'
 								const res = await cskhP2Api.executeLifecycleAction({
 									work_item: cur.work_item,
 									action_type: 'switch_factory_new_cycle',
-									cycle_source: previewSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+									cycle_source: srcVal,
+									source_detail: srcVal,
+									lead_source: srcVal,
 									target_factory: nextFac || null,
-									campaign:
-										(document.getElementById('intake-campaign') &&
-											document.getElementById('intake-campaign').value) ||
-										null,
 									note:
 										'Đổi đơn vị tiếp nhận từ tra cứu SĐT' +
 										(nextFac ? ' sang ' + nextFac : ''),
@@ -2124,11 +2076,21 @@
 				}
 				submitSingle.disabled = true
 				try {
+					const singleSrcEl = document.getElementById('intake-source')
+					const singleSrcVal = (singleSrcEl && singleSrcEl.value) || 'Zalo'
+					const singleOpt =
+						singleSrcEl && singleSrcEl.options && singleSrcEl.selectedIndex >= 0
+							? singleSrcEl.options[singleSrcEl.selectedIndex]
+							: null
+					const singleSrcGroup =
+						(singleOpt && singleOpt.getAttribute && singleOpt.getAttribute('data-source-group')) || null
 					const res = await cskhP2Api.addWorker({
 						phone: rawPhone,
 						full_name: document.getElementById('intake-name').value.trim() || null,
-						campaign: document.getElementById('intake-campaign').value || null,
-						acquisition_channel: document.getElementById('intake-source').value || 'Zalo',
+						acquisition_channel: singleSrcVal,
+						source_detail: singleSrcVal,
+						lead_source: singleSrcVal,
+						source_group: singleSrcGroup,
 						birth_year: document.getElementById('intake-birth-year').value || null,
 						gender: document.getElementById('intake-gender').value || null,
 						current_area: document.getElementById('intake-area').value.trim() || null,
@@ -2168,10 +2130,20 @@
 				}
 				submitBulk.disabled = true
 				try {
+					const bulkSrcEl = document.getElementById('intake-bulk-source')
+					const bulkSrcVal = (bulkSrcEl && bulkSrcEl.value) || 'Facebook'
+					const bulkOpt =
+						bulkSrcEl && bulkSrcEl.options && bulkSrcEl.selectedIndex >= 0
+							? bulkSrcEl.options[bulkSrcEl.selectedIndex]
+							: null
+					const bulkSrcGroup =
+						(bulkOpt && bulkOpt.getAttribute && bulkOpt.getAttribute('data-source-group')) || null
 					const res = await cskhP2Api.bulkAddWorkers({
 						lines_text: text,
-						campaign: document.getElementById('intake-bulk-campaign').value || null,
-						acquisition_channel: document.getElementById('intake-bulk-source').value || 'Facebook',
+						acquisition_channel: bulkSrcVal,
+						source_detail: bulkSrcVal,
+						lead_source: bulkSrcVal,
+						source_group: bulkSrcGroup,
 						request_id: 'ui-bulk-intake-' + cskh.uuid(),
 					})
 					const summaryText =
@@ -2217,8 +2189,7 @@
 	}
 
 	loadAssignees()
-	loadCampaigns()
-	loadIntakeCampaigns()
+	loadIntakeSources()
 	setupIntakePanel()
 	load()
 	loadScope()

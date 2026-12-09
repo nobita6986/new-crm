@@ -27,7 +27,7 @@ from frappe.utils import cint, get_datetime, getdate, now_datetime
 from crm_cskh.api._params import parse_bool, parse_int, parse_optional_str
 from crm_cskh.p1_models import OWNED_ACTIVE_WORK_ITEM_STATES
 from crm_cskh.p2_permissions import ROLE_ADMIN, ROLE_BOD, _is_staff, _is_system, _roles
-from crm_cskh.services import contact_attempt, reporting, runtime_cache
+from crm_cskh.services import bod_anonymizer, contact_attempt, reporting, runtime_cache
 from crm_cskh.services.errors import (
 	Conflict,
 	Forbidden,
@@ -447,11 +447,16 @@ def get_daily_acceptance_board(
 
 	roles = _roles(actor)
 	is_sys_or_admin = _is_system(actor) or ROLE_ADMIN in roles
-	is_bod_only = (ROLE_BOD in roles) and not is_sys_or_admin and not _is_staff(actor)
-	if not (is_sys_or_admin or is_bod_only or _is_staff(actor) or "Sales Manager" in roles):
+	is_manager = "Sales Manager" in roles
+	is_staff = _is_staff(actor)
+	is_bod_only = (ROLE_BOD in roles) and not is_sys_or_admin and not is_staff and not is_manager
+	if not (is_sys_or_admin or is_bod_only or is_staff or is_manager):
 		raise Forbidden("Tài khoản không có quyền xem bảng nghiệm thu chăm sóc người lao động.")
 
-	allow_pii = bool(is_sys_or_admin or (_is_staff(actor) and not is_bod_only))
+	scope = reporting._scope(actor)
+	allow_pii = bool(
+		(is_sys_or_admin or ((is_staff or is_manager) and not is_bod_only)) and scope.get("pii", True)
+	)
 	camp_val = parse_optional_str(campaign, "Mã đơn hàng KCN không hợp lệ.")
 
 	day_date, day_start, day_end, site_tz = _day_bounds_in_site_tz(target_date)
@@ -473,6 +478,7 @@ def get_daily_acceptance_board(
 		return {
 			"scope": "all" if (is_sys_or_admin or is_bod_only) else "self",
 			"allow_pii": allow_pii,
+			"pii_redacted": not allow_pii,
 			"date": day_date.isoformat(),
 			"period": {"from": p_from.isoformat(), "to": p_to.isoformat()},
 			"timezone": site_tz,
@@ -484,7 +490,6 @@ def get_daily_acceptance_board(
 			"as_of": now_datetime(),
 		}
 
-	scope = reporting._scope(actor)
 	is_global = scope["scope"] in ("system", "all")
 
 	camp_sql = " and wi.campaign = %s" if camp_val else ""
@@ -693,17 +698,39 @@ def get_daily_acceptance_board(
 				}
 			)
 
-	# 2. Per-Marketing-Staff breakdown for Admin / BOD (contains 0 worker PII!)
+	# 2. Per-Marketing-Staff breakdown for Admin / BOD (BOD receives anonymized `CSKH-XXXXXXXX` codes, 0 PII)
 	per_staff = []
 	if is_global:
 		staff_map: dict[str, dict] = {}
+		bod_anon = not allow_pii
 
 		def _slot(u: str) -> dict:
+			if bod_anon:
+				pub_code, pub_label = bod_anonymizer.anonymize_staff_identity(u)
+				if pub_code not in staff_map:
+					staff_map[pub_code] = {
+						"user": pub_code,
+						"full_name": pub_label,
+						"display_name": pub_label,
+						"is_anonymized": True,
+						"self_sourced_period": 0,
+						"active_protected": 0,
+						"connected_active": 0,
+						"interview_scheduled": 0,
+						"working_1_to_6": 0,
+						"completed_7_days_today": 0,
+						"completed_7_days_period": 0,
+						"dropped_period": 0,
+					}
+				return staff_map[pub_code]
+
 			if u not in staff_map:
 				full_n = frappe.db.get_value("User", u, "full_name") or u
 				staff_map[u] = {
 					"user": u,
 					"full_name": full_n,
+					"display_name": full_n,
+					"is_anonymized": False,
 					"self_sourced_period": 0,
 					"active_protected": 0,
 					"connected_active": 0,
@@ -731,10 +758,10 @@ def get_daily_acceptance_board(
 			as_dict=True,
 		):
 			s = _slot(r.u)
-			s["active_protected"] = int(r.active_cnt or 0)
-			s["connected_active"] = int(r.conn_cnt or 0)
-			s["interview_scheduled"] = int(r.iv_cnt or 0)
-			s["working_1_to_6"] = int(r.wk_cnt or 0)
+			s["active_protected"] += int(r.active_cnt or 0)
+			s["connected_active"] += int(r.conn_cnt or 0)
+			s["interview_scheduled"] += int(r.iv_cnt or 0)
+			s["working_1_to_6"] += int(r.wk_cnt or 0)
 
 		for r in frappe.db.sql(
 			f"""
@@ -763,10 +790,10 @@ def get_daily_acceptance_board(
 			if not r.u:
 				continue
 			s = _slot(r.u)
-			s["self_sourced_period"] = int(r.self_cnt or 0)
-			s["completed_7_days_today"] = int(r.c7_today or 0)
-			s["completed_7_days_period"] = int(r.c7_period or 0)
-			s["dropped_period"] = int(r.drop_cnt or 0)
+			s["self_sourced_period"] += int(r.self_cnt or 0)
+			s["completed_7_days_today"] += int(r.c7_today or 0)
+			s["completed_7_days_period"] += int(r.c7_period or 0)
+			s["dropped_period"] += int(r.drop_cnt or 0)
 
 		per_staff = sorted(
 			staff_map.values(),
@@ -781,6 +808,7 @@ def get_daily_acceptance_board(
 	return {
 		"scope": "all" if is_global else "self",
 		"allow_pii": allow_pii,
+		"pii_redacted": not allow_pii,
 		"date": day_date.isoformat(),
 		"period": {"from": p_from.isoformat(), "to": p_to.isoformat()},
 		"timezone": site_tz,
@@ -818,12 +846,12 @@ def export_acceptance_csv(
 	buf.write("\ufeff")
 	writer = csv.writer(buf)
 
-	if board["scope"] == "all" and not board["allow_pii"]:
-		# BOD 0-PII aggregate CSV
+	if not board["allow_pii"]:
+		# BOD 0-PII aggregate CSV (shares the exact anonymized `board["per_staff"]` data)
 		writer.writerow(
 			[
-				"Nhân viên Marketing",
-				"Họ tên nhân viên",
+				"Mã nhân sự (ẩn danh)",
+				"Nhân sự CSKH",
 				"Tự khai thác trong kỳ",
 				"Đang bảo hộ chăm sóc",
 				"Hẹn phỏng vấn KCN",
@@ -837,7 +865,7 @@ def export_acceptance_csv(
 			writer.writerow(
 				[
 					_csv_safe(row["user"]),
-					_csv_safe(row["full_name"]),
+					_csv_safe(row.get("display_name") or row["full_name"]),
 					row["self_sourced_period"],
 					row["active_protected"],
 					row["interview_scheduled"],
@@ -882,4 +910,6 @@ def export_acceptance_csv(
 		"filename": filename,
 		"csv_content": buf.getvalue(),
 		"row_count": len(board["per_staff"]) if not board["allow_pii"] else len(board["completed_7d_items"]),
+		"allow_pii": board["allow_pii"],
+		"pii_redacted": not board["allow_pii"],
 	}

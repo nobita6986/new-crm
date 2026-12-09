@@ -1856,11 +1856,76 @@ def _run_skipped(run):
 	return _run_actual(run).get("skipped", []) or []
 
 
-def _run_response(run):
+def _is_bod_only_reader(actor=None):
+	user = actor or getattr(getattr(frappe, "session", None), "user", None)
+	if not user or user == "Administrator":
+		return False
+	roles = set(frappe.get_roles(user))
+	if "System Manager" in roles or "CSKH CRM Admin" in roles or "Sales Manager" in roles:
+		return False
+	return "CSKH BOD Viewer" in roles
+
+
+def _run_response(run, *, redact_for_bod=False):
 	actual = _run_actual(run)
 	preview_payload = _run_preview_payload(run)
-	total = int(actual.get("total", preview_payload.get("eligible_count", 0)) or 0)
+	if "total_matched" in actual:
+		total = int(actual.get("total_matched") or 0)
+	elif "total" in actual:
+		total = int(actual.get("total") or 0)
+	elif "total_matched" in preview_payload:
+		total = int(preview_payload.get("total_matched") or 0)
+	else:
+		total = int(preview_payload.get("eligible_count", 0) or 0)
+
+	raw_assigned = actual.get("assigned")
+	if not isinstance(raw_assigned, dict):
+		raw_assigned = actual.get("per_user_counts")
+	assigned_map = (
+		{str(u): int(cnt or 0) for u, cnt in raw_assigned.items() if u}
+		if isinstance(raw_assigned, dict)
+		else {}
+	)
+	if "created" in actual:
+		created_val = int(actual.get("created", 0) or 0)
+	elif "assigned_count" in actual or "reassigned_count" in actual:
+		created_val = int(actual.get("assigned_count", 0) or 0) + int(actual.get("reassigned_count", 0) or 0)
+	else:
+		created_val = sum(assigned_map.values())
+
+	raw_skipped = actual.get("skipped")
+	if not isinstance(raw_skipped, list):
+		raw_skipped = actual.get("skipped_items") if isinstance(actual.get("skipped_items"), list) else []
+	if "errors" in actual:
+		errors_val = int(actual.get("errors", 0) or 0)
+	elif "skipped_count" in actual:
+		errors_val = int(actual.get("skipped_count", 0) or 0)
+	else:
+		errors_val = len(raw_skipped)
+
 	progress = int(run.progress or 0)
+	if redact_for_bod:
+		return {
+			"run_id": None,
+			"campaign": None,
+			"status": run.status,
+			"rule_version": run.rule_version,
+			"selection_fingerprint": None,
+			"total": total,
+			"total_matched": total,
+			"progress": progress,
+			"assigned": {},
+			"assignee_count": sum(1 for v in assigned_map.values() if v > 0),
+			"created": created_val,
+			"errors": errors_val,
+			"skipped": [],
+			"excluded_assignees": [],
+			"error": None,
+			"started_at": run.started_at,
+			"finished_at": run.finished_at,
+			"allow_pii": False,
+			"pii_redacted": True,
+		}
 	return {
 		"run_id": run.name,
 		"campaign": run.campaign,
@@ -1868,15 +1933,18 @@ def _run_response(run):
 		"rule_version": run.rule_version,
 		"selection_fingerprint": run.selection_fingerprint,
 		"total": total,
+		"total_matched": total,
 		"progress": progress,
-		"assigned": actual.get("assigned", {}),
-		"created": int(actual.get("created", 0) or 0),
-		"errors": int(actual.get("errors", 0) or 0),
-		"skipped": actual.get("skipped", []),
+		"assigned": assigned_map,
+		"created": created_val,
+		"errors": errors_val,
+		"skipped": raw_skipped,
 		"excluded_assignees": actual.get("excluded_assignees", preview_payload.get("excluded_assignees", [])),
 		"error": run.error,
 		"started_at": run.started_at,
 		"finished_at": run.finished_at,
+		"allow_pii": True,
+		"pii_redacted": False,
 	}
 
 
@@ -1885,7 +1953,7 @@ def get_run(run_id, actor=None):
 	if not run_id or not frappe.db.exists("CSKH Distribution Run", run_id):
 		raise NotFound("The distribution run does not exist.")
 	run = frappe.get_doc("CSKH Distribution Run", run_id)
-	return _run_response(run)
+	return _run_response(run, redact_for_bod=_is_bod_only_reader(actor))
 
 
 def reconcile(campaign, actor=None):

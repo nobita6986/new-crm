@@ -584,6 +584,17 @@ class TestP4Bg02AndSloRemediation(P1TestCase):
 			self.assertNotEqual(ov_fresh["freshness"]["run_id"], run1["run_id"])
 
 			# Verify fast SQL drill-downs (`CONNECTED_RATE` & `VALID_OUTCOME_LOGGING_RATE`) with `runtime_cache`
+			# (`admin_user` allowed; `bod_user` strictly denied per S4 even when `include_pii=0`)
+			with self.assertRaises(ForbiddenScope):
+				report_query.get_metric_drilldown(
+					metric_code="CONNECTED_RATE",
+					period_type="monthly",
+					period_key=cur_period.period_key,
+					scope_type="campaign",
+					scope_id=camp,
+					include_pii=0,
+					actor=self.bod_user,
+				)
 			dd_conn = report_query.get_metric_drilldown(
 				metric_code="CONNECTED_RATE",
 				period_type="monthly",
@@ -591,7 +602,7 @@ class TestP4Bg02AndSloRemediation(P1TestCase):
 				scope_type="campaign",
 				scope_id=camp,
 				include_pii=0,
-				actor=self.bod_user,
+				actor=self.admin_user,
 			)
 			self.assertTrue(dd_conn["ok"])
 			dd_log = report_query.get_metric_drilldown(
@@ -601,7 +612,7 @@ class TestP4Bg02AndSloRemediation(P1TestCase):
 				scope_type="campaign",
 				scope_id=camp,
 				include_pii=0,
-				actor=self.bod_user,
+				actor=self.admin_user,
 			)
 			self.assertTrue(dd_log["ok"])
 

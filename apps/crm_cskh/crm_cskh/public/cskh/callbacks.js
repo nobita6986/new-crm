@@ -426,7 +426,7 @@
 				class: 'cskh-mono',
 				text: allowPii && task.phone ? cskh.maskPhone(task.phone) : '—',
 			}),
-			cskh.el('td', { text: task.campaign_title || task.campaign || '—' }),
+			cskh.el('td', { text: task.cycle_source || task.source || '—' }),
 			cskh.el('td', { text: task.assigned_to || '—' }),
 			cskh.el('td', { text: cskh.formatDate(task.due_at) }),
 			cskh.el('td', {}, [
@@ -449,7 +449,6 @@
 		const rows = document.getElementById('cb-rows')
 		const alertBox = document.getElementById('cb-alert')
 		const bucketKey = document.getElementById('cb-bucket').value || 'open'
-		const campaign = document.getElementById('cb-campaign').value
 		const assigneeEl = document.getElementById('cb-assignee')
 		const assignee = assigneeEl ? assigneeEl.value.trim() : ''
 
@@ -465,7 +464,6 @@
 			page_size: PAGE_SIZE,
 			status: mapped.status,
 			bucket: mapped.bucket,
-			campaign: campaign,
 		}
 		if (assignee && canFilterAssignee) query.assignee = assignee
 
@@ -493,19 +491,6 @@
 			cskh.renderError(alertBox, err)
 		} finally {
 			loading.hidden = true
-		}
-	}
-
-	async function loadCampaigns() {
-		if (!canFilterAssignee) return
-		const select = document.getElementById('cb-campaign')
-		try {
-			const data = await cskh.get('crm_cskh.api.dashboard.campaigns')
-			;((data && data.campaigns) || []).forEach(function (c) {
-				select.appendChild(cskh.el('option', { value: c.campaign, text: c.title || c.code }))
-			})
-		} catch (_err) {
-			/* optional */
 		}
 	}
 
@@ -538,10 +523,6 @@
 		pager.goto(1)
 		load()
 	})
-	document.getElementById('cb-campaign').addEventListener('change', function () {
-		pager.goto(1)
-		load()
-	})
 	document.getElementById('cb-refresh').addEventListener('click', function () {
 		pager.goto(1)
 		load()
@@ -555,6 +536,5 @@
 		load()
 	})
 
-	loadCampaigns()
 	load()
 })()

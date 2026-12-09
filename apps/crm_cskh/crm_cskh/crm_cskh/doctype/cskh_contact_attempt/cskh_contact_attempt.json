@@ -24,7 +24,7 @@
    "fieldtype": "Link",
    "label": "Campaign",
    "options": "CSKH Campaign",
-   "reqd": 1
+   "reqd": 0
   },
   {
    "fieldname": "ownership_event",

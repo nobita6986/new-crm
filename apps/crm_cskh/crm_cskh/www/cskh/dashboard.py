@@ -20,6 +20,6 @@ def get_context(context):
 		context,
 		route="/cskh/dashboard",
 		title=_("Distribution dashboard"),
-		subtitle=_("Total pool, assigned, unassigned, per team, per user and per campaign."),
+		subtitle=_("Total pool, assigned, unassigned, per team and per user."),
 		allowed_roles=DASHBOARD_ROLES,
 	)

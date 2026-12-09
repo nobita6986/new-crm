@@ -363,7 +363,95 @@ V6_CUSTOM_FIELDS: list[dict[str, object]] = [
 		"print_hide": 1,
 		"no_copy": 1,
 	},
+	{
+		"dt": "CRM Lead Source",
+		"fieldname": "cskh_source_group",
+		"label": "CSKH Reporting Source Group",
+		"fieldtype": "Select",
+		"options": "\nfacebook_ads\ntiktok_ads\nctv_referral\nresigned_recare\nself_sourced\nother",
+		"insert_after": "source_name",
+		"no_copy": 1,
+	},
+	{
+		"dt": "CRM Lead Source",
+		"fieldname": "cskh_normalized_name_key",
+		"label": "CSKH Normalized Source Key",
+		"fieldtype": "Data",
+		"insert_after": "cskh_source_group",
+		"read_only": 1,
+		"unique": 1,
+		"print_hide": 1,
+		"no_copy": 1,
+	},
 ]
+
+
+def validate_crm_lead_source(doc, method: str | None = None) -> None:
+	"""Enforce `can_manage_catalog` write guard, whitespace normalization, and duplicate prevention on `CRM Lead Source`."""
+	from crm_cskh.p1_permissions import ROLE_ADMIN, _is_system, _roles
+	from crm_cskh.services.lead_sources import (
+		infer_default_source_group,
+		lead_source_dedup_key,
+		normalize_lead_source_name,
+		validate_source_group,
+	)
+
+	user = getattr(getattr(frappe, "session", None), "user", None)
+	is_admin = bool(user and (_is_system(user) or ROLE_ADMIN in _roles(user)))
+	if not (is_v6_write_authorized() or is_admin):
+		frappe.throw(
+			_("Chỉ Quản trị viên (can_manage_catalog) mới được thêm hoặc sửa danh mục Nguồn khai thác."),
+			frappe.PermissionError,
+		)
+
+	raw_name = getattr(doc, "source_name", None) or getattr(doc, "name", None)
+	clean_name = normalize_lead_source_name(raw_name, required=True)
+	doc.source_name = clean_name
+	dedup_key = lead_source_dedup_key(clean_name)
+
+	if hasattr(doc, "cskh_normalized_name_key") or frappe.db.has_column(
+		"CRM Lead Source", "cskh_normalized_name_key"
+	):
+		doc.cskh_normalized_name_key = dedup_key
+
+	if hasattr(doc, "cskh_source_group") or frappe.db.has_column("CRM Lead Source", "cskh_source_group"):
+		raw_grp = getattr(doc, "cskh_source_group", None)
+		if raw_grp is not None and str(raw_grp).strip():
+			doc.cskh_source_group = validate_source_group(raw_grp, allow_empty=False)
+		else:
+			doc.cskh_source_group = infer_default_source_group(clean_name)
+
+	# Guard against case-insensitive / whitespace-normalized duplicates even via Desk or REST
+	if frappe.db.table_exists("CRM Lead Source"):
+		cur_name = None if doc.is_new() else getattr(doc, "name", None)
+		if frappe.db.has_column("CRM Lead Source", "cskh_normalized_name_key"):
+			existing_rows = frappe.db.sql(
+				"""
+				select `name`, `source_name`
+				from `tabCRM Lead Source`
+				where `cskh_normalized_name_key` = %s
+				  and (%s is null or `name` != %s)
+				limit 1
+				""",
+				(dedup_key, cur_name, cur_name),
+				as_dict=True,
+			)
+		else:
+			existing_rows = [
+				r
+				for r in (
+					frappe.db.sql("select `name`, `source_name` from `tabCRM Lead Source`", as_dict=True)
+					or []
+				)
+				if (not cur_name or r.get("name") != cur_name)
+				and lead_source_dedup_key(str(r.get("source_name") or r.get("name") or "")) == dedup_key
+			]
+		if existing_rows:
+			ex_label = str(existing_rows[0].get("source_name") or existing_rows[0].get("name") or clean_name)
+			frappe.throw(
+				_("Nguồn khai thác '{0}' đã tồn tại (trùng với '{1}').").format(clean_name, ex_label),
+				frappe.DuplicateEntryError,
+			)
 
 
 def ensure_v6_custom_fields() -> None:
@@ -596,6 +684,11 @@ def ensure_v6_indexes() -> None:
 
 	if frappe.db.table_exists("CRM Lead") and frappe.db.has_column("CRM Lead", "creation"):
 		_safe_add_index("CRM Lead", ("creation",), "cskh_lead_creation_idx")
+	if frappe.db.table_exists("CRM Lead Source"):
+		if frappe.db.has_column("CRM Lead Source", "cskh_normalized_name_key"):
+			_safe_add_unique("CRM Lead Source", ("cskh_normalized_name_key",), "cskh_lead_source_norm_key_uq")
+		if frappe.db.has_column("CRM Lead Source", "cskh_source_group"):
+			_safe_add_index("CRM Lead Source", ("cskh_source_group",), "cskh_lead_source_group_idx")
 	if (
 		frappe.db.table_exists("CRM Task")
 		and frappe.db.has_column("CRM Task", "cskh_is_followup")

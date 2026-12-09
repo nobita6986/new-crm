@@ -21,12 +21,9 @@ from frappe.utils import cint, now_datetime
 
 from crm_cskh.api._params import parse_bool, parse_int, parse_optional_str
 from crm_cskh.p1_models import ACTIVE_WORK_ITEM_STATES, OWNED_ACTIVE_WORK_ITEM_STATES
-from crm_cskh.patches.v5_0.kcn_worker_care_7days import (
-	SELF_SOURCED_CAMPAIGN_CODE,
-	ensure_self_sourced_default_campaign,
-)
+from crm_cskh.patches.v5_0.kcn_worker_care_7days import SELF_SOURCED_CAMPAIGN_CODE
 from crm_cskh.services import identity as identity_service
-from crm_cskh.services import ownership, runtime_cache
+from crm_cskh.services import lead_sources, ownership, runtime_cache
 from crm_cskh.services.errors import (
 	Conflict,
 	DoNotContact,
@@ -65,17 +62,22 @@ def _assert_intake_actor(actor: str | None = None) -> str:
 	if actor == "Administrator":
 		return actor
 	roles = set(runtime_cache.get_roles_set(actor))
-	if "System Manager" in roles or "CSKH CRM Admin" in roles or "Sales User" in roles:
+	if (
+		"System Manager" in roles
+		or "CSKH CRM Admin" in roles
+		or "Sales Manager" in roles
+		or "Sales User" in roles
+	):
 		if not frappe.db.get_value("User", actor, "enabled"):
 			raise Forbidden("Tài khoản của bạn đang bị vô hiệu hóa.")
 		return actor
-	raise Forbidden("Chỉ Nhân viên Marketing hoặc Quản trị viên mới được thêm người lao động.")
+	raise Forbidden("Chỉ Nhân viên Marketing, Trưởng nhóm hoặc Quản trị viên mới được thêm người lao động.")
 
 
 def list_intake_campaigns(actor: str | None = None) -> dict:
-	"""Active KCN campaigns / factory job orders selectable when adding or consulting workers."""
+	"""Active KCN campaigns / factory job orders optionally selectable when adding or consulting workers."""
 	_assert_intake_actor(actor)
-	default_camp = ensure_self_sourced_default_campaign()
+	default_camp = frappe.db.get_value("CSKH Campaign", {"code": SELF_SOURCED_CAMPAIGN_CODE}, "name")
 
 	fields = ["name", "code", "title", "description", "status"]
 	for opt_col in (
@@ -359,12 +361,10 @@ def _apply_lead_profile_fields(lead_name: str, cleaned: dict, *, overwrite_exist
 		frappe.db.set_value("CRM Lead", lead_name, lead_updates, update_modified=True)
 
 
-def _resolve_target_campaign(campaign: str | None) -> dict:
+def _resolve_target_campaign(campaign: str | None) -> dict | None:
 	camp_val = parse_optional_str(campaign, "Mã chiến dịch/đơn hàng không hợp lệ.")
 	if not camp_val:
-		camp_val = ensure_self_sourced_default_campaign()
-	if not camp_val:
-		raise NotFound("Chưa tìm thấy chiến dịch mặc định cho nguồn tự khai thác.")
+		return None
 
 	cols = ["name", "code", "title", "status"]
 	for opt in ("factory_name", "industrial_zone", "target_workdays", "allow_self_sourced"):
@@ -395,6 +395,9 @@ def add_self_sourced_worker(
 	full_name: str | None = None,
 	campaign: str | None = None,
 	acquisition_channel: str | None = None,
+	source_group: str | None = None,
+	source_detail: str | None = None,
+	lead_source: str | None = None,
 	birth_year=None,
 	gender: str | None = None,
 	current_area: str | None = None,
@@ -423,6 +426,23 @@ def add_self_sourced_worker(
 			"Số điện thoại không đúng chuẩn di động Việt Nam (10 số bắt đầu bằng 03, 05, 07, 08, 09)."
 		) from exc
 
+	raw_detail_input = (
+		parse_optional_str(source_detail, "Tên nguồn khai thác không hợp lệ.")
+		or parse_optional_str(lead_source, "Tên nguồn khai thác không hợp lệ.")
+		or parse_optional_str(acquisition_channel, "Nguồn khai thác không hợp lệ.")
+	)
+	raw_group_input = parse_optional_str(source_group, "Nhóm nguồn báo cáo không hợp lệ.")
+	source_binding = lead_sources.resolve_source_binding(
+		raw_source_group=raw_group_input,
+		raw_source_detail=raw_detail_input,
+		default_group="self_sourced",
+		fallback_detail_if_empty="Tự khai thác",
+		strict_group=bool(raw_group_input),
+	)
+	eff_source_group = str(source_binding["source_group"])
+	eff_source_detail = str(source_binding["source_detail"])
+	eff_lead_source_link = source_binding["lead_source_link"]
+
 	cleaned = _clean_profile_inputs(
 		full_name=full_name,
 		birth_year=birth_year,
@@ -431,15 +451,17 @@ def add_self_sourced_worker(
 		id_card_status=id_card_status,
 		worker_tags=worker_tags,
 		zalo_phone=zalo_phone,
-		acquisition_channel=acquisition_channel,
+		acquisition_channel=eff_source_detail,
 		target_factory=target_factory,
 		target_industrial_zone=target_industrial_zone,
 	)
+	cleaned["acquisition_channel"] = eff_source_detail
 	camp_doc = _resolve_target_campaign(campaign)
-	camp_name = str(camp_doc.name)
-	target_days = max(cint(camp_doc.get("target_workdays") or 8), 8)
-	eff_factory = cleaned["target_factory"] or (camp_doc.get("factory_name") or "")
-	eff_iz = cleaned["target_industrial_zone"] or (camp_doc.get("industrial_zone") or "")
+	camp_name = str(camp_doc.name) if camp_doc else None
+	camp_title = str(camp_doc.get("title") or camp_name) if camp_doc else ""
+	target_days = max(cint(camp_doc.get("target_workdays") or 8), 8) if camp_doc else 8
+	eff_factory = cleaned["target_factory"] or (camp_doc.get("factory_name") or "" if camp_doc else "")
+	eff_iz = cleaned["target_industrial_zone"] or (camp_doc.get("industrial_zone") or "" if camp_doc else "")
 
 	savepoint = f"cskh_intake_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(savepoint)
@@ -457,12 +479,14 @@ def add_self_sourced_worker(
 				"mobile_no": normalized,
 				"status": "New",
 			}
+			if eff_lead_source_link:
+				lead_payload["source"] = eff_lead_source_link
 			if frappe.db.has_column("CRM Lead", "cskh_is_placeholder_name"):
 				lead_payload["cskh_is_placeholder_name"] = 0 if cleaned["full_name"] else 1
 			for opt_col, opt_val in (
 				("cskh_raw_phone_initial", str(raw_phone).strip()[:64]),
-				("cskh_initial_source_group", "self_sourced"),
-				("cskh_initial_source_detail", cleaned["acquisition_channel"]),
+				("cskh_initial_source_group", eff_source_group),
+				("cskh_initial_source_detail", eff_source_detail),
 				("cskh_lifecycle_state", "active_care"),
 			):
 				if frappe.db.has_column("CRM Lead", opt_col):
@@ -560,11 +584,15 @@ def add_self_sourced_worker(
 			)
 
 		has_cycle_col = frappe.db.has_column("CSKH Work Item", "cycle_number")
-		existing_pair_wi = frappe.db.get_value(
-			"CSKH Work Item",
-			{"campaign": camp_name, "lead": lead_name},
-			["name", "status", "revision"],
-			as_dict=True,
+		existing_pair_wi = (
+			frappe.db.get_value(
+				"CSKH Work Item",
+				{"campaign": camp_name, "lead": lead_name},
+				["name", "status", "revision"],
+				as_dict=True,
+			)
+			if camp_name
+			else None
 		)
 		if existing_pair_wi and not has_cycle_col:
 			wi_name = str(existing_pair_wi.name)
@@ -583,7 +611,8 @@ def add_self_sourced_worker(
 			}
 			for col, val in (
 				("source_type", "self_sourced"),
-				("acquisition_channel", cleaned["acquisition_channel"]),
+				("acquisition_channel", eff_source_detail),
+				("cycle_source_group", eff_source_group),
 				("target_factory", eff_factory or None),
 				("target_industrial_zone", eff_iz or None),
 				("worker_stage", "new_contact"),
@@ -620,8 +649,8 @@ def add_self_sourced_worker(
 			}
 			for col, val in (
 				("source_type", "self_sourced"),
-				("acquisition_channel", cleaned["acquisition_channel"]),
-				("cycle_source_group", "self_sourced"),
+				("acquisition_channel", eff_source_detail),
+				("cycle_source_group", eff_source_group),
 				("cycle_number", next_cycle_num),
 				("active_lead_lock", lead_name),
 				("previous_work_item", prev_wi_name),
@@ -639,6 +668,8 @@ def add_self_sourced_worker(
 			wi_doc = frappe.get_doc(wi_doc_payload)
 			wi_doc.insert(ignore_permissions=True)
 			wi_name = str(wi_doc.name)
+			if frappe.db.has_column("CSKH Work Item", "owner"):
+				frappe.db.set_value("CSKH Work Item", wi_name, "owner", actor, update_modified=False)
 			hist_action = "assign"
 			pub_reason = ownership.public_history_reason("assign")
 
@@ -706,7 +737,10 @@ def add_self_sourced_worker(
 		"lead": lead_name,
 		"display_name": display_name,
 		"campaign": camp_name,
-		"campaign_title": camp_doc.get("title") or camp_name,
+		"campaign_title": camp_title,
+		"source_group": eff_source_group,
+		"source_detail": eff_source_detail,
+		"lead_source": eff_lead_source_link,
 		"target_factory": eff_factory,
 		"target_industrial_zone": eff_iz,
 		"normalized_phone": normalized,
@@ -725,6 +759,9 @@ def bulk_add_self_sourced_workers(
 	lines_text: str | None,
 	campaign: str | None = None,
 	acquisition_channel: str | None = None,
+	source_group: str | None = None,
+	source_detail: str | None = None,
+	lead_source: str | None = None,
 	request_id: str | None = None,
 	actor: str | None = None,
 ) -> dict:
@@ -742,6 +779,19 @@ def bulk_add_self_sourced_workers(
 		or f"bulk-{frappe.generate_hash(length=10)}"
 	)
 	camp_doc = _resolve_target_campaign(campaign)
+	camp_name = str(camp_doc.name) if camp_doc else None
+	camp_title = str(camp_doc.get("title") or camp_name) if camp_doc else ""
+	source_binding = lead_sources.resolve_source_binding(
+		raw_source_group=parse_optional_str(source_group, "Nhóm nguồn báo cáo không hợp lệ."),
+		raw_source_detail=(
+			parse_optional_str(source_detail, "Tên nguồn khai thác không hợp lệ.")
+			or parse_optional_str(lead_source, "Tên nguồn khai thác không hợp lệ.")
+			or parse_optional_str(acquisition_channel, "Nguồn khai thác không hợp lệ.")
+		),
+		default_group="self_sourced",
+		fallback_detail_if_empty="Tự khai thác",
+		strict_group=bool(source_group),
+	)
 
 	counts = {
 		"total": len(lines),
@@ -770,8 +820,11 @@ def bulk_add_self_sourced_workers(
 			res = add_self_sourced_worker(
 				phone=phone_part,
 				full_name=name_part or None,
-				campaign=camp_doc.name,
+				campaign=camp_name,
 				acquisition_channel=acquisition_channel,
+				source_group=source_group,
+				source_detail=source_detail,
+				lead_source=lead_source,
 				birth_year=year_part,
 				worker_tags=notes_part or None,
 				request_id=f"{base_req}:L{idx}",
@@ -826,8 +879,10 @@ def bulk_add_self_sourced_workers(
 			)
 
 	return {
-		"campaign": camp_doc.name,
-		"campaign_title": camp_doc.get("title") or camp_doc.name,
+		"campaign": camp_name,
+		"campaign_title": camp_title,
+		"source_group": str(source_binding["source_group"]),
+		"source_detail": str(source_binding["source_detail"]),
 		"counts": counts,
 		"protected_count": counts["claimed"],
 		"already_mine_count": counts["already_owned_by_me"],

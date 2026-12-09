@@ -458,5 +458,37 @@
   "owner": "Administrator",
   "print_hide": 1,
   "no_copy": 1
+ },
+ {
+  "description": "Ánh xạ nguồn khai thác chi tiết vào nhóm nguồn báo cáo chuẩn (§4.4).",
+  "doctype": "Custom Field",
+  "dt": "CRM Lead Source",
+  "fieldname": "cskh_source_group",
+  "fieldtype": "Select",
+  "options": "\nfacebook_ads\ntiktok_ads\nctv_referral\nresigned_recare\nself_sourced\nother",
+  "insert_after": "source_name",
+  "label": "CSKH Reporting Source Group",
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "name": "CRM Lead Source-cskh_source_group",
+  "owner": "Administrator",
+  "no_copy": 1
+ },
+ {
+  "description": "Khóa chuẩn hóa không phân biệt hoa/thường và khoảng trắng thừa để chống trùng tên nguồn khai thác đồng thời.",
+  "doctype": "Custom Field",
+  "dt": "CRM Lead Source",
+  "fieldname": "cskh_normalized_name_key",
+  "fieldtype": "Data",
+  "insert_after": "cskh_source_group",
+  "label": "CSKH Normalized Source Key",
+  "unique": 1,
+  "read_only": 1,
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "name": "CRM Lead Source-cskh_normalized_name_key",
+  "owner": "Administrator",
+  "print_hide": 1,
+  "no_copy": 1
  }
 ]

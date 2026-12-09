@@ -132,12 +132,21 @@ class TestP2PermissionsAndGenericApiGuards(P2TestCase):
 		with self.assertRaises(Forbidden):
 			workflow_api.list_attempts(work_item=wi_a)
 
-		# 4. `BOD Viewer` gets 0-PII `progress_summary`, blocked on detail/list PII surfaces (`SEC2-09`)
+		# 4. `BOD Viewer` gets 0-PII anonymized `progress_summary`, blocked on detail/list PII surfaces (`SEC2-09`, `M4-03-RESIDUAL-B1`)
 		frappe.set_user(self.bod_user)
 		bod_sum = workflow_api.progress_summary()
+		self.assertFalse(bod_sum["allow_pii"])
+		self.assertTrue(bod_sum["pii_redacted"])
+		for row in bod_sum["per_user"]:
+			self.assertTrue(row["is_anonymized"])
+			self.assertIsNone(row["team"])
 		serialized_bod = json.dumps(bod_sum, ensure_ascii=False, default=str)
 		self.assertIsNone(PHONE_RE.search(serialized_bod))
 		self.assertNotIn(lead_a, serialized_bod)
+		self.assertNotIn(self.staff_a, serialized_bod)
+		self.assertNotIn(self.staff_c, serialized_bod)
+		self.assertNotIn(self.team_a, serialized_bod)
+		self.assertNotIn("@", serialized_bod)
 		self.assertNotIn("Ghi chú riêng Team A", serialized_bod)
 
 		for blocked_fn in (
@@ -146,16 +155,28 @@ class TestP2PermissionsAndGenericApiGuards(P2TestCase):
 			lambda: workflow_api.list_attempts(work_item=wi_a),
 			lambda: workflow_api.list_followups(),
 			lambda: workflow_api.list_corrections(),
+			lambda: workflow_api.reconcile(),
 		):
 			with self.assertRaises(Forbidden):
 				blocked_fn()
 		with self.assertRaises(frappe.PermissionError):
 			frappe.get_list("CSKH Contact Attempt", pluck="name")
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH Work Item", pluck="name")
+		with self.assertRaises(frappe.PermissionError):
+			frappe.get_list("CSKH Assignment History", pluck="name")
 
-		# 5. `CRM Admin` reads both teams and settings
+		# S3: Leader & Staff are also denied `workflow.reconcile`; only CRM Admin / System allowed
+		for non_admin_u in (self.leader_a, self.staff_a):
+			frappe.set_user(non_admin_u)
+			with self.assertRaises(Forbidden):
+				workflow_api.reconcile()
+
+		# 5. `CRM Admin` reads both teams, settings & reconcile (scoped to test campaign so shared-site runs stay isolated)
 		frappe.set_user(self.admin_user)
 		adm_q = workflow_api.list_work_items(campaign=self.camp_a)
 		self.assertEqual(adm_q["total"], 1)
+		self.assertTrue(workflow_api.reconcile(campaign=self.camp_a)["ok"])
 		self.assertGreaterEqual(settings_api.list_outcomes()["total"], 12)
 		frappe.set_user("Administrator")
 
@@ -507,9 +528,13 @@ class TestP2AntiSpoofingSanitizationBackdateAndSummary(P2TestCase):
 			actor=self.staff_b,
 		)
 
+		from crm_cskh.services import bod_anonymizer
+
 		self.assertEqual(frappe.db.count("CSKH Contact Attempt", {"campaign": camp}), 15)
 		summary = read_model.progress_summary(campaign=camp, actor=self.bod_user)
 		cards = summary["cards"]
+		self.assertFalse(summary["allow_pii"])
+		self.assertTrue(summary["pii_redacted"])
 
 		# Total 10 Work Items: 3 `assigned` (wis_a[4], wis_a[5], wis_b[3]), 3 `in_progress` (wis_a[0], wis_a[3], wis_a[1]), 1 `on_hold` (wis_b[1]), 3 `closed` (wis_a[2], wis_b[0], wis_b[2])
 		self.assertEqual(cards["assigned"], 3)
@@ -525,9 +550,29 @@ class TestP2AntiSpoofingSanitizationBackdateAndSummary(P2TestCase):
 		self.assertEqual(cards["open_followups"], 1)
 		self.assertEqual(cards["dnc_leads"], 1)
 
-		# Per-user attribution: `performed_by` credits Staff A with 7 effective attempts and Staff B with 7 effective attempts (no double count!)
+		# Per-user attribution (BOD receives anonymized CSKH-XXXXXXXX codes with `team=None`, zero raw emails)
+		code_a, label_a = bod_anonymizer.anonymize_staff_identity(self.staff_a)
+		code_b, label_b = bod_anonymizer.anonymize_staff_identity(self.staff_b)
 		per_user = {row["user"]: row for row in summary["per_user"]}
-		self.assertEqual(per_user[self.staff_a]["effective_attempts"], 7)
-		self.assertEqual(per_user[self.staff_b]["effective_attempts"], 7)
+		self.assertEqual(per_user[code_a]["effective_attempts"], 7)
+		self.assertEqual(per_user[code_a]["display_name"], label_a)
+		self.assertTrue(per_user[code_a]["is_anonymized"])
+		self.assertIsNone(per_user[code_a]["team"])
+		self.assertEqual(per_user[code_b]["effective_attempts"], 7)
+		self.assertEqual(per_user[code_b]["display_name"], label_b)
+		self.assertTrue(per_user[code_b]["is_anonymized"])
+		self.assertIsNone(per_user[code_b]["team"])
 		self.assertEqual(sum(r["effective_attempts"] for r in summary["per_user"]), 14)
+		bod_summary_json = json.dumps(summary, ensure_ascii=False, default=str)
+		self.assertNotIn(self.staff_a, bod_summary_json)
+		self.assertNotIn(self.staff_b, bod_summary_json)
+		self.assertNotIn(self.team_a, bod_summary_json)
+		self.assertNotIn("@", bod_summary_json)
+
+		# Admin preserves raw staff identifiers and identical per-user counts
+		admin_summary = read_model.progress_summary(campaign=camp, actor=self.admin_user)
+		self.assertTrue(admin_summary["allow_pii"])
+		admin_per_user = {row["user"]: row for row in admin_summary["per_user"]}
+		self.assertEqual(admin_per_user[self.staff_a]["effective_attempts"], 7)
+		self.assertEqual(admin_per_user[self.staff_b]["effective_attempts"], 7)
 		self.assertTrue(read_model.reconcile_p2_invariants(camp)["ok"])

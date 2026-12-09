@@ -1120,9 +1120,20 @@
 			class: 'cskh-input',
 			id: 'wi-recare-cycle-source',
 			type: 'text',
+			list: 'wi-recare-sources-datalist',
 			value: 'Chăm sóc lại',
 			placeholder: cskh.t('Cycle source'),
 		})
+		const recareSourcesList = cskh.el('datalist', { id: 'wi-recare-sources-datalist' })
+		if (window.cskhP2Api && cskhP2Api.loadSourceCatalogSafe) {
+			cskhP2Api.loadSourceCatalogSafe().then(function (cat) {
+				cskh.clear(recareSourcesList)
+				;((cat && cat.items) || []).forEach(function (src) {
+					if (!src || !src.source_name) return
+					recareSourcesList.appendChild(cskh.el('option', { value: src.source_name }))
+				})
+			})
+		}
 
 		async function fireLifecycle(actionType, extraPayload) {
 			cskh.clear(alertBox)
@@ -1374,6 +1385,7 @@
 						cskh.el('label', { class: 'cskh-field' }, [
 							cskh.el('span', { text: cskh.t('Cycle source') + ' (đợt mới)' }),
 							recareSourceInput,
+							recareSourcesList,
 						]),
 					]),
 					cskh.el('div', { class: 'cskh-actions', style: 'margin-top: 8px;' }, [
@@ -1394,8 +1406,11 @@
 							class: 'cskh-btn is-primary is-small',
 							text: cskh.t('Open re-care cycle'),
 							onclick: function () {
+								const srcVal = recareSourceInput.value.trim() || 'Chăm sóc lại'
 								fireLifecycle('reopen_new_cycle', {
-									cycle_source: recareSourceInput.value.trim() || 'Chăm sóc lại',
+									cycle_source: srcVal,
+									source_detail: srcVal,
+									lead_source: srcVal,
 									note: leaveReasonInput.value.trim() || 'Mở đợt chăm sóc lại',
 								})
 							},
@@ -1405,8 +1420,11 @@
 							class: 'cskh-btn is-small',
 							text: cskh.t('Switch receiving unit'),
 							onclick: function () {
+								const srcVal = recareSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận'
 								fireLifecycle('switch_factory_new_cycle', {
-									cycle_source: recareSourceInput.value.trim() || 'Đổi đơn vị tiếp nhận',
+									cycle_source: srcVal,
+									source_detail: srcVal,
+									lead_source: srcVal,
 									note:
 										leaveReasonInput.value.trim() ||
 										'Đổi đơn vị tiếp nhận' +

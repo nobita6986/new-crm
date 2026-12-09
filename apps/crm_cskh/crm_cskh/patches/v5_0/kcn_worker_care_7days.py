@@ -83,6 +83,5 @@ def execute():
 	ensure_p2_custom_fields()
 	ensure_p2_indexes()
 	ensure_p2_seeds()
-	ensure_self_sourced_default_campaign()
 	backfill_worker_stages()
 	frappe.clear_cache()
