@@ -1,7 +1,7 @@
 # .github/workflows/p4-nt06-nt20-nt21-marketing-ci.yml
 #
 # Isolated GitHub Actions workflow for CRM Marketing acceptance gates running on the
-# candidate immutable GHCR image (`@sha256:8ea99db7...`, source `df837d946be336c86f14e812a1a4c001f178fb99`).
+# candidate immutable GHCR image (`@sha256:359fc143...`, source `ef049fa15f513d4040aa8cb2527d6168b0df40a7`).
 #
 # Security & isolation properties:
 #   - Trigger `push` strictly scoped to `codex/p4-marketing-ci-p2-fixture` + `workflow_dispatch`.
@@ -10,7 +10,7 @@
 #   - Only `deploy/dev` CI probe scripts are mounted `:ro` at `/ci-probes` on `backend` where probes execute.
 #   - Every container runtime digest (`docker inspect`) & baked build-manifest is recorded + SHA256SUMS hashed and sanitized.
 
-name: "P4 Marketing CI — Candidate 8ea99db7 (Unit, NT06, NT20, NT21)"
+name: "P4 Marketing CI — Candidate 359fc143 (Unit, NT06, NT20, NT21)"
 
 on:
   push:
@@ -22,12 +22,12 @@ on:
         description: "Pinned immutable GHCR @sha256 image digest"
         required: false
         type: string
-        default: "ghcr.io/nobita6986/crm-cskh@sha256:8ea99db70038f63f9e9eceeaa859210aee5dea564c09dc052fc912a08948ab38"
+        default: "ghcr.io/nobita6986/crm-cskh@sha256:359fc14381a18f4253bd8215cbad6ad564349f6ce3b605a44529cdf74db84477"
       app_commit_sha:
         description: "Pinned candidate source commit SHA"
         required: false
         type: string
-        default: "df837d946be336c86f14e812a1a4c001f178fb99"
+        default: "ef049fa15f513d4040aa8cb2527d6168b0df40a7"
 
 permissions:
   contents: read
@@ -37,11 +37,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PINNED_APP_IMAGE: "ghcr.io/nobita6986/crm-cskh@sha256:8ea99db70038f63f9e9eceeaa859210aee5dea564c09dc052fc912a08948ab38"
-  PINNED_OCI_CONFIG_DIGEST: "sha256:0ea79d42bbe99d934d094f3aaf16300e7242dbd0f21a10833593cf6240c4a6df"
-  PINNED_APP_SHA: "df837d946be336c86f14e812a1a4c001f178fb99"
-  PINNED_APPS_TREE_SHA: "2f9fa826417b8221cd85da091b78fcbb6f98d0cf"
-  PINNED_CSKH_TREE_SHA: "1b132fe3485c52d2d850041e21c7c8933aa13625"
+  PINNED_APP_IMAGE: "ghcr.io/nobita6986/crm-cskh@sha256:359fc14381a18f4253bd8215cbad6ad564349f6ce3b605a44529cdf74db84477"
+  PINNED_OCI_CONFIG_DIGEST: "sha256:ae318711dabb311026039ab60066d9569f204b823dedecad3d3a0f27ba99406c"
+  PINNED_APP_SHA: "ef049fa15f513d4040aa8cb2527d6168b0df40a7"
+  PINNED_APPS_TREE_SHA: "3a6e2df38bc4a09209e9b39a23a046a9f9c60d6c"
+  PINNED_CSKH_TREE_SHA: "3f995cc44522ec0e7620fa16d084c12d207f22c1"
   MARIADB_IMAGE: "mariadb:11.8@sha256:f16d7a344413e519dff518f27bdb221388f84b0d274c97c4fb5f2cb0dc1b34fa"
   REDIS_IMAGE: "redis:8.6-alpine@sha256:ac2da09bc822f325a9f68f533120b86fa39c1b8db46b3aa7c1bbea7fdfd4fcba"
 
@@ -193,16 +193,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: "marketing-ci-gate-8ea99db7-${{ github.run_id }}"
+          name: "marketing-ci-gate-359fc143-${{ github.run_id }}"
           path: "${{ runner.temp }}/mkt-gate-evidence/"
           if-no-files-found: error
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # JOB 1: Full test_marketing_crm_plan suite (36 tests) inside @sha256:8ea99db7
+  # JOB 1: Full test_marketing_crm_plan suite (37 tests) inside @sha256:359fc143
   # ---------------------------------------------------------------------------
   marketing-plan-unittest:
-    name: "Unit — Full test_marketing_crm_plan (36 tests) on 8ea99db7"
+    name: "Unit — Full test_marketing_crm_plan (37 tests) on 359fc143"
     needs: verify-tree-sha
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -278,7 +278,7 @@ jobs:
           elapsed_s = float(m.group(2)) if m else 0.0
           has_ok = bool(re.search(r"(?m)^OK\s*$", log_txt))
           has_skip = "skipped=" in log_txt
-          passed = (rc == 0 and ran_count >= 36 and has_ok and not has_skip)
+          passed = (rc == 0 and ran_count >= 37 and has_ok and not has_skip)
           summary = {
               "module": "crm_cskh.tests.test_marketing_crm_plan",
               "rc": rc,
@@ -316,7 +316,7 @@ jobs:
         if: always() && steps.sanitize_mkt_plan.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: "marketing-plan-evidence-8ea99db7-${{ github.run_id }}"
+          name: "marketing-plan-evidence-359fc143-${{ github.run_id }}"
           path: "${{ runner.temp }}/mkt-plan-evidence/"
           if-no-files-found: error
           retention-days: 14
@@ -343,7 +343,7 @@ jobs:
   # JOB 2: NT06 — Concurrent confirm replay + two-batch overlapping-phone race
   # ---------------------------------------------------------------------------
   nt06-concurrent-import:
-    name: "NT06 — Concurrent import replay & overlapping-phone race on 8ea99db7"
+    name: "NT06 — Concurrent import replay & overlapping-phone race on 359fc143"
     needs: verify-tree-sha
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -411,7 +411,7 @@ jobs:
             --expected-cskh-tree "$PINNED_CSKH_TREE_SHA" \
             --out "$RUNNER_TEMP/nt06-evidence/runtime-image-digest.json"
 
-      - name: "Create clean site, seed synthetic data & migrate x2 on 8ea99db7"
+      - name: "Create clean site, seed synthetic data & migrate x2 on 359fc143"
         id: seed
         if: steps.stack_up.outcome == 'success'
         shell: bash
@@ -494,7 +494,7 @@ jobs:
         if: always() && steps.sanitize_nt06.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: "nt06-evidence-8ea99db7-${{ github.run_id }}"
+          name: "nt06-evidence-359fc143-${{ github.run_id }}"
           path: "${{ runner.temp }}/nt06-evidence/"
           if-no-files-found: error
           retention-days: 14
@@ -534,7 +534,7 @@ jobs:
   # JOB 3: NT20 — 100k/1M/20-session load across 5 Marketing APIs + Scheduler/RQ
   # ---------------------------------------------------------------------------
   nt20-performance:
-    name: "NT20 — 100k/1M/20-session load (5 Marketing APIs) + Scheduler/RQ on 8ea99db7"
+    name: "NT20 — 100k/1M/20-session load (5 Marketing APIs) + Scheduler/RQ on 359fc143"
     needs: verify-tree-sha
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -904,7 +904,7 @@ jobs:
         if: always() && steps.sanitize_nt20.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: "nt20-evidence-8ea99db7-${{ github.run_id }}"
+          name: "nt20-evidence-359fc143-${{ github.run_id }}"
           path: "${{ runner.temp }}/nt20-evidence/"
           if-no-files-found: error
           retention-days: 14
@@ -950,7 +950,7 @@ jobs:
   # JOB 4: NT21 — Backup with files -> restore -> migrate x2 -> 23 DocTypes & RBAC
   # ---------------------------------------------------------------------------
   nt21-backup-restore:
-    name: "NT21 — Backup + files, restore, migrate x2, 23 DocTypes & RBAC on 8ea99db7"
+    name: "NT21 — Backup + files, restore, migrate x2, 23 DocTypes & RBAC on 359fc143"
     needs: verify-tree-sha
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -1269,7 +1269,7 @@ jobs:
         if: always() && steps.sanitize_nt21.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: "nt21-evidence-8ea99db7-${{ github.run_id }}"
+          name: "nt21-evidence-359fc143-${{ github.run_id }}"
           path: "${{ runner.temp }}/nt21-evidence/"
           if-no-files-found: error
           retention-days: 14

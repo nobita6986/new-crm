@@ -162,6 +162,7 @@ class MarketingFilterSpec:
 	allow_pii: bool
 	allowed_users: set[str] | None  # None means company-wide (`system` or `bod`)
 	staff_display: str | None = None  # Anonymized code (`CSKH-XXXXXXXX`) for BOD, real user for PII roles
+	team_display: str | None = None  # Safe team code (`TEAM-XXXXXXXX` or opaque node ID) for BOD
 
 
 def _resolve_reporting_actor(actor: str | None = None) -> tuple[str, str, bool, set[str] | None]:
@@ -276,12 +277,19 @@ def build_filter_spec(
 	comp_val = parse_optional_str(receiving_company, "Tham số công ty tiếp nhận không hợp lệ.")
 	iz_val = parse_optional_str(industrial_zone, "Tham số khu công nghiệp không hợp lệ.")
 
+	bod_anon = bool(not allow_pii or role_profile == "bod")
+	team_display_val: str | None = team_val
 	eff_allowed = set(allowed_users) if allowed_users is not None else None
 	if team_val:
-		if frappe.db.table_exists("CRM Sales Hierarchy") and frappe.db.exists(
-			"CRM Sales Hierarchy", team_val
+		lookup_team_val: str | None = team_val
+		if bod_anon:
+			lookup_team_val, team_display_val = bod_anonymizer.resolve_bod_team_filter(team_val)
+		if (
+			lookup_team_val
+			and frappe.db.table_exists("CRM Sales Hierarchy")
+			and frappe.db.exists("CRM Sales Hierarchy", lookup_team_val)
 		):
-			bounds = frappe.db.get_value("CRM Sales Hierarchy", team_val, ["lft", "rgt"], as_dict=True)
+			bounds = frappe.db.get_value("CRM Sales Hierarchy", lookup_team_val, ["lft", "rgt"], as_dict=True)
 			if bounds:
 				h_rows = frappe.db.sql(
 					"""
@@ -298,6 +306,7 @@ def build_filter_spec(
 		else:
 			team_member_set = set()
 		eff_allowed = team_member_set if eff_allowed is None else (eff_allowed & team_member_set)
+		team_val = lookup_team_val
 
 	staff_display_val: str | None = staff_val
 	if role_profile == "self":
@@ -306,7 +315,7 @@ def build_filter_spec(
 		staff_val = user
 		staff_display_val = user
 		eff_allowed = {user}
-	elif not allow_pii or role_profile == "bod":
+	elif bod_anon:
 		if staff_val:
 			staff_display_val = bod_anonymizer.normalize_anonymous_staff_code(staff_val)
 			matched_bod_users = bod_anonymizer.resolve_bod_staff_users(staff_display_val)
@@ -347,6 +356,7 @@ def build_filter_spec(
 		allow_pii=allow_pii,
 		allowed_users=eff_allowed,
 		staff_display=staff_display_val,
+		team_display=team_display_val,
 	)
 
 
@@ -382,12 +392,13 @@ def _with_staff_override(
 
 
 def _filter_echo(spec: MarketingFilterSpec) -> dict[str, object]:
+	bod_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
 	return {
 		"date_from": spec.date_from.isoformat(),
 		"date_to": spec.date_to.isoformat(),
 		"as_of": spec.as_of_dt.isoformat(sep=" "),
-		"team": spec.team,
-		"staff": spec.staff_display if (not spec.allow_pii or spec.role_profile == "bod") else spec.staff,
+		"team": spec.team_display if bod_anon else spec.team,
+		"staff": spec.staff_display if bod_anon else spec.staff,
 		"cycle_source_group": spec.cycle_source_group,
 		"cycle_source_detail": spec.cycle_source_detail,
 		"initial_source_group": spec.initial_source_group,
@@ -1759,6 +1770,7 @@ def _load_user_full_names(users: Iterable[str]) -> dict[str, str]:
 
 def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) -> dict[str, object]:
 	"""Populate UI dropdown/datalist options via lightweight index-backed `SELECT DISTINCT` queries."""
+	bod_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
 	opt_teams: list[dict[str, str]] = []
 	if frappe.db.table_exists("CRM Sales Hierarchy"):
 		t_clauses = ["coalesce(`is_group`, 0) = 1"]
@@ -1772,6 +1784,7 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 				t_clauses.append("1=0")
 		elif spec.role_profile == "self":
 			t_clauses.append("1=0")
+		bod_blocked_team_tokens = bod_anonymizer.bod_hierarchy_user_tokens() if bod_anon else set()
 		for hr in (
 			frappe.db.sql(
 				f"select `name`, `full_name` from `tabCRM Sales Hierarchy` where {' and '.join(t_clauses)} order by `name` asc",
@@ -1780,17 +1793,25 @@ def _query_filter_options_sql(spec: MarketingFilterSpec, extra_staff: set[str]) 
 			)
 			or []
 		):
-			raw_team_lbl = str(hr.get("full_name") or hr["name"])
-			if (not spec.allow_pii or spec.role_profile == "bod") and "@" in raw_team_lbl:
-				raw_team_lbl = str(hr["name"])
-			opt_teams.append({"team": str(hr["name"]), "label": raw_team_lbl})
+			node_name = str(hr["name"])
+			raw_team_lbl = str(hr.get("full_name") or node_name)
+			if bod_anon:
+				safe_team_val, safe_team_lbl = bod_anonymizer.bod_safe_team_option(
+					node_name,
+					raw_team_lbl,
+					blocked_tokens=bod_blocked_team_tokens,
+				)
+				opt_teams.append({"team": safe_team_val, "label": safe_team_lbl})
+			else:
+				opt_teams.append({"team": node_name, "label": raw_team_lbl})
+		if bod_anon:
+			opt_teams.sort(key=lambda t: (t["team"], t["label"]))
 
 	opt_staff_set: set[str] = set(extra_staff)
 	opt_sources: set[str] = set()
 	opt_referrers: set[str] = set()
 	opt_companies: set[str] = set()
 	opt_camps_map: dict[str, str] = {}
-	bod_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
 
 	if frappe.db.table_exists("CSKH Campaign"):
 		for cp in (
@@ -3828,9 +3849,9 @@ def export_marketing_excel(
 	sheet_specs: list[tuple[str, list[str], Iterable[list[list[object]]]]] = []
 	includes_pii = 0
 	report_type_val = "marketing_cskh_overview"
-	staff_filter_arg = (
-		spec.staff_display if (not spec.allow_pii or spec.role_profile == "bod") else spec.staff
-	)
+	bod_export_anon = bool(not spec.allow_pii or spec.role_profile == "bod")
+	staff_filter_arg = spec.staff_display if bod_export_anon else spec.staff
+	team_filter_arg = spec.team_display if bod_export_anon else spec.team
 	staff_row_display: str | None = None
 
 	if target == "overview_per_cskh":
@@ -3838,7 +3859,7 @@ def export_marketing_excel(
 			date_from=spec.date_from.isoformat(),
 			date_to=spec.date_to.isoformat(),
 			as_of=spec.as_of_dt.isoformat(sep=" "),
-			team=spec.team,
+			team=team_filter_arg,
 			staff=staff_filter_arg,
 			cycle_source_group=spec.cycle_source_group,
 			cycle_source_detail=spec.cycle_source_detail,
@@ -3956,7 +3977,7 @@ def export_marketing_excel(
 			date_from=spec.date_from.isoformat(),
 			date_to=spec.date_to.isoformat(),
 			as_of=spec.as_of_dt.isoformat(sep=" "),
-			team=spec.team,
+			team=team_filter_arg,
 			staff=staff_filter_arg,
 			cycle_source_group=spec.cycle_source_group,
 			cycle_source_detail=spec.cycle_source_detail,
@@ -4106,7 +4127,7 @@ def export_marketing_excel(
 				"from_date": spec.date_from,
 				"to_date": spec.date_to,
 				"scope_type": scope_type,
-				"scope_id": staff_filter_arg or spec.team or "",
+				"scope_id": staff_filter_arg or team_filter_arg or "",
 				"campaign_filter": spec.campaign or "",
 				"metric_code": metric_key or target,
 				"export_format": MARKETING_EXPORT_FORMAT,

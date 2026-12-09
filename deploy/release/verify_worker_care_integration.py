@@ -3922,7 +3922,7 @@ def run_phase_b_and_c_reconcile_and_browser(
                         code = str(r_got["staff_user"])
                         assert r_got.get("is_anonymized") is True, (label, r_got)
                         assert (
-                            str(r_got.get("staff_label") or "") == f"Nhân sự {code}"
+                            str(r_got.get("staff_name") or "") == f"Nhân sự {code}"
                         ), (
                             label,
                             r_got,
@@ -3934,6 +3934,22 @@ def run_phase_b_and_c_reconcile_and_browser(
                         f_code = str(fs.get("user") or "")
                         assert BOD_ANON_STAFF_CODE_RE.match(f_code), (label, fs)
                         assert fs.get("is_anonymized") is True, (label, fs)
+                    filter_teams = list(
+                        (v6_api_msg.get("filter_options") or {}).get("teams") or []  # type: ignore[union-attr]
+                    )
+                    assert len(filter_teams) >= 2, (label, filter_teams)
+                    for ft in filter_teams:
+                        ft_val = str(ft.get("team") or "").strip()
+                        ft_lbl = str(ft.get("label") or "").strip()
+                        assert ft_val and ft_lbl, (label, ft)
+                        assert "@" not in ft_val and "@" not in ft_lbl, (label, ft)
+                        for bad_tok in (
+                            *BOD_FORBIDDEN_STAFF_EMAILS,
+                            *BOD_FORBIDDEN_STAFF_NAMES,
+                        ):
+                            assert bad_tok not in ft_val and bad_tok not in ft_lbl, (
+                                f"BOD filter_options.teams leaked {bad_tok!r} [{label}]: {ft!r}"
+                            )
                     bod_api_dump = json.dumps(v6_api_msg, ensure_ascii=False)
                     assert "@" not in bod_api_dump, (
                         f"BOD get_cskh_overview leaked '@' [{label}]"
@@ -4074,6 +4090,79 @@ def run_phase_b_and_c_reconcile_and_browser(
                     f"before_reassign:{actor_key}",
                     anonymized_bod=(actor_key == "bod"),
                 )
+                if actor_key == "bod":
+                    # Verify BOD team filtering works using the sanitized `filter_options.teams` values
+                    # and reconciles 1:1 against MariaDB Team A (`leader_a`) & Team B (`staff_c`) SQL scopes.
+                    bod_team_opts = list(
+                        (
+                            (
+                                v6_api_overviews_before["bod"].get("filter_options")
+                                or {}
+                            ).get(  # type: ignore[union-attr]
+                                "teams"
+                            )
+                            or []
+                        )
+                    )
+                    observed_team_active_pairs: list[tuple[int, int]] = []
+                    for ft_opt in bod_team_opts:
+                        ft_val = str(ft_opt["team"])
+                        st_tm, body_tm = sessions["bod"].get_json(
+                            f"/api/method/crm_cskh.api.marketing_crm.get_cskh_overview"
+                            f"?date_from={v6_d_from}&date_to={v6_d_to}&team={urllib.parse.quote(ft_val, safe='')}"
+                        )
+                        assert st_tm == 200 and isinstance(
+                            body_tm.get("message"), dict
+                        ), (ft_val, st_tm, body_tm)
+                        tm_msg = body_tm["message"]
+                        assert (tm_msg.get("filter_echo") or {}).get(
+                            "team"
+                        ) == ft_val, (ft_val, tm_msg.get("filter_echo"))
+                        tm_dump = json.dumps(tm_msg, ensure_ascii=False)
+                        assert "@" not in tm_dump, (ft_val, tm_dump)
+                        for bad_tok in (
+                            *BOD_FORBIDDEN_STAFF_EMAILS,
+                            *BOD_FORBIDDEN_STAFF_NAMES,
+                        ):
+                            assert bad_tok not in tm_dump, (ft_val, bad_tok)
+                        tm_cards = tm_msg["summary_cards"]
+                        observed_team_active_pairs.append(
+                            (
+                                int(tm_cards["active_cycles_now"]["value"]),
+                                int(tm_cards["cycles_opened_in_period"]["value"]),
+                            )
+                        )
+                    expected_team_active_pairs = sorted(
+                        [
+                            (
+                                int(
+                                    v6_sql_before_reassign["scopes"]["leader_a"][  # type: ignore[index]
+                                        "active_cycles_now"
+                                    ]
+                                ),
+                                int(
+                                    v6_sql_before_reassign["scopes"]["leader_a"][  # type: ignore[index]
+                                        "cycles_opened_in_period"
+                                    ]
+                                ),
+                            ),
+                            (
+                                int(
+                                    v6_sql_before_reassign["scopes"]["staff_c"][  # type: ignore[index]
+                                        "active_cycles_now"
+                                    ]
+                                ),
+                                int(
+                                    v6_sql_before_reassign["scopes"]["staff_c"][  # type: ignore[index]
+                                        "cycles_opened_in_period"
+                                    ]
+                                ),
+                            ),
+                        ]
+                    )
+                    assert (
+                        sorted(observed_team_active_pairs) == expected_team_active_pairs
+                    ), (observed_team_active_pairs, expected_team_active_pairs)
 
             # R4 live Frappe Desk/REST verification on `CSKH Referrer`:
             # pure BOD denied (403) across resource/client/getdoc/reportview while operational roles read (200)
