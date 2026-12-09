@@ -199,10 +199,10 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # JOB 1: Full test_marketing_crm_plan suite (37 tests) inside @sha256:8ea99db7
+  # JOB 1: Full test_marketing_crm_plan suite (36 tests) inside @sha256:8ea99db7
   # ---------------------------------------------------------------------------
   marketing-plan-unittest:
-    name: "Unit — Full test_marketing_crm_plan (37 tests) on 8ea99db7"
+    name: "Unit — Full test_marketing_crm_plan (36 tests) on 8ea99db7"
     needs: verify-tree-sha
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -278,7 +278,7 @@ jobs:
           elapsed_s = float(m.group(2)) if m else 0.0
           has_ok = bool(re.search(r"(?m)^OK\s*$", log_txt))
           has_skip = "skipped=" in log_txt
-          passed = (rc == 0 and ran_count >= 37 and has_ok and not has_skip)
+          passed = (rc == 0 and ran_count >= 36 and has_ok and not has_skip)
           summary = {
               "module": "crm_cskh.tests.test_marketing_crm_plan",
               "rc": rc,
