@@ -3922,7 +3922,7 @@ def run_phase_b_and_c_reconcile_and_browser(
                         code = str(r_got["staff_user"])
                         assert r_got.get("is_anonymized") is True, (label, r_got)
                         assert (
-                            str(r_got.get("staff_label") or "") == f"Nhân sự {code}"
+                            str(r_got.get("staff_name") or "") == f"Nhân sự {code}"
                         ), (
                             label,
                             r_got,

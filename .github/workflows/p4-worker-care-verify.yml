@@ -1,10 +1,10 @@
-name: P4 Worker Care integration, Frappe suites & real Vue browser verification
+name: P4 Worker Care integration, Frappe suites & real Vue browser verification (Pinned 8ea99db7)
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - 'codex/worker-care-marketing'
+      - 'codex/p4-e2e-df837d94'
 
 permissions:
   contents: read
@@ -12,6 +12,13 @@ permissions:
 concurrency:
   group: p4-worker-care-verify-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  PINNED_APP_IMAGE: "ghcr.io/nobita6986/crm-cskh@sha256:8ea99db70038f63f9e9eceeaa859210aee5dea564c09dc052fc912a08948ab38"
+  PINNED_OCI_CONFIG_DIGEST: "sha256:0ea79d42bbe99d934d094f3aaf16300e7242dbd0f21a10833593cf6240c4a6df"
+  PINNED_APP_SHA: "df837d946be336c86f14e812a1a4c001f178fb99"
+  PINNED_APPS_TREE_SHA: "2f9fa826417b8221cd85da091b78fcbb6f98d0cf"
+  PINNED_CSKH_TREE_SHA: "1b132fe3485c52d2d850041e21c7c8933aa13625"
 
 jobs:
   linux-static-and-bootstrap-gate:
@@ -24,6 +31,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install isolated Python tooling
         shell: bash
@@ -36,17 +44,22 @@ jobs:
             cryptography==44.0.2 \
             beautifulsoup4==4.12.3
 
-      - name: Verify workflow isolation, release locks, Ruff lint/format, translations & Linux shell bootstrap
+      - name: Verify pinned candidate tree SHAs, workflow isolation, locks, Ruff, translations & unit gates
         shell: bash
         run: |
           set -euo pipefail
           PY="$RUNNER_TEMP/wc-venv/bin/python"
           RUFF="$RUNNER_TEMP/wc-venv/bin/ruff"
 
+          test "$(git rev-parse HEAD:apps)" = "$PINNED_APPS_TREE_SHA"
+          test "$(git rev-parse HEAD:apps/crm_cskh)" = "$PINNED_CSKH_TREE_SHA"
+          test -z "$(git diff "$PINNED_APP_SHA"..HEAD -- apps/ deploy/images/)"
+
           "$PY" deploy/release/verify_pr_isolation.py \
             --check-workflows \
             --check-runtime-env \
             --check-locks \
+            --git-ref "$PINNED_APP_SHA" \
             --out "$RUNNER_TEMP/wc-static/pr-isolation-audit.json"
 
           "$RUFF" check \
@@ -102,6 +115,24 @@ jobs:
               assert len(res.skipped) == 0, f"{suite_dir} had skipped tests: {res.skipped}"
           PY
 
+      - name: Generate SHA256SUMS for static gate evidence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/wc-static" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          if root.exists():
+              sums = []
+              for p in sorted(root.rglob("*")):
+                  if p.is_file() and p.name != "SHA256SUMS.txt":
+                      sums.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(root).as_posix()}")
+              (root / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+          PY
+
       - name: Upload static & Linux bootstrap evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -112,14 +143,13 @@ jobs:
           retention-days: 14
 
   real-frappe-and-vue-integration:
-    name: Build real image, double-migrate, Frappe suites, DB reconcile & Playwright Vue E2E
+    name: Pull pinned GHCR 8ea99db7, verify OCI/tree SHA, G02, Frappe suites, pure-BOD & R4 Playwright E2E
     needs: [linux-static-and-bootstrap-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      LOOPBACK_REGISTRY_ADDR: 127.0.0.1:15000
-      LOOPBACK_REGISTRY_REPO: 127.0.0.1:15000/cskh/crm-cskh
-      LOOPBACK_REGISTRY_IMAGE: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+    permissions:
+      contents: read
+      packages: read
 
     steps:
       - name: Reclaim unused runner SDK space
@@ -137,13 +167,14 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Prepare tooling & Playwright Chromium on runner host
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p \
-            "$RUNNER_TEMP/wc-evidence/build" \
+            "$RUNNER_TEMP/wc-evidence/pinned-image" \
             "$RUNNER_TEMP/wc-evidence/clean-site" \
             "$RUNNER_TEMP/wc-evidence/integration"
           python3 -m venv "$RUNNER_TEMP/wc-venv"
@@ -154,88 +185,145 @@ jobs:
           "$RUNNER_TEMP/wc-venv/bin/playwright" install --with-deps chromium
           echo "127.0.0.1 worker-care-e2e.localhost worker-care-suites.localhost p4-clean-verify.localhost" | sudo tee -a /etc/hosts
 
-      - name: Start loopback OCI v2 registry
+      - name: Pull pinned GHCR @sha256 image & verify source SHA, tree SHAs, OCI config & baked manifest
+        id: pull_pinned_image
         shell: bash
+        env:
+          GITHUB_ACTOR_PULL: ${{ github.actor }}
+          GITHUB_TOKEN_READONLY: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          REG_CONTAINER="cskh-wc-loopback-registry-${GITHUB_RUN_ID}"
-          docker rm -f "${REG_CONTAINER}" >/dev/null 2>&1 || true
-          docker run -d \
-            --name "${REG_CONTAINER}" \
-            -p "127.0.0.1:15000:5000" \
-            "${LOOPBACK_REGISTRY_IMAGE}"
-          for _ in $(seq 1 30); do
-            if curl -fsS "http://${LOOPBACK_REGISTRY_ADDR}/v2/" >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "ERROR: Loopback registry failed to start" >&2
-          exit 1
+          EVIDENCE="$RUNNER_TEMP/wc-evidence/pinned-image"
+          sh deploy/release/validate_digest_uri.sh "$PINNED_APP_IMAGE"
 
-      - name: Build production Frappe + CRM Vue image (--no-cache) & push @sha256 digest
-        id: build_image
-        shell: bash
-        run: |
-          set -euo pipefail
-          EVIDENCE="$RUNNER_TEMP/wc-evidence"
-          HEAD_SHA="$(git rev-parse HEAD)"
-          TAG="wc-${HEAD_SHA::12}"
+          test "$(git rev-parse HEAD:apps)" = "$PINNED_APPS_TREE_SHA"
+          test "$(git rev-parse HEAD:apps/crm_cskh)" = "$PINNED_CSKH_TREE_SHA"
+          test -z "$(git diff "$PINNED_APP_SHA"..HEAD -- apps/ deploy/images/)"
 
-          PYTHON_BIN="$RUNNER_TEMP/wc-venv/bin/python" \
-          LOCAL_IMAGE_REPO="${LOOPBACK_REGISTRY_REPO}" \
-          REGISTRY_PUSH=true \
-          CSKH_REGISTRY_IMAGE="${LOOPBACK_REGISTRY_REPO}" \
-          bash deploy/images/build-image.sh \
-            --no-cache \
-            --out-dir "$EVIDENCE/build" \
-            --tag "${TAG}"
+          printf '%s\n' "$GITHUB_TOKEN_READONLY" | docker login ghcr.io \
+            --username "$GITHUB_ACTOR_PULL" \
+            --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
-          APP_IMAGE_DIGEST="$(jq -r '.registry_verification.approved_registry_repo_digest' "$EVIDENCE/build/image-inspect-summary.json")"
-          LOCAL_IMAGE_ID="$(jq -r '.local_image_id' "$EVIDENCE/build/image-inspect-summary.json")"
-          sh deploy/release/validate_digest_uri.sh "${APP_IMAGE_DIGEST}"
+          docker pull "$PINNED_APP_IMAGE"
+          docker buildx imagetools inspect --raw "$PINNED_APP_IMAGE" \
+            > "$EVIDENCE/oci-distribution-manifest.json"
+          docker image inspect "$PINNED_APP_IMAGE" \
+            > "$EVIDENCE/docker-image-inspect.json"
+          docker run --rm --pull=never --entrypoint cat "$PINNED_APP_IMAGE" \
+            /home/frappe/frappe-bench/release-metadata/build-manifest.json \
+            > "$EVIDENCE/baked-build-manifest.json"
 
-          docker rmi -f "${LOOPBACK_REGISTRY_REPO}:${TAG}" "${APP_IMAGE_DIGEST}" "${LOCAL_IMAGE_ID}" >/dev/null 2>&1 || true
-          docker pull "${APP_IMAGE_DIGEST}"
+          python3 - "$EVIDENCE" "$(git rev-parse HEAD)" <<'PY'
+          import hashlib, json, os, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
 
-          echo "app_image_digest=${APP_IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+          root = Path(sys.argv[1])
+          harness_head_sha = sys.argv[2]
+          pinned_img = os.environ["PINNED_APP_IMAGE"]
+          expected_manifest_digest = pinned_img.split("@", 1)[1]
+          expected_cfg = os.environ["PINNED_OCI_CONFIG_DIGEST"]
+          expected_src = os.environ["PINNED_APP_SHA"]
+          expected_apps_tree = os.environ["PINNED_APPS_TREE_SHA"]
+          expected_cskh_tree = os.environ["PINNED_CSKH_TREE_SHA"]
+
+          raw_manifest = (root / "oci-distribution-manifest.json").read_bytes()
+          manifest_sha = "sha256:" + hashlib.sha256(raw_manifest).hexdigest()
+          dist_doc = json.loads(raw_manifest.decode("utf-8"))
+          actual_cfg = str((dist_doc.get("config") or {}).get("digest") or "")
+          assert manifest_sha == expected_manifest_digest, (manifest_sha, expected_manifest_digest)
+          assert actual_cfg == expected_cfg, (actual_cfg, expected_cfg)
+
+          inspect_doc = json.loads((root / "docker-image-inspect.json").read_text(encoding="utf-8"))[0]
+          repo_digests = list(inspect_doc.get("RepoDigests") or [])
+          pulled_id = str(inspect_doc.get("Id") or "")
+          assert pinned_img in repo_digests, repo_digests
+          assert pulled_id in (expected_cfg, expected_manifest_digest), (pulled_id, expected_cfg, expected_manifest_digest)
+
+          labels = (inspect_doc.get("Config") or {}).get("Labels") or {}
+          assert labels.get("org.opencontainers.image.revision") == expected_src, labels
+          assert labels.get("io.cskh.apps_tree_sha") == expected_apps_tree, labels
+          assert labels.get("io.cskh.crm_cskh_tree_sha") == expected_cskh_tree, labels
+
+          baked = json.loads((root / "baked-build-manifest.json").read_text(encoding="utf-8"))
+          cskh_meta = ((baked.get("apps") or {}).get("crm_cskh")) or {}
+          assert cskh_meta.get("source_commit_sha") == expected_src, cskh_meta
+          assert cskh_meta.get("apps_tree_sha") == expected_apps_tree, cskh_meta
+          assert cskh_meta.get("crm_cskh_tree_sha") == expected_cskh_tree, cskh_meta
+
+          summary = {
+              "schema_version": "cskh-p4-e2e-pinned-image-verify-v1",
+              "verified_at_utc": datetime.now(timezone.utc).isoformat(),
+              "harness_branch_head_sha": harness_head_sha,
+              "pinned_app_image": pinned_img,
+              "oci_distribution_manifest_sha256": manifest_sha,
+              "oci_config_digest": actual_cfg,
+              "pulled_image_id": pulled_id,
+              "repo_digests": repo_digests,
+              "image_labels": {
+                  "org.opencontainers.image.revision": labels.get("org.opencontainers.image.revision"),
+                  "io.cskh.apps_tree_sha": labels.get("io.cskh.apps_tree_sha"),
+                  "io.cskh.crm_cskh_tree_sha": labels.get("io.cskh.crm_cskh_tree_sha"),
+              },
+              "baked_build_manifest": {
+                  "source_commit_sha": cskh_meta.get("source_commit_sha"),
+                  "apps_tree_sha": cskh_meta.get("apps_tree_sha"),
+                  "crm_cskh_tree_sha": cskh_meta.get("crm_cskh_tree_sha"),
+                  "files_manifest_sha256": cskh_meta.get("files_manifest_sha256"),
+              },
+              "zero_app_or_image_diff_from_candidate": True,
+              "status": "PASS",
+          }
+          (root / "pinned-image-verification.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+          print("PINNED_IMAGE_VERIFICATION:", json.dumps(summary))
+          PY
 
       - name: Run G02 clean-site + Socket.IO + asset verification on pulled @sha256 digest
         shell: bash
-        env:
-          APP_IMAGE_DIGEST: ${{ steps.build_image.outputs.app_image_digest }}
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/wc-venv/bin/python" deploy/images/verify_clean_site.py \
-            --app-image "${APP_IMAGE_DIGEST}" \
-            --pull-policy always \
+            --app-image "${PINNED_APP_IMAGE}" \
+            --pull-policy never \
             --port 18780 \
             --out "$RUNNER_TEMP/wc-evidence/clean-site/clean-site-verify.json"
 
       - name: Run Worker Care double-migrate, Frappe test suites, DB reconciliation & real Vue Playwright E2E
         shell: bash
-        env:
-          APP_IMAGE_DIGEST: ${{ steps.build_image.outputs.app_image_digest }}
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/wc-venv/bin/python" deploy/release/verify_worker_care_integration.py \
-            --app-image "${APP_IMAGE_DIGEST}" \
+            --app-image "${PINNED_APP_IMAGE}" \
             --out-dir "$RUNNER_TEMP/wc-evidence/integration" \
             --suites-port 18782 \
             --e2e-port 18784 \
             2>&1 | tee "$RUNNER_TEMP/wc-evidence/integration/verify-worker-care.log"
 
-      - name: Tear down loopback OCI registry
+      - name: Generate SHA256SUMS for Worker Care E2E evidence & Playwright screenshots
         if: always()
         shell: bash
         run: |
-          docker rm -f "cskh-wc-loopback-registry-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/wc-evidence" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          if root.exists():
+              sums = []
+              for p in sorted(root.rglob("*")):
+                  if p.is_file() and p.name != "SHA256SUMS.txt":
+                      sums.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(root).as_posix()}")
+              (root / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+              print(f"Generated {root / 'SHA256SUMS.txt'} with {len(sums)} entries.")
+          PY
 
       - name: Upload Worker Care real Frappe + Vue integration evidence & screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: worker-care-integration-evidence-${{ github.run_id }}
+          name: worker-care-integration-evidence-8ea99db7-${{ github.run_id }}
           path: ${{ runner.temp }}/wc-evidence/
           if-no-files-found: warn
           retention-days: 30
