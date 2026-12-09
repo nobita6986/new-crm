@@ -233,13 +233,10 @@ class TestTrialMariaDb1189AndPdfAssets(unittest.TestCase):
         self.assertNotIn("skip" + "Test(", this_src)
         self.assertNotIn("@unittest." + "skip", this_src)
 
-        for wf_rel in (
-            ".github/workflows/p4-ci.yml",
-            ".github/workflows/p4-candidate-verify.yml",
-            ".github/workflows/p4-batch2-delta.yml",
-        ):
-            wf_txt = (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
-            self.assertIn("beautifulsoup4==4.12.3", wf_txt, wf_rel)
+        ci_wf_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("beautifulsoup4==4.12.3", ci_wf_txt, ".github/workflows/ci.yml")
 
         p3_inv = json.loads(
             (
@@ -253,12 +250,6 @@ class TestTrialMariaDb1189AndPdfAssets(unittest.TestCase):
         self.assertGreaterEqual(len(pdf_mod_methods), 8)
 
     def test_release_signing_secret_name_and_existing_digest_binding_sync(self) -> None:
-        cand_wf = (
-            REPO_ROOT / ".github" / "workflows" / "p4-candidate-verify.yml"
-        ).read_text(encoding="utf-8")
-        rel_wf = (REPO_ROOT / ".github" / "workflows" / "p4-release.yml").read_text(
-            encoding="utf-8"
-        )
         legacy_wrong_name = "CSKH_" + "RELEASE_SIGNING_PRIVATE_KEY"
         for wf_path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
             self.assertNotIn(
@@ -266,10 +257,6 @@ class TestTrialMariaDb1189AndPdfAssets(unittest.TestCase):
                 wf_path.read_text(encoding="utf-8"),
                 wf_path.name,
             )
-        self.assertIn("RELEASE_SIGNING_PRIVATE_KEY", cand_wf)
-        self.assertIn("RELEASE_SIGNING_PRIVATE_KEY", rel_wf)
-        self.assertIn("existing_app_image_digest", rel_wf)
-        self.assertIn("deploy_to_staging", rel_wf)
 
     def test_all_embedded_python_probes_in_clean_site_and_smoke_compile_cleanly(
         self,

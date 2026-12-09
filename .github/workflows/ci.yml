@@ -1,0 +1,195 @@
+name: CI — Code Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-static:
+    name: Lint, static contracts & host unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Create isolated tooling virtualenv
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/pip" install --no-cache-dir \
+            ruff==0.14.0 \
+            cryptography==44.0.2 \
+            beautifulsoup4==4.12.3
+
+      - name: Audit workflow isolation, PR zero-secret boundary & release locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/ci-venv/bin/python" deploy/release/verify_pr_isolation.py \
+            --check-workflows \
+            --check-runtime-env \
+            --check-locks
+
+      - name: Lint and format check Python & shell entrypoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUFF="$RUNNER_TEMP/ci-venv/bin/ruff"
+          "$RUFF" check \
+            apps/crm_cskh \
+            deploy/dev/apply-crm-branding-patch.py \
+            deploy/images/verify_clean_site.py \
+            deploy/images/resources/apply-frappe-vi-patch.py \
+            deploy/compose/scripts \
+            deploy/release
+          "$RUFF" format --check \
+            apps/crm_cskh \
+            deploy/dev/apply-crm-branding-patch.py \
+            deploy/images/verify_clean_site.py \
+            deploy/images/resources/apply-frappe-vi-patch.py \
+            deploy/release
+          sh -n deploy/release/validate_digest_uri.sh
+          bash -n \
+            deploy/images/build-image.sh \
+            deploy/images/resources/main-entrypoint.sh \
+            deploy/images/resources/nginx-entrypoint.sh \
+            deploy/images/resources/start.sh \
+            deploy/release/validate_digest_uri.sh \
+            deploy/release/deploy_staging_by_digest.sh \
+            deploy/dev/bootstrap.sh
+          git diff --check
+
+      - name: Verify test inventories, JS/bootstrap contracts & Vietnamese translations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 deploy/dev/seed/p1_test_inventory.py --check deploy/dev/seed/p1_test_inventory.json
+          python3 deploy/p1/ui_test_inventory.py --check deploy/p1/ui_test_inventory.json
+          python3 deploy/dev/seed/p2_test_inventory.py --check deploy/dev/seed/p2_test_inventory.json
+          python3 deploy/p2/ui_test_inventory.py --check deploy/p2/ui_test_inventory.json
+          python3 deploy/dev/seed/p3_test_inventory.py --check deploy/dev/seed/p3_test_inventory.json
+          python3 deploy/p3/ui_test_inventory.py --check deploy/p3/ui_test_inventory.json
+          python3 -m unittest deploy/dev/test_bootstrap_contract.py -v
+          node deploy/p3/test_p3_ui_timezone_and_contracts.mjs
+          node --test \
+            deploy/dev/test_crm_sidebar_bridge.mjs \
+            deploy/dev/test_worker_care_navigation.mjs \
+            deploy/dev/test-crm-vite-bootstrap.cjs
+          python3 deploy/p1/check_translations_audit.py
+
+      - name: Run Compose validator & host unit tests (zero skip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/ci-venv/bin/python" deploy/compose/scripts/validate_compose_config.py >/dev/null
+          "$RUNNER_TEMP/ci-venv/bin/python" - <<'PY'
+          import sys
+          import unittest
+          from pathlib import Path
+
+          root = str(Path.cwd().resolve())
+          if root not in sys.path:
+              sys.path.insert(0, root)
+          for suite_dir in ("deploy/compose/scripts", "deploy/release"):
+              s_abs = str(Path(suite_dir).resolve())
+              if s_abs not in sys.path:
+                  sys.path.insert(0, s_abs)
+              suite = unittest.TestLoader().discover(s_abs, pattern="test_*.py", top_level_dir=s_abs)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              assert result.wasSuccessful(), f"{suite_dir} unit tests failed"
+              assert len(result.skipped) == 0, f"{suite_dir} had skipped tests: {result.skipped}"
+          PY
+
+  frappe-tests:
+    name: Frappe & MariaDB full test suite
+    needs: [lint-and-static]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI_PROJECT: crm-cskh-ci-${{ github.run_id }}
+      CI_ENV: ci.env
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Start isolated MariaDB, Redis & Bench stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp deploy/dev/.env.example "$CI_ENV"
+          sed -i \
+            -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$CI_PROJECT/" \
+            -e 's/^SITE_NAME=.*/SITE_NAME=ci.localhost/' \
+            -e "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
+            -e "s/^DB_ROOT_PASSWORD=.*/DB_ROOT_PASSWORD=$(openssl rand -hex 24)/" \
+            -e 's/^WEB_PORT=.*/WEB_PORT=18100/' \
+            -e 's/^SOCKETIO_PORT=.*/SOCKETIO_PORT=19100/' \
+            "$CI_ENV"
+          docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT" up -d
+          docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT" exec -T -u root bench chown -R frappe:frappe /workspace
+          docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT" exec -T bench bash /src/deploy/dev/bootstrap.sh
+          docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT" exec -T bench bash -lc \
+            'cd /workspace/frappe-bench && bench setup requirements --dev && bench new-site --db-root-password "$DB_ROOT_PASSWORD" --admin-password "$ADMIN_PASSWORD" --mariadb-user-host-login-scope=% --install-app crm --install-app crm_cskh ci-test.localhost && bench --site ci-test.localhost set-config allow_tests true && bench --site ci-test.localhost migrate && bench --site ci-test.localhost migrate'
+
+      - name: Run standalone v6 & runtime cache unit suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT")
+          for mod in \
+            crm_cskh.tests.test_v6_index_helpers \
+            crm_cskh.tests.test_kcn_worker_care_7days \
+            crm_cskh.tests.test_marketing_crm_plan \
+            crm_cskh.tests.test_ui_marketing_worker_care \
+            crm_cskh.tests.test_runtime_cache_epoch_toctou
+          do
+            echo "=== Running standalone module: $mod ==="
+            "${compose[@]}" exec -T -w /workspace/frappe-bench/apps/crm_cskh bench \
+              /workspace/frappe-bench/env/bin/python -m unittest -v "$mod"
+          done
+
+      - name: Run canonical Frappe P0-P4 test suites & post-test migrate x2
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT")
+          mapfile -t MODULES < <(python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("deploy/release").resolve()))
+          from run_diff_impact_verification import resolve_diff_impact_plan
+          plan = resolve_diff_impact_plan(changed_files=[], force_full_suite=True)
+          for m in list(plan["junit_modules"]) + list(plan["junit_ui_modules"]):
+              print(m)
+          PY
+          )
+          for mod in "${MODULES[@]}"; do
+            echo "=== Running Frappe module: $mod ==="
+            "${compose[@]}" exec -T -e CI=true bench bash -lc \
+              "cd /workspace/frappe-bench && bench --site ci-test.localhost --verbose run-tests --module '$mod'"
+          done
+          "${compose[@]}" exec -T bench bash -lc \
+            'cd /workspace/frappe-bench && bench --site ci-test.localhost migrate && bench --site ci-test.localhost migrate'
+
+      - name: Tear down isolated stack
+        if: always()
+        shell: bash
+        run: |
+          docker compose -f deploy/dev/docker-compose.yml --env-file "$CI_ENV" -p "$CI_PROJECT" down -v --remove-orphans || true
+          rm -f "$CI_ENV"
