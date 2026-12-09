@@ -572,6 +572,44 @@ window.cskh = (function () {
 		return ''
 	}
 
+	const P1_EXC_TYPE_TO_CODE = {
+		P1Error: 'INVALID_REQUEST',
+		InvalidRequest: 'INVALID_REQUEST',
+		Conflict: 'CONFLICT',
+		RuleChanged: 'RULE_CHANGED',
+		PreviewExpired: 'PREVIEW_EXPIRED',
+		CapacityExceeded: 'CAPACITY_EXCEEDED',
+		InvalidPhoneError: 'INVALID_PHONE',
+		UnsupportedFormat: 'UNSUPPORTED_FORMAT',
+		FileTooLarge: 'FILE_TOO_LARGE',
+		TooManyRows: 'TOO_MANY_ROWS',
+		OwnershipChanged: 'OWNERSHIP_CHANGED',
+		WorkItemNotActive: 'WORK_ITEM_NOT_ACTIVE',
+		StaleWorkItem: 'STALE_WORK_ITEM',
+		PolicyChanged: 'POLICY_CHANGED',
+		IdempotencyConflict: 'IDEMPOTENCY_CONFLICT',
+		AlreadyLinked: 'ALREADY_LINKED',
+		DoNotContactError: 'DO_NOT_CONTACT',
+		DoNotContact: 'DO_NOT_CONTACT',
+		InvalidChannel: 'INVALID_CHANNEL',
+		InvalidOutcome: 'INVALID_OUTCOME',
+		NoteRequired: 'NOTE_REQUIRED',
+		FollowupRequired: 'FOLLOWUP_REQUIRED',
+		InvalidFollowupTime: 'INVALID_FOLLOWUP_TIME',
+		OutcomeNotCompatible: 'OUTCOME_NOT_COMPATIBLE',
+		InvalidPeriod: 'INVALID_PERIOD',
+		InvalidMetric: 'INVALID_METRIC',
+		SnapshotStale: 'SNAPSHOT_STALE',
+		PolicyConflict: 'POLICY_CONFLICT',
+		DataReconciliationFailed: 'DATA_RECONCILIATION_FAILED',
+		InsufficientData: 'INSUFFICIENT_DATA',
+		QaDisabled: 'QA_DISABLED',
+		RecomputeInProgress: 'RECOMPUTE_IN_PROGRESS',
+		ExportExpired: 'EXPORT_EXPIRED',
+	}
+
+	const P1_EXCEPTION_LINE_RE = /^(?:crm_cskh\.services\.errors\.)?([A-Za-z0-9_]+):\s*([\s\S]+)$/
+
 	function errorCode(body, status) {
 		if (body && body.p3_code) return body.p3_code
 		if (body && body.p2_code) return body.p2_code
@@ -582,8 +620,21 @@ window.cskh = (function () {
 		if ((body && body.exc_type === 'PermissionError') || status === 403) return 'FORBIDDEN'
 		if ((body && body.exc_type === 'DoesNotExistError') || status === 404) return 'NOT_FOUND'
 		if (body && body.exc_type === 'ValidationError') return 'INVALID_REQUEST'
+		if (body && body.exc_type && P1_EXC_TYPE_TO_CODE[body.exc_type]) {
+			return P1_EXC_TYPE_TO_CODE[body.exc_type]
+		}
 		if (body && body.exc_type) return body.exc_type
 		return 'HTTP_' + status
+	}
+
+	function extractP1ExceptionMessage(body) {
+		if (!body || typeof body.exception !== 'string') return ''
+		const trimmed = body.exception.trim()
+		if (!trimmed) return ''
+		const match = P1_EXCEPTION_LINE_RE.exec(trimmed)
+		if (!match) return ''
+		if (!P1_EXC_TYPE_TO_CODE[match[1]]) return ''
+		return String(match[2] || '').trim()
 	}
 
 	function serverMessage(body) {
@@ -607,8 +658,23 @@ window.cskh = (function () {
 				/* fall through */
 			}
 		}
+		if (typeof body.message === 'string' && body.message.trim()) {
+			return body.message.trim()
+		}
+		const p1ExceptionMsg = extractP1ExceptionMessage(body)
+		if (p1ExceptionMsg) {
+			return p1ExceptionMsg
+		}
 		if (body.exception && body.exception.indexOf('crm_cskh') === 0) return ''
-		return body.message || body.exc_type || ''
+		return ''
+	}
+
+	function buildHttpError(body, status) {
+		const error = new Error(serverMessage(body) || 'HTTP ' + status)
+		error.status = status
+		error.code = errorCode(body, status)
+		error.body = body
+		return error
 	}
 
 	async function request(method, args, verb) {
@@ -650,11 +716,7 @@ window.cskh = (function () {
 		}
 
 		if (!response.ok) {
-			const error = new Error(serverMessage(body) || 'HTTP ' + response.status)
-			error.status = response.status
-			error.code = errorCode(body, response.status)
-			error.body = body
-			throw error
+			throw buildHttpError(body, response.status)
 		}
 		return body ? body.message : null
 	}
@@ -836,7 +898,17 @@ window.cskh = (function () {
 		return map[value] || value || '—'
 	}
 
+	const LEGACY_7D_OUTCOME_LABELS = {
+		'Đạt đủ 7 ngày công — Chốt nghiệm thu': 'Completed 7 workdays — closed',
+		'Đạt đủ 7 ngày công — Chốt chăm sóc': 'Completed 7 workdays — closed',
+		'Nghỉ ngang trước 7 ngày công': 'Dropped out before 7 workdays',
+	}
+
 	function outcomeLabel(code, snapshotLabel) {
+		const trimmedSnapshot = snapshotLabel ? String(snapshotLabel).trim() : ''
+		if (trimmedSnapshot && LEGACY_7D_OUTCOME_LABELS[trimmedSnapshot]) {
+			return t(LEGACY_7D_OUTCOME_LABELS[trimmedSnapshot])
+		}
 		if (snapshotLabel && hasTranslation(snapshotLabel)) return t(snapshotLabel)
 		if (snapshotLabel && !/^[a-z0-9_]+$/.test(snapshotLabel)) return String(snapshotLabel)
 		const map = {
@@ -1341,10 +1413,7 @@ window.cskh = (function () {
 			body = null
 		}
 		if (!response.ok) {
-			const error = new Error(serverMessage(body) || 'HTTP ' + response.status)
-			error.status = response.status
-			error.code = errorCode(body, response.status)
-			throw error
+			throw buildHttpError(body, response.status)
 		}
 		return body && body.message ? body.message : null
 	}

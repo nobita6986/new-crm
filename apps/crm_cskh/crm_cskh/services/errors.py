@@ -97,7 +97,7 @@ ALL_CODES = (
 )
 
 
-def _record_p1_error(code, details=None):
+def _record_p1_error(code, details=None, message=None):
 	try:
 		import frappe
 
@@ -105,6 +105,7 @@ def _record_p1_error(code, details=None):
 		if local is not None:
 			local.p1_error_code = code
 			local.p1_error_details = dict(details or {})
+			local.p1_error_message = str(message).strip() if message else None
 	except Exception:
 		pass
 
@@ -182,7 +183,7 @@ class P1Error(Exception):
 			self.http_status = http_status
 			self.http_status_code = http_status
 		self.details = details or {}
-		_record_p1_error(self.code, self.details)
+		_record_p1_error(self.code, self.details, message=message)
 		super().__init__(message or self.code)
 
 	def as_dict(self):

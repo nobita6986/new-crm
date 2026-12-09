@@ -6239,6 +6239,83 @@ vm.runInContext(fs.readFileSync(path.join(pubDir, 'import.js'), 'utf8'), importC
 		self.assertFalse(vm_out["afterBackRow2"]["disabled"])
 		self.assertEqual(vm_out["afterBackRow1"]["headerRow"], "1")
 
+		# --- DEF-UI-01 (Real P1Error JSON via normalize_p1_error_response) & /cskh/settings 7/8 labels ---
+		from crm_cskh import p1_errors, p2_models
+		from crm_cskh.services import errors as p1_err_cls
+
+		# 1) Production P1Error (`allow_traceback=False`: Frappe omits `exception`, only sends `exc_type`)
+		p1_errors.clear_p1_error_context()
+		p1_err_cls.InvalidRequest(
+			"Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại. Nếu là ngày dự kiến trong tương lai, vui lòng chọn bước Hẹn nhận việc."
+		)
+		prod_resp = frappe._dict(
+			status_code=400,
+			mimetype="application/json",
+			data=json.dumps({"exc_type": "InvalidRequest"}, ensure_ascii=False),
+		)
+		p1_errors.normalize_p1_error_response(prod_resp)
+		prod_body = json.loads(prod_resp.data)
+		self.assertEqual(prod_body["code"], "INVALID_REQUEST")
+		self.assertEqual(prod_body["p1_code"], "INVALID_REQUEST")
+		self.assertIn("Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại", prod_body["message"])
+
+		# 2) DEV P1Error (Frappe sends `exception="crm_cskh.services.errors.Conflict: ..."`, no `message`)
+		p1_errors.clear_p1_error_context()
+		dev_resp = frappe._dict(
+			status_code=409,
+			mimetype="application/json",
+			data=json.dumps(
+				{
+					"exc_type": "Conflict",
+					"exception": "crm_cskh.services.errors.Conflict: Chỉ xác nhận nhận việc thực tế cho đợt chăm sóc đang mở.",
+					"exc": '["Traceback (most recent call last): ..."]',
+				},
+				ensure_ascii=False,
+			),
+		)
+		p1_errors.normalize_p1_error_response(dev_resp)
+		dev_body = json.loads(dev_resp.data)
+		self.assertEqual(dev_body["code"], "CONFLICT")
+		self.assertEqual(dev_body["exc"], "[]")
+		self.assertEqual(dev_body["message"], "Chỉ xác nhận nhận việc thực tế cho đợt chăm sóc đang mở.")
+
+		# 3) Internal leak & 403 Forbidden MUST NEVER be exposed in `payload["message"]`
+		p1_errors.clear_p1_error_context()
+		p1_err_cls.Conflict(
+			"Người lao động từng đi làm ở đợt trước; cần bật open_recare_for_resigned=true để mở lại."
+		)
+		leak_resp = frappe._dict(
+			status_code=409,
+			mimetype="application/json",
+			data=json.dumps({"exc_type": "Conflict"}, ensure_ascii=False),
+		)
+		p1_errors.normalize_p1_error_response(leak_resp)
+		leak_body = json.loads(leak_resp.data)
+		self.assertNotIn("message", leak_body)
+
+		p1_errors.clear_p1_error_context()
+		p1_err_cls.Forbidden("Không có quyền trên CRM-LEAD-00001")
+		forb_resp = frappe._dict(
+			status_code=403,
+			mimetype="application/json",
+			data=json.dumps({"exc_type": "Forbidden"}, ensure_ascii=False),
+		)
+		p1_errors.normalize_p1_error_response(forb_resp)
+		forb_body = json.loads(forb_resp.data)
+		self.assertNotIn("message", forb_body)
+
+		# 4) /cskh/settings outcome catalog (`p2_models.DEFAULT_OUTCOME_CODES`) has zero legacy 7d/1-6 wording
+		by_code = {row["code"]: row for row in p2_models.DEFAULT_OUTCOME_CODES}
+		self.assertIn("≥ 8 công", by_code["completed_7_days"]["label_vi"])
+		self.assertNotIn("Đạt đủ 7 ngày công", by_code["completed_7_days"]["label_vi"])
+		self.assertIn("< 8 công", by_code["dropped_before_7_days"]["label_vi"])
+		self.assertNotIn("trước 7 ngày công", by_code["dropped_before_7_days"]["label_vi"])
+		self.assertIn("1-7 ngày công", by_code["workday_checkin"]["description"])
+		self.assertNotIn("1-6 ngày công", by_code["workday_checkin"]["description"])
+		self.assertIn("≥ 8 ngày công", by_code["onboarded_working"]["description"])
+		self.assertIn("completed_7_days", p2_models._LEGACY_V1_OUTCOME_DEFAULTS)
+		self.assertIn("dropped_before_7_days", p2_models._LEGACY_V1_OUTCOME_DEFAULTS)
+
 
 if __name__ == "__main__":
 	unittest.main()
