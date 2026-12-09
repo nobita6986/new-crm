@@ -1,5 +1,9 @@
 # Backlog Kiểm thử Migration Staging (`P4` — Cổng `G06`)
 
+> **Hồ sơ lịch sử:** Các bước ký G04, UAT và diễn tập trong tài liệu
+> đã được loại khỏi quy trình CRM. Dùng [quy trình bàn giao hiện hành](../root-plan/P4.md#16-kiểm-thử-và-bàn-giao-nội-bộ)
+> để chốt kết quả kiểm thử của T1A, T1B và T1C.
+
 - **Phạm vi áp dụng:** Diễn tập migration và kiểm định tương thích schema trên Staging ([`docs/root-plan/P4.md`](../root-plan/P4.md) §6.3, cổng `G06`)
 - **Mốc image smoke đang khóa (`P4-01`):** Commit `4de3dc8656b0077cabd4220afc6636da543e34f6` (`4de3dc8`) — `APP_IMAGE=sha256:c56c19f9d87546ba5d52161cad92d937c1369d9fb0cd53f77c7193b166380df9` (`crm-cskh:0.0.1-92e14af`)
 - **Trạng thái Remote Registry Digest:** **`BLOCKED`** (chưa có Container Registry được duyệt theo `P4-00` [`docs/p4/infra-inventory.md`](./infra-inventory.md) dòng 19)

@@ -1,5 +1,9 @@
 # P4-03: Checklist Sẵn Sàng Staging, DNS/TLS, Firewall, Secrets & Quy Trình Diễn Tập Migration (`G03`, `G05`, `G06`)
 
+> **Hồ sơ lịch sử:** Các bước ký G04, UAT và diễn tập trong tài liệu
+> đã được loại khỏi quy trình CRM. Dùng [quy trình bàn giao hiện hành](../root-plan/P4.md#16-kiểm-thử-và-bàn-giao-nội-bộ)
+> để chốt kết quả kiểm thử của T1A, T1B và T1C.
+
 - **Gói công việc:** `P4-03` (Staging Provisioning, HTTPS Smoke & Migration Rehearsal `N-1 → N`)
 - **Đầu vào khóa cứng:** Hồ sơ `P4-01` tích hợp tại `492423c43a3ddb15e8f5fea23124c4bc70a6dbb8` (`492423c`, baseline ứng dụng `92e14af3532876ad5bc2468bf0e502474cc95a53`)
   - Compose thực chạy smoke local: `2c1e7594471b119f2c41a85fa12d30a85b356785` (`2c1e759`)

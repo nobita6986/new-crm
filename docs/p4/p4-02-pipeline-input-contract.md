@@ -22,7 +22,7 @@
 
 Theo [`docs/root-plan/P4.md`](../root-plan/P4.md) (§4.1–§4.3, cổng `G02`, `G04`, `G05`), pipeline `P4-02` phải tuân thủ tuyệt đối bất biến sau:
 
-> **Một commit ứng viên phát hành chỉ được biên dịch thành Docker image đúng một lần duy nhất (`build-once`).** Mọi bước phía sau — bao gồm kiểm định site sạch (`G02`), hồi quy bảo mật/nghiệp vụ P0–P3 (`G04`), triển khai Staging (`G05`), diễn tập migration (`G06`) và phát hành Production (`G23`) — bắt buộc kéo **chính xác cùng một định danh bất biến `APP_IMAGE=<registry>/<namespace>/crm-cskh@sha256:<64-hex>`**, tuyệt đối không gọi lại `docker build` ở Staging hay Production.
+> **Một commit ứng viên phát hành chỉ được biên dịch thành Docker image đúng một lần duy nhất (`build-once`).** Mọi bước phía sau — bao gồm kiểm định site sạch (`G02`), hồi quy bảo mật/nghiệp vụ P0–P3 (`G04`), triển khai Staging (`G05`), kiểm thử migration (`G06`) và phát hành Production (`G23`) — bắt buộc kéo **chính xác cùng một định danh bất biến `APP_IMAGE=<registry>/<namespace>/crm-cskh@sha256:<64-hex>`**, tuyệt đối không gọi lại `docker build` ở Staging hay Production.
 
 ```mermaid
 flowchart LR
@@ -53,7 +53,7 @@ Pipeline `P4-02` không hardcode phiên bản Frappe, CRM, Node, Python hay cờ
 
 ## 3. Giao thức Gọi Lệnh & Biến Môi trường Theo Từng Chế độ CI/CD
 
-### 3.1. Chế độ PR Kiểm tra Trước Merge (`pull_request` — 0 Secret Phát hành, Loopback OCI Rehearsal)
+### 3.1. Chế độ PR Kiểm tra Trước Merge (`pull_request` — 0 Secret Phát hành, kiểm thử OCI loopback)
 
 Trong thiết kế cũ, workflow `p4-ci.yml` **không cấp quyền ghi registry ngoài** và **không nạp bất kỳ secret nào**, đồng thời chứng minh cả hai bất biến: (a) 2 lần build sạch `--no-cache` sinh cùng mã băm danh mục gói Python (`REL-03`), và (b) quảng bá cùng một `@sha256` qua OCI v2 Registry loopback `127.0.0.1:15000`:
 
@@ -170,7 +170,7 @@ Pipeline `P4-02` hủy ngay lập tức (`exit != 0`) nếu gặp bất kỳ đi
 
 ## 6. Các Hạng mục Hạ tầng Ngoài Repo Đang Chờ Cấp phát (`BLOCKED` từ `P4-00`)
 
-Theo [`docs/p4/infra-inventory.md`](./infra-inventory.md), luồng diễn tập OCI Registry loopback trên CI đã chạy trọn chuỗi, nhưng để mở khóa phát hành từ xa (`p4-release.yml` / `p4-production.yml`), Chủ sở hữu dự án / Quản trị hạ tầng cần cấp phát:
+Theo [`docs/p4/infra-inventory.md`](./infra-inventory.md), kiểm thử OCI Registry loopback trên CI đã đạt, nhưng để mở khóa phát hành từ xa (`p4-release.yml` / `p4-production.yml`), Chủ sở hữu dự án / Quản trị hạ tầng cần cấp phát:
 
 1. **Container Registry được phê duyệt (`vars.CSKH_REGISTRY_IMAGE` — `BLK-INFRA-03`):** Ví dụ `ghcr.io/<org>/crm-cskh` hoặc registry riêng nội bộ.
 2. **Tách quyền tài khoản Registry trên 4 GitHub Environments bảo vệ:**

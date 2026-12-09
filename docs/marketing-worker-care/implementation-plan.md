@@ -39,9 +39,9 @@ Nhân viên xử lý hồ sơ được giao; trưởng nhóm theo phạm vi team
 2. Mở rộng import và điều phối theo NT01–NT08; giữ bảo hộ/transaction/idempotency đang có.
 3. Mở rộng lifecycle, appointment, ngày làm, nghỉ/tuyển lại theo NT09–NT15; chống bypass qua API cũ.
 4. Báo cáo cohort, drill-down/export và giao diện tác nghiệp theo NT16–NT19; không trộn công thức KPI P3 lịch sử.
-5. Kiểm thử đơn vị/tích hợp và hồi quy; NT20–NT22 cần benchmark, restore và UAT trên môi trường được cấp quyền trước đưa vào sử dụng.
+5. Kiểm thử đơn vị, tích hợp và hồi quy. NT20–NT21 dùng kết quả kiểm thử hiệu năng và nghiệp vụ liên quan trong local hoặc CI. Pilot NT22 đã được loại khỏi quy trình bàn giao.
 
-Mỗi NT chỉ được đánh dấu đạt theo bằng chứng kiểm thử tương ứng. Unit/stub test không thay thế thử constraint/concurrency trong MariaDB, migration/restore, browser UAT hoặc nghiệm thu dữ liệu thật. Chưa tự mở các thao tác VPS, triển khai hoặc dùng khóa ký từ công việc triển khai tính năng này.
+Mỗi NT chỉ được đánh dấu đạt theo bằng chứng kiểm thử tương ứng. Dùng MariaDB để kiểm tra constraint và concurrency, bộ test migration để kiểm tra schema và trình duyệt để kiểm tra luồng theo vai trò. Thực hiện trên dữ liệu giả ở local hoặc CI.
 
 ## Cấu hình và đầu vào cần xác nhận trước thí điểm
 

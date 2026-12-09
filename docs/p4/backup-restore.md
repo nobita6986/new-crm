@@ -1,15 +1,17 @@
-# Sao Lưu Mã Hóa, Vòng Đời Lưu Giữ & Diễn Tập Khôi Phục Thảm Họa Cô Lập (`P4-05` — Cổng `G07`, `G08`)
+# Sao lưu mã hóa, vòng đời lưu giữ và khôi phục (`P4-05` — `G07`)
+
+> **Hiện hành:** Mục 4 lưu lịch sử quy trình đã ngừng. Các bước sao lưu và khôi phục khi có sự cố vẫn áp dụng.
 
 - **Mã tài liệu:** `P4-BACKUP-RESTORE` (`docs/p4/backup-restore.md` — `P4.md §7`, `§15.3`, `§20.2`)
 - **Bộ công cụ thực thi:**
   - Tạo gói sao lưu mã hóa: [`deploy/ops/create_encrypted_backup.py`](../../deploy/ops/create_encrypted_backup.py)
   - Kiểm tra checksum, biên nhận offsite & GFS retention: [`deploy/ops/manage_backup_lifecycle.py`](../../deploy/ops/manage_backup_lifecycle.py)
-  - Khôi phục diễn tập DR cô lập + Positive Control: [`deploy/ops/verify_offsite_restore.py`](../../deploy/ops/verify_offsite_restore.py)
+  - Công cụ khôi phục dùng trong hồ sơ DR lịch sử: [`deploy/ops/verify_offsite_restore.py`](../../deploy/ops/verify_offsite_restore.py)
   - Cài đặt lịch systemd tự động trên VPS: [`deploy/ops/install_systemd_timers.py`](../../deploy/ops/install_systemd_timers.py) (`crm-cskh-backup.service` / `crm-cskh-backup.timer`)
   - Kiểm thử đơn vị: [`deploy/ops/test_offsite_restore.py`](../../deploy/ops/test_offsite_restore.py)
 
 > [!WARNING]
-> **Báo cáo trung thực trạng thái Sao lưu (`G07`) & Diễn tập Khôi phục (`G08`) sau đối chiếu thực thi trên VPS `103.77.208.186` (`801be22`, ngày `09/11/2026`):**
+> **Hồ sơ lịch sử về sao lưu (`G07`) & Diễn tập Khôi phục (`G08`) sau đối chiếu thực thi trên VPS `103.77.208.186` (`801be22`, ngày `09/11/2026`):**
 > - **Diễn tập khôi phục trên bản clone cô lập tại VPS (`G08`):** **`PASS`** ([`restore-drill-report.json`](../../deploy/ops/evidence/p4-vps-live-20261109/restore-drill-report.json), SHA-256 `af2d0a899e84d68243f80d64ad4d8ed43b4c2f21e5c28355c9022001c56f689c`) — Pha A khôi phục `p4-20261109-pre-scheduler` đạt `PASS` trong **`142.598 giây`** (**phạm vi chỉ tính clone cô lập trên cùng VPS, chưa gồm truyền mạng WAN, cấp máy chủ mới hay chuyển DNS**); Pha B đối chứng Dương/Âm mã hóa Fernet (`ValidationError`), tệp public/private, `migrate ×2` và dọn sạch `0` dư lượng đạt `PASS`; container & image live `acb9505...` giữ nguyên không đổi.
 > - **Lịch & dịch vụ sao lưu hằng ngày trên VPS (`G07`):** `crm-cskh-backup.service` đã chạy thật trên VPS đạt **`PASS`** lúc `20:00:28 +07` ngày `09/11/2026` (`scheduled-20261109T130029Z-1400885`, SHA-256 `33fdf18bf4e9168e98baee65446c215e005b44271a9507cd94b3e1e86f34e14c`), đã chép thủ công ra ngoài VPS khớp checksum và lưu riêng `backup-key`. Bộ hẹn giờ `crm-cskh-backup.timer` đã `enabled`/`active` (`02:15 ICT`), **nhưng lượt chạy đã đo là khởi chạy service thủ công (`systemctl start`), chưa phải bằng chứng timer tự kích hoạt theo lịch** (`LastTriggerUSec = ""`, lịch kích hoạt tự động đầu tiên lúc `2026-11-10 02:16:41 +07`).
 > - **Đồng bộ Offsite tự động (`BLK-INFRA-05`):** Hai bản chép thủ công ra máy trạm Owner **KHÔNG chứng minh upload định kỳ tự động đang hoạt động** (`one_off_manual_copy_proves_periodic_upload = false`). Cho tới khi Owner cấp đích lưu trữ ngoài VPS và credentials vào `/etc/crm-cskh/offsite-backup.env` (`0600`), cổng **`G07` giữ trạng thái `BLOCKED`** (`manage_backup_lifecycle.py audit-g07-gate` trả về `"gate_g07_status": "BLOCKED"`, trong khi tái sử dụng kết quả diễn tập restore cô lập đã đạt `PASS` trên VPS `142.598s` mà không chạy lại do không có thay đổi ảnh hưởng tới `create_encrypted_backup.py` hay `verify_offsite_restore.py`). Tuyệt đối không coi thư mục trên cùng VPS là offsite.
@@ -63,7 +65,7 @@ Trong Frappe, khóa Fernet `encryption_key` trong `site_config.json` chỉ tự 
 
 ### 3.0. Chuẩn bị & xác minh thư mục mã nguồn vận hành đúng SHA (`/opt/crm-cskh-ops`)
 > [!IMPORTANT]
-> **Không giả định `/opt/crm-cskh-app` hay `/opt/crm-cskh-staging/repo` đã tồn tại trên VPS `103.77.208.186`.** Trước khi chạy diễn tập khôi phục hoặc cài đặt `systemd` timer, chuẩn bị và xác minh thư mục mã nguồn vận hành `/opt/crm-cskh-ops` đúng commit SHA đã bàn giao (`<OPS_COMMIT_SHA>`):
+> **Không giả định `/opt/crm-cskh-app` hay `/opt/crm-cskh-staging/repo` đã tồn tại trên VPS `103.77.208.186`.** Trước khi cài đặt `systemd` timer, chuẩn bị và xác minh thư mục mã nguồn vận hành `/opt/crm-cskh-ops` đúng commit SHA đã bàn giao (`<OPS_COMMIT_SHA>`):
 
 ```bash
 # Bước A (Trên máy trạm có repo Git): Đóng gói mã nguồn ops từ đúng commit SHA bất biến và chuyển lên VPS:
@@ -137,7 +139,7 @@ sudo jq '{status,containers:.containers.status,invariants:.invariants.status,bac
      2. Xác nhận đích lưu trữ **nằm hoàn toàn ngoài máy chủ VPS `103.77.208.186` và thuộc miền sự cố độc lập** (`CSKH_OFFSITE_FAILURE_DOMAIN_ATTESTATION`),
      3. **Khóa giải mã được lưu ký riêng (`Separate Key Escrow`):** Công cụ chỉ chuyển `backup.tar.gz.enc` + `backup-report.json` và chặn cứng nếu `CSKH_OFFSITE_UPLOAD_CMD` tham chiếu tới `backup-key` hoặc nếu `backup-key` xuất hiện tại đích; đồng thời `backup-key` của từng gói và `encryption_key` của `site_config.json` phải có biên nhận lưu ký riêng (`record-key-escrow`) tại kho bí mật độc lập của Owner (tách rời khỏi cả VPS `103.77.208.186` lẫn kho chứa `backup.tar.gz.enc`).
 3. **Phiếu đầu vào cần Owner cung cấp để mở khóa `G07` (`BLK-INFRA-05`):**
-   - Để tránh hỏi lặp qua nhiều báo cáo, toàn bộ đầu vào cần Owner cấp (hồ sơ kiểm kê đích offsite & credentials, nơi lưu ký khóa tách biệt, người trực, kênh cảnh báo, đại diện UAT/Operator và quyết định phát hành) được gom tại **một bảng duy nhất ở [`P4-exit-report.md`](./P4-exit-report.md) Mục 3**.
+   - Để tránh hỏi lặp qua nhiều báo cáo, toàn bộ đầu vào cần Owner cấp (hồ sơ kiểm kê đích offsite & credentials, nơi lưu ký khóa tách biệt, người trực, kênh cảnh báo, Operator và quyết định phát hành) được gom tại **một bảng duy nhất ở [`P4-exit-report.md`](./P4-exit-report.md) Mục 3**.
 
 4. **Cảnh báo tự động khi sao lưu lỗi hoặc quá hạn (`> 26 giờ`):**
    - `crm-cskh-backup.service` gắn `OnFailure=crm-cskh-backup-failure@%n.service` gọi `manage_backup_lifecycle.py emit-failure-alert`, ghi biên bản `ALT-BACKUP-FAILURE` đã khử PII/secret vào `/var/backups/crm-cskh/backup-alerts.jsonl` (`0600`) và giữ khóa kênh ngoài cho tới khi Owner mở `BLK-GOV-06` + `BLK-INFRA-07` trong `/etc/crm-cskh/alerting.env`.
@@ -213,7 +215,7 @@ Khi `/var/lib/crm-cskh/health/latest-health-report.json` báo `backup_freshness_
 
 ---
 
-## 4. Quy Trình Diễn Tập Khôi Phục Thảm Họa Cô Lập (`verify_offsite_restore.py` — Cổng `G08`)
+## 4. Hồ sơ lịch sử kiểm thử công cụ khôi phục (`G08` đã ngừng)
 
 ### 4.1. Rào chắn an toàn tuyệt đối với Site Live của Owner
 1. Chỉ đọc cấu hình của project nguồn (`crm-cskh-vps-staging`) để xác định tên image và danh sách volume/container cần bảo vệ; **không ghi, không seed, không dừng service, không chạm volume của `crm-staging.localhost`**.
@@ -253,7 +255,7 @@ Báo cáo JSON tách bạch rõ `sql_import_only_is_full_rto: false` và ghi nh�
     2. Thời gian **cấp phát máy chủ VPS mới**, cài đặt hệ điều hành, khóa tường lửa (`ufw` + `DOCKER-USER`) và cài đặt Docker Engine khi mất hoàn toàn VPS cũ;
     3. Thời gian **chuyển đổi bản ghi DNS** (`TTL` lan truyền) và cấp phát lại chứng chỉ TLS Let's Encrypt cho tên miền công khai.
 
-### 4.4. Lệnh thực thi chuẩn trên VPS `103.77.208.186` (dành cho `T0` / `Operator` khi diễn tập định kỳ hằng tháng)
+### 4.4. Lệnh đã dùng trong đợt kiểm thử lịch sử
 
 Sau khi đã chuẩn bị thư mục mã nguồn vận hành `/opt/crm-cskh-ops` đúng commit SHA theo **Mục 3.0**:
 

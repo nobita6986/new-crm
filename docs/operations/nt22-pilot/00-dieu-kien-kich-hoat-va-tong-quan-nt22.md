@@ -1,5 +1,9 @@
 # Hồ sơ điều kiện kích hoạt và tổng quan thí điểm NT22 — CRM Marketing / CSKH
 
+> **Hồ sơ lịch sử:** Các bước ký G04, UAT và diễn tập trong tài liệu
+> đã được loại khỏi quy trình CRM. Dùng [quy trình bàn giao hiện hành](../../root-plan/P4.md#16-kiểm-thử-và-bàn-giao-nội-bộ)
+> để chốt kết quả kiểm thử của T1A, T1B và T1C.
+
 > **Mục đích tài liệu:** Chuẩn hóa điều kiện tiên quyết, cấu hình đầu vào cần khóa trước, thành phần tham gia và cấu trúc bộ tài liệu vận hành cho đợt **thí điểm NT22** trên hệ thống CRM Marketing / CSKH.
 > **Nguyên tắc sử dụng:** Đây là **bộ mẫu và hướng dẫn thực hiện**, tuyệt đối **không** chứa kết quả thí điểm giả lập. Toàn bộ ô kết quả, số liệu đối soát, lỗi phát sinh và chữ ký chỉ được điền khi nhóm Marketing/CSKH thực sự chạy thí điểm **sau khi NT06, NT20, NT21 đủ điều kiện**.
 

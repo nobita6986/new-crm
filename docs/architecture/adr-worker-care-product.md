@@ -40,7 +40,7 @@ Tổng quan Frappe CRM gốc đo giao dịch, giá trị giao dịch và doanh t
 - Không redirect API, POST, khách chưa đăng nhập, trang lỗi, nguồn bên ngoài hoặc đường dẫn giả giống `/crm`.
 - Số tổng quan lấy từ toàn bộ tập dữ liệu có quyền, không từ trang 20/50 dòng. BOD không nhận PII và Leader không nhận dữ liệu ngoài team.
 - Sai timezone, tab nền, lỗi API, chưa có dữ liệu và lỗi một phần phải có trạng thái rõ; không hiện số 0 thành công khi tải lỗi.
-- Kiểm tra dịch thuật, routing host, DOM bridge, API scope và preview giao diện. UAT Frappe/browser trong môi trường cô lập vẫn là điều kiện trước phát hành.
+- Kiểm tra dịch thuật, routing host, DOM bridge, API scope và preview giao diện. T1 kiểm thử Frappe trên trình duyệt trong môi trường local hoặc CI để bàn giao nội bộ.
 
 ## Phần nghiệp vụ tiếp theo
 

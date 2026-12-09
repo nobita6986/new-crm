@@ -1,5 +1,7 @@
 # Báo cáo Thực thi & Hồ sơ Khóa Image `P4-01`: Custom Production Image, Release Lock & Kiểm định Site Sạch (`G02`)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 - **Gói công việc:** `P4-01` (Custom Production Image, Source/Dependency Lock, Clean-Site Verification & `P4-02` Input Contract)
 - **Đơn vị thực hiện:** `T1B`
 - **Nhánh làm việc cô lập:** `codex/p4-01-image`

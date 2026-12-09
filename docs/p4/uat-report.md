@@ -1,5 +1,9 @@
 # Hồ Sơ Kiểm Thử E2E (`F01`–`F30`), Kịch Bản UAT Theo Vai Trò & Biên Bản Nghiệm Thu (`P4-08` — Cổng `G13`–`G16`, `G20`, `G22`)
 
+> **Hồ sơ lịch sử:** Các bước ký G04, UAT và diễn tập trong tài liệu
+> đã được loại khỏi quy trình CRM. Dùng [quy trình bàn giao hiện hành](../root-plan/P4.md#16-kiểm-thử-và-bàn-giao-nội-bộ)
+> để chốt kết quả kiểm thử của T1A, T1B và T1C.
+
 - **Mã tài liệu:** `P4-UAT-REPORT` (`docs/p4/uat-report.md` — `P4.md §12.2`, `§13.1`, `§16`, `§20.2`)
 - **Đầu vào khóa cứng:** Bản Việt hóa Không gian tuyển dụng `467204176326f046442b5e20c381f9a895b6e176` (`sha256:acb950578479189ab2f11d8843d1182b83e78789bda99b4743ed24d8b0ede0d9` đang phục vụ tại `https://crm.hrpartner.vn`)
 - **Tài liệu đối chiếu:** [`glossary-vi.md`](./glossary-vi.md) · [`huong-dan-su-dung-vi.md`](./huong-dan-su-dung-vi.md)

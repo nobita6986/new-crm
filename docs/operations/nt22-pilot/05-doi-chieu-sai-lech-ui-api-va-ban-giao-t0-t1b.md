@@ -1,5 +1,7 @@
 # Đối chiếu Kế hoạch vs UI/API thực tế & Hồ sơ bàn giao T0 / T1B (Trước thí điểm NT22)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Cập nhật trạng thái kiểm định trước thí điểm NT22:** Cả hai finding `F-NT22-PREP-01` và `F-NT22-PREP-02` dưới đây (cùng `F-NT22-PREP-03/04/05`, bản vá `S1` trên `work-item.js` và các cổng `NT06`, `NT20`, `NT21`) **đã được khắc phục và kiểm định kỹ thuật trên App SHA `c23c196ee2f5b411683bff55a272d1689451d97e` và Run ID `46795411696`** (CI SHA `c590a62069dadb3998fd8f9c4fe0960b2b51d9ff`). Nội dung bên dưới được lưu giữ nguyên vẹn làm hồ sơ truy vết lúc phát hiện trên `73a3e2f674cdece41f9c4d1ce4f365301b4c3994` và làm căn cứ đối chiếu nghiệm thu trên môi trường pilot.
 >
 > **Phạm vi tài liệu gốc:** Đối chiếu chi tiết 02 điểm lệch giữa Kế hoạch CRM Marketing (`KẾ HOẠCH XÂY DỰNG WEB CRM MARKETING.txt`) và hành vi UI/API ban đầu trên nhánh ứng dụng (`73a3e2f674cdece41f9c4d1ce4f365301b4c3994`), xác định cách cấu hình an toàn trước thí điểm, đánh giá mức độ chặn (**Blocker**), và bàn giao đầy đủ **Các bước tái hiện (Reproduction) + Tiêu chí nghiệm thu (Acceptance Criteria)** cho **T0 / T1B**.

@@ -1,5 +1,7 @@
 # Hướng Dẫn Truy Cập UAT Cô Lập & Quy Trình Vệ Sinh Hậu UAT (`G22` — `sha256:a08d23e6…`, Cập Nhật Hậu Kiểm `v1.61`)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Tham chiếu:** Bản cập nhật bổ sung các yêu cầu vệ sinh bảo mật, thu hồi phiên và dọn dẹp hậu UAT của phiếu kiểm định `T1C v1.61` trên nền hướng dẫn gốc đã kiểm chứng tại `deploy/ops/evidence/p4-uat-access-and-ops-gates-from-2279a6e-20261121/UAT-access/03-huong-dan-ngan-truy-cap-uat-cho-nguoi-nghiem-thu-vi.md` (`Ops 7c8deda` / `manifest v58` giữ nguyên bất biến).
 
 ---

@@ -202,7 +202,7 @@ Một VPS Ubuntu, Docker Compose, với các nhóm service:
 |---|---|---|
 | **DEV** | Máy phát triển/agent, chạy local containers | Sửa Vue/Python, test tự động và test thủ công trên data seed |
 | **CI** | GitHub Actions | Lint, Python/unit tests, frontend tests, kiểm tra build, migration smoke test |
-| **STAGING** | Môi trường cô lập, bật trước khi có người dùng thật | UAT, phân quyền đa user, kiểm thử hồi quy, kiểm thử nâng cấp và dữ liệu giả |
+| **STAGING** | Môi trường cô lập, bật trước khi có người dùng thật | Kiểm thử phân quyền đa user, kiểm thử hồi quy, kiểm thử nâng cấp và dữ liệu giả |
 | **PRODUCTION** | VPS chính | Chỉ chạy artifact/version đã nghiệm thu |
 
 Không cần push VPS để thử mỗi thay đổi UI. Frontend chạy Vite dev/hot reload; backend chạy Frappe dev, reload/restart/migrate khi loại thay đổi yêu cầu. Staging không được dùng chung DB hoặc volume dữ liệu với production.
@@ -586,13 +586,13 @@ P1 có **dashboard số lượng và phân phối**; P3 mới có **dashboard k�
 
 - E2E tests toàn bộ journey; hiệu năng import, phân phối, dashboard, đồng thời nhiều phiên.
 - Hardening bảo mật API, export, file, search, permissions, rate limiting, audit.
-- Production image, migrations, deploy/rollback runbooks, backup/restore rehearsal.
+- Production image, migrations, deploy/rollback runbooks, quy trình sao lưu và khôi phục.
 - Monitoring workers, queue, DB, disk, errors, job failures và số liệu bất thường.
 - Versioning API, tài liệu endpoint/permission, kiểm tra khả năng phục vụ client điện thoại tương lai (**không xây app**).
 - Đào tạo Admin/Leader/nhân viên, SOP quản trị dữ liệu và xử lý sự cố.
 - Cải tiến UX, hoàn thiện Việt hóa và accessibility ở màn hình quan trọng.
 
-**Đầu ra:** `P4.md`, production runbook, QA/UAT checklist, release checklist, performance/security test report, API contract.
+**Đầu ra:** `P4.md`, production runbook, QA checklist, release checklist, performance/security test report, API contract.
 
 **Nghiệm thu:**
 
@@ -697,7 +697,7 @@ AI Coding Agent chịu trách nhiệm cả custom app Frappe (Python/DocTypes/AP
 | Chỉ đếm người cuối cùng giữ Lead | KPI nhân viên cũ biến mất | Ownership history/time attribution |
 | Frappe upgrade thay đổi hooks/UI | Gãy custom app | Pin versions, custom app, regression + staging migration |
 | Bản tiếng Việt thiếu hoặc sai | Nhân viên thao tác nhầm | P0 glossary, nghiệm thu từng phase, không sửa tạm bằng hardcode |
-| VPS là single point of failure | Downtime / mất dữ liệu | Backup offsite, restore drill, monitoring, kế hoạch DR |
+| VPS là single point of failure | Downtime / mất dữ liệu | Backup offsite, kiểm tra checksum, monitoring, kế hoạch DR |
 | Dashboard chạy truy vấn quá nặng | Chậm toàn hệ thống | KPI snapshots/materialized aggregation ở app, index và benchmark |
 
 ---

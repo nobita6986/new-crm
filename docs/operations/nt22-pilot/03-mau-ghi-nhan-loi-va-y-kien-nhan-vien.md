@@ -1,5 +1,7 @@
 # Mẫu ghi nhận lỗi và ý kiến nhân viên — Thí điểm NT22
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Hướng dẫn sử dụng:** Khi gặp bất kỳ lỗi thao tác, sai lệch số liệu, trục trặc phân quyền hoặc vướng mắc trải nghiệm trong quá trình chạy thí điểm NT22, nhân viên CSKH / Quản lý ghi trực tiếp vào **Mẫu A** (Lỗi / Sai lệch) và **Mẫu B** (Ý kiến trải nghiệm).
 > **Lưu ý bảo mật dữ liệu:** Khi chia sẻ nhật ký ra ngoài phạm vi xử lý nội bộ, **không dán nguyên văn SĐT/CCCD thật của người lao động** — dùng `Mã Work Item / Batch ID / 4 số cuối SĐT` để tham chiếu.
 

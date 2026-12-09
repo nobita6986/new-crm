@@ -1,5 +1,7 @@
 # Danh mục Kiểm thử Nghiệm thu Người dùng Dành cho Nhân viên CSKH (`UAT Staff Checklist — P3`)
 
+> **Hồ sơ lịch sử.** Tham chiếu [quy trình bàn giao hiện hành](../../README.md#quy-trình-bàn-giao-hiện-hành).
+
 > **Dự án:** CRM-CSKH — Giai đoạn P3 (`SLA, KPI, QA & Personal Scorecard`)
 > **Tài liệu:** `docs/p3/uat-staff-checklist.md`
 > **Chủ sở hữu:** **T1A** (UI `/cskh/*`, Việt hóa & E2E `P3-09`)
