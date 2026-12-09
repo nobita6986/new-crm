@@ -1,0 +1,25 @@
+# deploy/dev/docker-compose.ci-marketing-image.yml
+#
+# Read-only CI probe & NT20 MariaDB/Gunicorn runtime override on top of `deploy/images/compose.verify.yaml`.
+# Executes the immutable signed GHCR candidate image (`APP_IMAGE` + `PULL_POLICY=never`) with ZERO
+# `/src` or host `apps/` bind mounts, mounting ONLY `deploy/dev` read-only at `/ci-probes:ro` on `backend`
+# and tuning InnoDB buffer pool + Gunicorn workers/threads for NT20 100k/1M/20-session load.
+
+services:
+  db:
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --innodb-buffer-pool-size=1G
+      - --tmp-table-size=128M
+      - --max-heap-table-size=128M
+      - --sort-buffer-size=4M
+
+  backend:
+    environment:
+      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-4}
+      GUNICORN_THREADS: ${GUNICORN_THREADS:-4}
+      GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
+    volumes:
+      - ${CI_PROBES_DIR:?set CI_PROBES_DIR to absolute deploy/dev path}:/ci-probes:ro
