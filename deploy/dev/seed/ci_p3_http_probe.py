@@ -1246,28 +1246,20 @@ def run_probe() -> int:
         )
 
         r_bod_dd_anon = get(
-            "p3-http-bod-anon-drilldown-200",
+            "p3-http-bod-drilldown-default-403",
             op_bod,
             f"/api/method/crm_cskh.api.p3_reporting.get_metric_drilldown?metric_code=CONTACT_ATTEMPT_COUNT&period_type=monthly&period_key={month_key}&scope_type=company&page_size=50",
         )
-        bod_dd_rows = body_payload(r_bod_dd_anon).get("rows") or []
         bod_raw_txt = str(r_bod_dd_anon["text"])
         check(
-            "p3-http-bod-anon-drilldown-200",
+            "p3-http-bod-drilldown-default-403",
             r_bod_dd_anon,
-            r_bod_dd_anon["status"] == 200
-            and len(bod_dd_rows) >= 3
-            and all(
-                row.get("lead") == "REDACTED"
-                and row.get("phone") is None
-                and row.get("customer_name") is None
-                and row.get("note_excerpt") is None
-                for row in bod_dd_rows
-            )
+            r_bod_dd_anon["status"] == 403
+            and error_envelope(r_bod_dd_anon).get("code") == "FORBIDDEN_SCOPE"
             and fx["phone_xfer"] not in bod_raw_txt
             and fx["phone_c_priv"] not in bod_raw_txt
             and "P3Probe" not in bod_raw_txt,
-            "S08: BOD Viewer anonymized drill-down returns 0 customer PII",
+            "S4/S08: BOD Viewer denied 403 FORBIDDEN_SCOPE on get_metric_drilldown even without include_pii (0 customer PII)",
             actor="bod.viewer@dev.local",
         )
 

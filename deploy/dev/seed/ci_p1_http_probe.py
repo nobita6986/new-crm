@@ -4039,12 +4039,18 @@ def run() -> int:
         "p1-http-l29-projection-get-run-bod",
         bod_proj_run,
         bod_proj_run["status"] == 200
-        and bod_proj_payload.get("run_id") == l29_run_sh
-        and bod_proj_payload.get("assigned")
-        == {"staff.a@dev.local": 1, "staff.c@dev.local": 1}
+        and bod_proj_payload.get("run_id") is None
+        and bod_proj_payload.get("campaign") is None
+        and bod_proj_payload.get("assigned") == {}
+        and bod_proj_payload.get("assignee_count") == 2
+        and bod_proj_payload.get("created") == 2
+        and bod_proj_payload.get("allow_pii") is False
+        and bod_proj_payload.get("pii_redacted") is True
+        and "staff.a@dev.local" not in bod_proj_run["text"]
+        and "staff.c@dev.local" not in bod_proj_run["text"]
         and "L29_HTTP_STATE" not in bod_proj_run["text"]
         and "L29_HTTP_PREVIEW" not in bod_proj_run["text"],
-        "GET distribution.get_run preserves permitted summary projection for BOD without leaking state_json/leads",
+        "GET distribution.get_run preserves 0-PII/0-staff-id summary projection for BOD without leaking state_json/leads/staff emails",
         actor="bod.viewer@dev.local",
     )
 
