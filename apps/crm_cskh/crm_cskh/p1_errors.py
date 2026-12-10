@@ -9,10 +9,46 @@ exceptions (`PermissionError`, `DoesNotExistError`, etc.) completely untouched.
 from __future__ import annotations
 
 import json
+import re
 
 from crm_cskh.errors import _request_targets_file
 from crm_cskh.services import errors as p1_error_codes
 from crm_cskh.services.sanitizer import redact_pii_text
+
+_INTERNAL_MESSAGE_PATTERNS = (
+	re.compile(r"[\r\n\t\x00-\x1f\x7f]"),
+	re.compile(r"<[a-z/!?]", re.IGNORECASE),
+	re.compile(
+		r"\b(?:traceback|most recent call last|stack trace|nonetype|object has no attribute|"
+		r"keyerror|typeerror|valueerror|attributeerror|indexerror|nameerror|runtimeerror|"
+		r"importerror|syntaxerror|zerodivisionerror|oserror|ioerror|assertionerror|"
+		r"permissionerror|doesnotexisterror|pymysql|mariadb|mysql|sqlite|postgres|psycopg|"
+		r"operationalerror|integrityerror|programmingerror|querydeadlockerror|deadlock|"
+		r"unknown column|doesn't exist)\b",
+		re.IGNORECASE,
+	),
+	re.compile(r"`tab[A-Za-z0-9 _-]+`|\btab[A-Z][A-Za-z0-9_]*\b"),
+	re.compile(
+		r"\b(?:select\b.*\bfrom|insert\s+into|update\s+\S+\s+set|delete\s+from|"
+		r"drop\s+table|alter\s+table|truncate\s+table|create\s+table|union\s+select)\b",
+		re.IGNORECASE,
+	),
+	re.compile(
+		r"\b(?:frappe|crm_cskh|werkzeug|gunicorn|jinja2|sqlalchemy)\.[a-z_][a-z0-9_.]*", re.IGNORECASE
+	),
+	re.compile(r"(?:^|[\s('\"`])/(?:workspace|home|var|etc|usr|tmp|opt|app|srv|root)/\S+", re.IGNORECASE),
+	re.compile(r"[A-Za-z]:\\[^\s]+"),
+	re.compile(r"\b[a-z0-9_.-]+\.(?:py|js|mjs|cjs|sql|env|conf|ini|json|yaml|yml)\b", re.IGNORECASE),
+	re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b"),
+)
+
+
+def _is_safe_public_business_message(text: str | None) -> bool:
+	cleaned = str(text or "").strip()
+	if not cleaned or len(cleaned) < 4 or len(cleaned) > 280:
+		return False
+	return not any(pat.search(cleaned) for pat in _INTERNAL_MESSAGE_PATTERNS)
+
 
 CODE_BY_EXCEPTION = {
 	"P1Error": p1_error_codes.INVALID_REQUEST,
@@ -56,6 +92,17 @@ CODE_BY_EXCEPTION = {
 }
 
 
+_SAFE_MESSAGE_STATUS_CODES = frozenset({400, 409, 410, 413, 422})
+_BLOCKED_MESSAGE_CODES = frozenset(
+	{
+		p1_error_codes.FORBIDDEN,
+		p1_error_codes.FORBIDDEN_SCOPE,
+		p1_error_codes.NOT_FOUND,
+		p1_error_codes.QA_CONFLICT,
+	}
+)
+
+
 def clear_p1_error_context(*_args, **_kwargs) -> None:
 	"""Clear request-local P1 error metadata before/after each HTTP request."""
 	try:
@@ -65,25 +112,41 @@ def clear_p1_error_context(*_args, **_kwargs) -> None:
 		if local is not None:
 			local.p1_error_code = None
 			local.p1_error_details = None
+			local.p1_error_message = None
 	except Exception:
 		pass
 
 
-def _read_recorded_p1_error() -> tuple[str | None, dict | None]:
+def _read_recorded_p1_error() -> tuple[str | None, dict | None, str | None]:
 	try:
 		import frappe
 
 		local = getattr(frappe, "local", None)
 		if local is None:
-			return None, None
+			return None, None, None
 		code = getattr(local, "p1_error_code", None)
 		details = getattr(local, "p1_error_details", None)
+		message = getattr(local, "p1_error_message", None)
 		return (
 			code if isinstance(code, str) and code else None,
 			details if isinstance(details, dict) and details else None,
+			message.strip() if isinstance(message, str) and message.strip() else None,
 		)
 	except Exception:
-		return None, None
+		return None, None, None
+
+
+def _extract_exception_message(exc_type: str, raw_exception: object) -> str | None:
+	if not isinstance(raw_exception, str):
+		return None
+	text = raw_exception.strip()
+	if not text:
+		return None
+	for prefix in (f"crm_cskh.services.errors.{exc_type}:", f"{exc_type}:"):
+		if text.startswith(prefix):
+			extracted = text[len(prefix) :].strip()
+			return extracted or None
+	return None
 
 
 def normalize_p1_error_response(response=None, request=None):
@@ -129,13 +192,21 @@ def normalize_p1_error_response(response=None, request=None):
 		if not isinstance(exc_type, str) or exc_type not in CODE_BY_EXCEPTION:
 			return response
 
-		recorded_code, recorded_details = _read_recorded_p1_error()
+		recorded_code, recorded_details, recorded_message = _read_recorded_p1_error()
 		code = recorded_code if recorded_code in p1_error_codes.ALL_CODES else CODE_BY_EXCEPTION[exc_type]
 		payload["code"] = code
 		payload["p1_code"] = code
 		payload["exc_type"] = code
 		if isinstance(payload.get("exc"), str):
 			payload["exc"] = "[]"
+		if (
+			status in _SAFE_MESSAGE_STATUS_CODES
+			and code not in _BLOCKED_MESSAGE_CODES
+			and not (isinstance(payload.get("message"), str) and payload["message"].strip())
+		):
+			candidate_msg = recorded_message or _extract_exception_message(exc_type, payload.get("exception"))
+			if candidate_msg and candidate_msg != code and _is_safe_public_business_message(candidate_msg):
+				payload["message"] = candidate_msg
 		for str_key in ("message", "exception", "_server_messages"):
 			if isinstance(payload.get(str_key), str):
 				payload[str_key] = redact_pii_text(payload[str_key])

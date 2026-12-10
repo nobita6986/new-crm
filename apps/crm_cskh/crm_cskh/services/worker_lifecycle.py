@@ -1,14 +1,13 @@
-"""KCN Worker Profile updates, 7-Workday Attendance Lifecycle, and End-of-Day Acceptance Board.
+"""KCN Worker Profile updates, > 7-Workday (>= 8 confirmed days) Lifecycle, and End-of-Day Acceptance Board.
 
 Implements the locked KCN Marketing workflow:
   * Marketing staff (`assigned_to == actor`) or `CSKH CRM Admin` updates worker screening
     profile fields (`full_name`, `birth_year`, `gender`, `current_area`, `id_card_status`,
     `worker_tags`, `zalo_phone`, `target_factory`, `target_industrial_zone`) directly.
-  * Every lifecycle milestone (`schedule_interview`, `interview_no_show`, `switch_factory`,
-    `onboard`, `checkin_workday`, `dropout`) records an immutable `CSKH Contact Attempt`
-    while keeping `CSKH Work Item` active & protected until **7 workdays (`workdays_completed >= 7`)**.
-  * Reaching 7 workdays (`7 ngày công đi làm`) stamps `completed_7d_at`, sets
-    `worker_stage = 'completed_7_days'`, and closes the Work Item into permanent staff credit.
+  * Under v6 rules, milestone achievement strictly requires **> 7 workdays (`>= 8` verified
+    actual workdays)** via `CSKH Workday Confirmation` / `CSKH Milestone Event` (`7` days is
+    NOT achieved). Historical pre-v6 records explicitly marked `legacy_7d_rule = 1` retain
+    their legacy 7-day interpretation.
   * End-of-Day Acceptance Board (`get_daily_acceptance_board`) surfaces pending end-of-day
     confirmations for Marketing staff and aggregate/verifiable acceptance tables for Admin/BOD
     (`0 PII` strictly enforced for `CSKH BOD Viewer`).
@@ -432,6 +431,143 @@ def _day_bounds_in_site_tz(target_date_str: str | None = None) -> tuple[date, da
 	return d, start_dt, end_dt, site_tz_name
 
 
+def _acceptance_sql_clauses(
+	*,
+	has_gt7d_col: bool,
+	has_legacy_7d_col: bool,
+	has_placement_tbl: bool,
+	has_milestone_tbl: bool,
+) -> dict[str, str]:
+	"""Build consistent v6 (7d NOT achieved, >=8d achieved) + `legacy_7d_rule` SQL fragments."""
+	legacy_expr = "coalesce(wi.legacy_7d_rule, 0) = 1" if has_legacy_7d_col else "0 = 1"
+	gt7d_col_expr = "coalesce(wi.has_gt7d_milestone, 0) = 1" if has_gt7d_col else "0 = 1"
+	eff_ms_exists = (
+		"exists (select 1 from `tabCSKH Milestone Event` me "
+		"where me.work_item = wi.name and me.status = 'effective')"
+		if has_milestone_tbl
+		else "0 = 1"
+	)
+
+	if has_milestone_tbl or has_gt7d_col or has_legacy_7d_col:
+		achieved_terms = [
+			f"({eff_ms_exists})" if has_milestone_tbl else None,
+			f"({gt7d_col_expr})" if has_gt7d_col else None,
+			f"(({legacy_expr}) and wi.worker_stage = 'completed_7_days')" if has_legacy_7d_col else None,
+			"(wi.worker_stage = 'completed_7_days' and coalesce(wi.workdays_completed, 0) >= 8)",
+		]
+		achieved_sql = "(" + " or ".join(t for t in achieved_terms if t) + ")"
+	else:
+		achieved_sql = "(wi.worker_stage = 'completed_7_days')"
+
+	at_candidates: list[str] = []
+	if has_milestone_tbl:
+		at_candidates.append(
+			"(select max(me.confirmed_at) from `tabCSKH Milestone Event` me "
+			"where me.work_item = wi.name and me.status = 'effective')"
+		)
+	at_candidates.append("wi.completed_7d_at")
+	if has_gt7d_col:
+		at_candidates.append(
+			"case when coalesce(wi.has_gt7d_milestone, 0) = 1 then wi.modified else null end"
+		)
+	achieved_at_sql = f"coalesce({', '.join(at_candidates)})"
+
+	not_resigned_plc = (
+		" and not exists (select 1 from `tabCSKH Placement` pl_w "
+		"where pl_w.work_item = wi.name and pl_w.employment_status = 'resigned')"
+		if has_placement_tbl
+		else ""
+	)
+	working_sql = (
+		f"(wi.worker_stage in ('working_care', 'working_monitoring') "
+		f"and not {achieved_sql}{not_resigned_plc})"
+	)
+
+	drop_limit_expr = (
+		"case when coalesce(wi.legacy_7d_rule, 0) = 1 then 7 else 8 end" if has_legacy_7d_col else "8"
+	)
+	plc_resigned_before_sql = (
+		"exists (select 1 from `tabCSKH Placement` pl_rb "
+		"where pl_rb.work_item = wi.name "
+		"and pl_rb.closure_type = 'resigned_before_milestone' "
+		"and coalesce(pl_rb.has_effective_milestone, 0) = 0)"
+		if has_placement_tbl
+		else "0 = 1"
+	)
+	dropped_active_sql = (
+		f"(not {achieved_sql} and ("
+		f"wi.worker_stage in ('dropped_early', 'resigned_before_milestone')"
+		+ (f" or {plc_resigned_before_sql}" if has_placement_tbl else "")
+		+ "))"
+	)
+
+	stage_drop_closed = (
+		f"(wi.closed_at >= %s and wi.closed_at < %s and ("
+		f"(wi.worker_stage in ('dropped_early', 'resigned_before_milestone') "
+		f"and coalesce(wi.workdays_completed, 0) < ({drop_limit_expr})) "
+		f"or (wi.worker_stage in ('stopped', 'cycle_closed') "
+		f"and coalesce(wi.workdays_completed, 0) > 0 "
+		f"and coalesce(wi.workdays_completed, 0) < ({drop_limit_expr}))"
+		f"))"
+	)
+	if has_placement_tbl:
+		plc_drop_closed = (
+			"exists (select 1 from `tabCSKH Placement` pl_dc "
+			"where pl_dc.work_item = wi.name "
+			"and pl_dc.closure_type = 'resigned_before_milestone' "
+			"and coalesce(pl_dc.has_effective_milestone, 0) = 0 "
+			"and ((wi.closed_at >= %s and wi.closed_at < %s) "
+			"or (pl_dc.resigned_date is not null and pl_dc.resigned_date >= %s and pl_dc.resigned_date <= %s)))"
+		)
+		dropped_closed_sql = (
+			f"(wi.status = 'closed' and not {achieved_sql} and ({stage_drop_closed} or {plc_drop_closed}))"
+		)
+	else:
+		dropped_closed_sql = f"(wi.status = 'closed' and not {achieved_sql} and {stage_drop_closed})"
+
+	ms_owner_sel = (
+		"(select me.credited_owner from `tabCSKH Milestone Event` me "
+		"where me.work_item = wi.name and me.status = 'effective' "
+		"order by me.confirmed_at desc, me.creation desc limit 1)"
+		if has_milestone_tbl
+		else "null"
+	)
+	owner_expr = (
+		f"coalesce(nullif({ms_owner_sel}, ''), nullif(wi.owner_at_close, ''), nullif(wi.closed_by, ''), wi.assigned_to)"
+		if has_milestone_tbl
+		else "coalesce(nullif(wi.owner_at_close, ''), nullif(wi.closed_by, ''), wi.assigned_to)"
+	)
+	per_staff_owner_expr = (
+		f"coalesce(nullif({ms_owner_sel}, ''), nullif(wi.assigned_to, ''), nullif(wi.owner_at_close, ''), wi.closed_by)"
+		if has_milestone_tbl
+		else "coalesce(nullif(wi.assigned_to, ''), nullif(wi.owner_at_close, ''), wi.closed_by)"
+	)
+	ms_days_sel = (
+		"(select max(me.confirmed_days_at_milestone) from `tabCSKH Milestone Event` me "
+		"where me.work_item = wi.name and me.status = 'effective')"
+		if has_milestone_tbl
+		else "null"
+	)
+	fallback_days_expr = (
+		"case when coalesce(wi.legacy_7d_rule, 0) = 1 then 7 else 8 end" if has_legacy_7d_col else "8"
+	)
+	achieved_days_sel = f"coalesce(nullif(wi.workdays_completed, 0), {ms_days_sel}, {fallback_days_expr})"
+
+	return {
+		"achieved_sql": achieved_sql,
+		"achieved_at_sql": achieved_at_sql,
+		"working_sql": working_sql,
+		"dropped_active_sql": dropped_active_sql,
+		"dropped_closed_sql": dropped_closed_sql,
+		"owner_expr": owner_expr,
+		"per_staff_owner_expr": per_staff_owner_expr,
+		"achieved_days_sel": achieved_days_sel,
+		"legacy_sel": "coalesce(wi.legacy_7d_rule, 0) as legacy_7d_rule"
+		if has_legacy_7d_col
+		else "0 as legacy_7d_rule",
+	}
+
+
 def get_daily_acceptance_board(
 	*,
 	target_date: str | None = None,
@@ -491,6 +627,31 @@ def get_daily_acceptance_board(
 		}
 
 	is_global = scope["scope"] in ("system", "all")
+	has_gt7d_col = frappe.db.has_column("CSKH Work Item", "has_gt7d_milestone")
+	has_legacy_7d_col = frappe.db.has_column("CSKH Work Item", "legacy_7d_rule")
+	has_placement_tbl = frappe.db.table_exists("CSKH Placement")
+	has_milestone_tbl = frappe.db.table_exists("CSKH Milestone Event")
+	sql_parts = _acceptance_sql_clauses(
+		has_gt7d_col=has_gt7d_col,
+		has_legacy_7d_col=has_legacy_7d_col,
+		has_placement_tbl=has_placement_tbl,
+		has_milestone_tbl=has_milestone_tbl,
+	)
+	achieved_sql = sql_parts["achieved_sql"]
+	achieved_at_sql = sql_parts["achieved_at_sql"]
+	working_sql = sql_parts["working_sql"]
+	dropped_active_sql = sql_parts["dropped_active_sql"]
+	dropped_closed_sql = sql_parts["dropped_closed_sql"]
+	owner_expr = sql_parts["owner_expr"]
+	per_staff_owner_expr = sql_parts["per_staff_owner_expr"]
+	achieved_days_sel = sql_parts["achieved_days_sel"]
+	legacy_sel = sql_parts["legacy_sel"]
+
+	drop_closed_params = (
+		(period_start, period_end, period_start, period_end, p_from, p_to)
+		if has_placement_tbl
+		else (period_start, period_end)
+	)
 
 	camp_sql = " and wi.campaign = %s" if camp_val else ""
 	camp_params = (camp_val,) if camp_val else ()
@@ -501,10 +662,10 @@ def get_daily_acceptance_board(
 		closed_owner_sql = ""
 		closed_owner_params: tuple = ()
 	else:
-		# Marketing staff strict self scope
+		# Marketing staff strict self scope (covers both closed items and active v6 8d milestones)
 		active_owner_sql = " and wi.assigned_to = %s"
 		active_owner_params = (actor,)
-		closed_owner_sql = " and coalesce(nullif(wi.owner_at_close, ''), wi.closed_by) = %s"
+		closed_owner_sql = f" and {owner_expr} = %s"
 		closed_owner_params = (actor,)
 
 	# 1. Aggregate summary across scope
@@ -516,9 +677,9 @@ def get_daily_acceptance_board(
 			sum(case when wi.worker_stage = 'consulting' then 1 else 0 end) as consulting,
 			sum(case when wi.worker_stage = 'interview_scheduled' then 1 else 0 end) as interview_scheduled,
 			sum(case when wi.worker_stage = 'interview_scheduled' and wi.interview_date <= %s then 1 else 0 end) as interview_due_today,
-			sum(case when wi.worker_stage = 'working_care' then 1 else 0 end) as working_1_to_6,
-			sum(case when wi.worker_stage = 'working_care' and (wi.last_workday_logged_on is null or wi.last_workday_logged_on < %s) then 1 else 0 end) as workday_unlogged_today,
-			sum(case when wi.worker_stage = 'dropped_early' then 1 else 0 end) as dropped_active
+			sum(case when {working_sql} then 1 else 0 end) as working_1_to_6,
+			sum(case when {working_sql} and (wi.last_workday_logged_on is null or wi.last_workday_logged_on < %s) then 1 else 0 end) as workday_unlogged_today,
+			sum(case when {dropped_active_sql} then 1 else 0 end) as dropped_active
 		from `tabCSKH Work Item` wi
 		where wi.status in ('assigned', 'in_progress', 'on_hold'){camp_sql}{active_owner_sql}
 		""",
@@ -531,9 +692,9 @@ def get_daily_acceptance_board(
 		select
 			sum(case when wi.creation >= %s and wi.creation < %s and wi.source_type = 'self_sourced' then 1 else 0 end) as self_sourced_period,
 			sum(case when wi.creation >= %s and wi.creation < %s then 1 else 0 end) as intake_period,
-			sum(case when wi.completed_7d_at >= %s and wi.completed_7d_at < %s and wi.worker_stage = 'completed_7_days' then 1 else 0 end) as completed_7d_period,
-			sum(case when wi.completed_7d_at >= %s and wi.completed_7d_at < %s and wi.worker_stage = 'completed_7_days' then 1 else 0 end) as completed_7d_today,
-			sum(case when wi.closed_at >= %s and wi.closed_at < %s and wi.worker_stage in ('dropped_early', 'stopped') and coalesce(wi.workdays_completed, 0) > 0 and coalesce(wi.workdays_completed, 0) < 7 then 1 else 0 end) as dropped_closed_period
+			sum(case when {achieved_at_sql} >= %s and {achieved_at_sql} < %s and {achieved_sql} then 1 else 0 end) as completed_7d_period,
+			sum(case when {achieved_at_sql} >= %s and {achieved_at_sql} < %s and {achieved_sql} then 1 else 0 end) as completed_7d_today,
+			sum(case when {dropped_closed_sql} then 1 else 0 end) as dropped_closed_period
 		from `tabCSKH Work Item` wi
 		where 1=1{camp_sql}{closed_owner_sql if not is_global else ""}
 		""",
@@ -546,8 +707,7 @@ def get_daily_acceptance_board(
 			period_end,
 			day_start,
 			day_end,
-			period_start,
-			period_end,
+			*drop_closed_params,
 			*camp_params,
 			*(closed_owner_params if not is_global else ()),
 		),
@@ -628,7 +788,7 @@ def get_daily_acceptance_board(
 			select wi.name as work_item, wi.lead, wi.campaign, wi.assigned_to,
 			       wi.target_factory, wi.target_industrial_zone, wi.onboard_date,
 			       coalesce(wi.workdays_completed, 0) as workdays_completed,
-			       coalesce(wi.target_workdays, 8) as target_workdays,
+			       wi.target_workdays, {legacy_sel},
 			       wi.last_workday_logged_on,
 			       c.title as campaign_title, c.factory_name, c.industrial_zone,
 			       l.lead_name, l.first_name, l.mobile_no
@@ -636,7 +796,7 @@ def get_daily_acceptance_board(
 			inner join `tabCRM Lead` l on l.name = wi.lead
 			left join `tabCSKH Campaign` c on c.name = wi.campaign
 			where wi.status in ('assigned', 'in_progress', 'on_hold')
-			  and wi.worker_stage = 'working_care'{camp_sql}{active_owner_sql}
+			  and {working_sql}{camp_sql}{active_owner_sql}
 			order by case when wi.last_workday_logged_on is null or wi.last_workday_logged_on < %s then 0 else 1 end asc,
 			         coalesce(wi.workdays_completed, 0) desc, wi.modified desc
 			limit 50
@@ -646,6 +806,10 @@ def get_daily_acceptance_board(
 		)
 		for r in wd_rows:
 			logged_today = bool(r.last_workday_logged_on and getdate(r.last_workday_logged_on) >= day_date)
+			is_leg = bool(int(r.get("legacy_7d_rule") or 0))
+			eff_target = (
+				max(int(r.target_workdays or 7), 1) if is_leg else max(int(r.target_workdays or 8), 8)
+			)
 			pending_workdays.append(
 				{
 					"work_item": r.work_item,
@@ -657,7 +821,8 @@ def get_daily_acceptance_board(
 					"industrial_zone": r.target_industrial_zone or r.industrial_zone or "",
 					"onboard_date": str(r.onboard_date) if r.onboard_date else "",
 					"workdays_completed": int(r.workdays_completed or 0),
-					"target_workdays": max(int(r.target_workdays or 8), 1),
+					"target_workdays": eff_target,
+					"legacy_7d_rule": is_leg,
 					"logged_today": logged_today,
 				}
 			)
@@ -665,24 +830,26 @@ def get_daily_acceptance_board(
 		c7_rows = frappe.db.sql(
 			f"""
 			select wi.name as work_item, wi.lead, wi.campaign,
-			       coalesce(nullif(wi.owner_at_close, ''), wi.closed_by, wi.assigned_to) as owner_user,
+			       {owner_expr} as owner_user,
 			       wi.target_factory, wi.target_industrial_zone, wi.onboard_date,
-			       coalesce(wi.workdays_completed, 7) as workdays_completed,
-			       wi.completed_7d_at,
+			       {achieved_days_sel} as workdays_completed,
+			       {achieved_at_sql} as completed_7d_at,
+			       {legacy_sel},
 			       c.title as campaign_title, c.factory_name, c.industrial_zone,
 			       l.lead_name, l.first_name, l.mobile_no
 			from `tabCSKH Work Item` wi
 			inner join `tabCRM Lead` l on l.name = wi.lead
 			left join `tabCSKH Campaign` c on c.name = wi.campaign
-			where wi.worker_stage = 'completed_7_days'
-			  and wi.completed_7d_at >= %s and wi.completed_7d_at < %s{camp_sql}{closed_owner_sql}
-			order by wi.completed_7d_at desc
+			where {achieved_sql}
+			  and {achieved_at_sql} >= %s and {achieved_at_sql} < %s{camp_sql}{closed_owner_sql}
+			order by {achieved_at_sql} desc
 			limit 50
 			""",
 			(period_start, period_end, *camp_params, *closed_owner_params),
 			as_dict=True,
 		)
 		for r in c7_rows:
+			is_leg = bool(int(r.get("legacy_7d_rule") or 0))
 			completed_7d_items.append(
 				{
 					"work_item": r.work_item,
@@ -693,7 +860,10 @@ def get_daily_acceptance_board(
 					"factory": r.target_factory or r.factory_name or r.campaign_title or "",
 					"industrial_zone": r.target_industrial_zone or r.industrial_zone or "",
 					"onboard_date": str(r.onboard_date) if r.onboard_date else "",
-					"workdays_completed": int(r.workdays_completed or 7),
+					"workdays_completed": int(
+						r.workdays_completed if r.workdays_completed is not None else (7 if is_leg else 8)
+					),
+					"legacy_7d_rule": is_leg,
 					"completed_7d_at": r.completed_7d_at,
 				}
 			)
@@ -748,7 +918,8 @@ def get_daily_acceptance_board(
 			       count(*) as active_cnt,
 			       sum(case when coalesce(wi.connected_attempt_count, 0) > 0 then 1 else 0 end) as conn_cnt,
 			       sum(case when wi.worker_stage = 'interview_scheduled' then 1 else 0 end) as iv_cnt,
-			       sum(case when wi.worker_stage = 'working_care' then 1 else 0 end) as wk_cnt
+			       sum(case when {working_sql} then 1 else 0 end) as wk_cnt,
+			       sum(case when {dropped_active_sql} then 1 else 0 end) as drop_act_cnt
 			from `tabCSKH Work Item` wi
 			where wi.status in ('assigned', 'in_progress', 'on_hold')
 			  and wi.assigned_to is not null and wi.assigned_to != ''{camp_sql}
@@ -762,17 +933,28 @@ def get_daily_acceptance_board(
 			s["connected_active"] += int(r.conn_cnt or 0)
 			s["interview_scheduled"] += int(r.iv_cnt or 0)
 			s["working_1_to_6"] += int(r.wk_cnt or 0)
+			s["dropped_period"] += int(r.get("drop_act_cnt") or 0)
 
 		for r in frappe.db.sql(
 			f"""
-			select coalesce(nullif(wi.assigned_to, ''), nullif(wi.owner_at_close, ''), wi.closed_by) as u,
-			       sum(case when wi.creation >= %s and wi.creation < %s and wi.source_type = 'self_sourced' then 1 else 0 end) as self_cnt,
-			       sum(case when wi.completed_7d_at >= %s and wi.completed_7d_at < %s and wi.worker_stage = 'completed_7_days' then 1 else 0 end) as c7_today,
-			       sum(case when wi.completed_7d_at >= %s and wi.completed_7d_at < %s and wi.worker_stage = 'completed_7_days' then 1 else 0 end) as c7_period,
-			       sum(case when wi.closed_at >= %s and wi.closed_at < %s and wi.worker_stage in ('dropped_early', 'stopped') and coalesce(wi.workdays_completed, 0) > 0 and coalesce(wi.workdays_completed, 0) < 7 then 1 else 0 end) as drop_cnt
-			from `tabCSKH Work Item` wi
-			where 1=1{camp_sql}
-			group by u
+			select
+				t.u as u,
+				sum(t.is_self) as self_cnt,
+				sum(t.is_c7_today) as c7_today,
+				sum(t.is_c7_period) as c7_period,
+				sum(t.is_drop) as drop_cnt
+			from (
+				select
+					{per_staff_owner_expr} as u,
+					case when wi.creation >= %s and wi.creation < %s and wi.source_type = 'self_sourced' then 1 else 0 end as is_self,
+					case when {achieved_at_sql} >= %s and {achieved_at_sql} < %s and {achieved_sql} then 1 else 0 end as is_c7_today,
+					case when {achieved_at_sql} >= %s and {achieved_at_sql} < %s and {achieved_sql} then 1 else 0 end as is_c7_period,
+					case when {dropped_closed_sql} then 1 else 0 end as is_drop
+				from `tabCSKH Work Item` wi
+				where 1=1{camp_sql}
+			) t
+			where t.u is not null and t.u != ''
+			group by t.u
 			""",
 			(
 				period_start,
@@ -781,8 +963,7 @@ def get_daily_acceptance_board(
 				day_end,
 				period_start,
 				period_end,
-				period_start,
-				period_end,
+				*drop_closed_params,
 				*camp_params,
 			),
 			as_dict=True,
@@ -855,10 +1036,10 @@ def export_acceptance_csv(
 				"Tự khai thác trong kỳ",
 				"Đang bảo hộ chăm sóc",
 				"Hẹn phỏng vấn KCN",
-				"Đang đi làm (1-6 công)",
-				"Đạt đủ 7 công hôm nay",
-				"Đạt đủ 7 công trong kỳ",
-				"Nghỉ sớm trước 7 công",
+				"Đang đi làm (1-7 công)",
+				"Đạt mốc > 7 ngày (≥ 8 công) hôm nay",
+				"Đạt mốc > 7 ngày (≥ 8 công) trong kỳ",
+				"Nghỉ trước mốc > 7 ngày (< 8 công)",
 			]
 		)
 		for row in board["per_staff"]:
@@ -886,7 +1067,7 @@ def export_acceptance_csv(
 				"Khu công nghiệp",
 				"Ngày vào xưởng",
 				"Số ngày công",
-				"Thời điểm chốt 7 ngày công",
+				"Thời điểm đạt mốc > 7 ngày (≥ 8 công)",
 			]
 		)
 		for item in board["completed_7d_items"]:

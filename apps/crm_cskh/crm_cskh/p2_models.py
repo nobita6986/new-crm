@@ -402,7 +402,7 @@ DEFAULT_OUTCOME_CODES = (
 	{
 		"code": "onboarded_working",
 		"label_vi": "Đã vào xưởng đi làm (Bắt đầu tính công)",
-		"description": "Người lao động đã nhận việc vào nhà máy KCN; chuyển sang giai đoạn chăm sóc giữ chân từ công thứ 1 đến đủ 7 ngày công.",
+		"description": "Người lao động đã nhận việc vào nhà máy KCN; chuyển sang giai đoạn theo dõi từ ngày công thứ 1 đến mốc trên 7 ngày (≥ 8 ngày công thực tế).",
 		"result_group": "positive",
 		"is_contact_attempt": 1,
 		"is_connected": 1,
@@ -422,7 +422,7 @@ DEFAULT_OUTCOME_CODES = (
 	{
 		"code": "workday_checkin",
 		"label_vi": "Cập nhật ngày công & Chăm sóc giữ chân",
-		"description": "Xác nhận người lao động tiếp tục đi làm cuối ngày (1-6 ngày công) hoặc trao đổi tháo gỡ khó khăn ca kíp/KTX.",
+		"description": "Xác nhận người lao động tiếp tục đi làm (1-7 ngày công) hoặc trao đổi tháo gỡ khó khăn ca kíp/KTX.",
 		"result_group": "positive",
 		"is_contact_attempt": 1,
 		"is_connected": 1,
@@ -441,8 +441,8 @@ DEFAULT_OUTCOME_CODES = (
 	},
 	{
 		"code": "completed_7_days",
-		"label_vi": "Đạt đủ 7 ngày công — Chốt nghiệm thu",
-		"description": "Người lao động đã đi làm đủ 7 ngày công thực tế; chốt hoàn tất chăm sóc và ghi nhận kết quả nghiệm thu cuối ngày cho nhân viên Marketing.",
+		"label_vi": "Đạt mốc trên 7 ngày (≥ 8 công) — Chốt chăm sóc",
+		"description": "Mã cũ đã khóa: mốc đạt chuẩn tính từ 8 ngày công thực tế trở lên (> 7 ngày công) qua bước xác nhận ngày công.",
 		"result_group": "converted",
 		"is_contact_attempt": 1,
 		"is_connected": 1,
@@ -463,8 +463,8 @@ DEFAULT_OUTCOME_CODES = (
 	},
 	{
 		"code": "dropped_before_7_days",
-		"label_vi": "Nghỉ ngang trước 7 ngày công",
-		"description": "Người lao động nghỉ việc trước khi đạt mốc 7 ngày công; bắt buộc ghi rõ lý do nghỉ để rút kinh nghiệm hoặc tư vấn sang nhà máy khác.",
+		"label_vi": "Nghỉ ngang trước mốc > 7 ngày (< 8 công)",
+		"description": "Mã cũ đã khóa: ghi nhận nghỉ việc trước mốc trên 7 ngày (< 8 ngày công) qua bước ghi nghỉ việc trên hồ sơ.",
 		"result_group": "negative",
 		"is_contact_attempt": 1,
 		"is_connected": 1,
@@ -523,6 +523,22 @@ _LEGACY_V1_OUTCOME_DEFAULTS: dict[str, tuple[str, str]] = {
 	"do_not_contact": (
 		"Yêu cầu ngừng liên hệ (DNC)",
 		"Khách hàng yêu cầu ngừng liên hệ; gắn cờ tuân thủ DNC toàn cục trên Lead.",
+	),
+	"onboarded_working": (
+		"Đã vào xưởng đi làm (Bắt đầu tính công)",
+		"Người lao động đã nhận việc vào nhà máy KCN; chuyển sang giai đoạn chăm sóc giữ chân từ công thứ 1 đến đủ 7 ngày công.",
+	),
+	"workday_checkin": (
+		"Cập nhật ngày công & Chăm sóc giữ chân",
+		"Xác nhận người lao động tiếp tục đi làm cuối ngày (1-6 ngày công) hoặc trao đổi tháo gỡ khó khăn ca kíp/KTX.",
+	),
+	"completed_7_days": (
+		"Đạt đủ 7 ngày công — Chốt nghiệm thu",
+		"Người lao động đã đi làm đủ 7 ngày công thực tế; chốt hoàn tất chăm sóc và ghi nhận kết quả nghiệm thu cuối ngày cho nhân viên Marketing.",
+	),
+	"dropped_before_7_days": (
+		"Nghỉ ngang trước 7 ngày công",
+		"Người lao động nghỉ việc trước khi đạt mốc 7 ngày công; bắt buộc ghi rõ lý do nghỉ để rút kinh nghiệm hoặc tư vấn sang nhà máy khác.",
 	),
 }
 

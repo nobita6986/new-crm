@@ -5908,6 +5908,414 @@ async function runPage(pageJs, role, urlSearch) {
 		self.assertTrue(out["mgr_sla"]["hasSlaTable"])
 		self.assertIn("crm_cskh.api.sla.list_obligations", out["mgr_sla"]["endpoints"])
 
+	def test_def_ui_01_02_04_05_regression_suite(self) -> None:
+		"""Regression guard for DEF-UI-02 (sheet switch header auto-detect), DEF-UI-04 (BOD /cskh/my-customers 403), DEF-UI-01 (filtered business error without internal leaks), and DEF-UI-05 (7 vs 8 workday labels)."""
+		import csv
+		import json
+		import shutil
+		import subprocess
+		from unittest import mock
+
+		from crm_cskh import worker_care_strings
+		from crm_cskh.services import runtime_cache
+		from crm_cskh.www import cskh_context
+		from crm_cskh.www.cskh import my_customers as my_customers_page
+
+		def _read_app(rel_path: str) -> str:
+			with open(os.path.join(_APP_ROOT, "crm_cskh", rel_path), encoding="utf-8") as fh:
+				return fh.read()
+
+		# --- DEF-UI-04: Pure BOD denied on /cskh/my-customers; Staff/Leader/Admin allowed ---
+		stub_ui_bundle = {
+			"error_codes": [],
+			"i18n": {},
+			"error_texts": {},
+			"error_codes_json": "[]",
+			"i18n_json": "{}",
+			"error_texts_json": "{}",
+			"asset_version": "test",
+		}
+		stub_branding = {
+			"splash_image": "",
+			"favicon": "",
+			"brand_html": "",
+			"banner_image": "",
+			"app_logo": "",
+		}
+		with (
+			mock.patch.object(cskh_context, "_get_or_init_csrf_token", return_value="csrf-tok"),
+			mock.patch.object(cskh_context, "is_p3_enabled", return_value=False),
+			mock.patch.object(cskh_context, "is_qa_enabled", return_value=False),
+			mock.patch.object(frappe, "_", side_effect=lambda s, **_k: s),
+			mock.patch.object(
+				frappe,
+				"throw",
+				side_effect=lambda msg, exc=frappe.ValidationError, **_k: (_ for _ in ()).throw(exc(msg)),
+			),
+			mock.patch.object(cskh_context, "_", side_effect=lambda s, **_k: s),
+			mock.patch.object(my_customers_page, "_", side_effect=lambda s, **_k: s),
+			mock.patch.object(
+				cskh_context,
+				"timezone_context",
+				return_value={"site": "Asia/Ho_Chi_Minh", "effective": "Asia/Ho_Chi_Minh"},
+			),
+			mock.patch.object(runtime_cache, "get_static_cskh_ui_bundle", return_value=stub_ui_bundle),
+			mock.patch.object(runtime_cache, "get_website_branding", return_value=stub_branding),
+		):
+			frappe.session.user = "bod@crm.vn"
+			with self.assertRaises(frappe.PermissionError):
+				my_customers_page.get_context(frappe._dict(boot={}))
+
+			for allowed_u in ("staff.a@crm.vn", "mgr.north@crm.vn", "admin@crm.vn"):
+				frappe.session.user = allowed_u
+				ctx = my_customers_page.get_context(frappe._dict(boot={}))
+				self.assertEqual(ctx.cskh_route, "/cskh/my-customers")
+
+		my_cust_html = _read_app("www/cskh/my-customers.html")
+		my_cust_js = _read_app("public/cskh/my-customers.js")
+		self.assertNotIn("caps.admin || caps.bod", my_cust_js)
+		self.assertIn(
+			'{% if (cskh_capabilities or {}).get("pii") %}\n<a class="cskh-btn is-small" href="/cskh/callbacks">',
+			my_cust_html,
+		)
+
+		# --- DEF-UI-05: Synchronized > 7 days (>= 8 workdays) labels across strings & vi.csv ---
+		vi_map = {}
+		with open(
+			os.path.join(_APP_ROOT, "crm_cskh", "translations", "vi.csv"), encoding="utf-8", newline=""
+		) as fh:
+			for row in csv.reader(fh):
+				if len(row) >= 2 and row[0]:
+					vi_map[row[0]] = row[1]
+
+		for key, expected_tokens in (
+			("Working (1-6 days)", ("1-7 công",)),
+			("Completed 7 workdays", ("trên 7 ngày", "8 công")),
+			("Dropped before 7 days", ("< 8 công",)),
+			("7-workday stage", ("trên 7 ngày", "8 công")),
+			(
+				"Source workers, protect phone numbers instantly, and track care until 7 workdays.",
+				("trên 7 ngày", "8 ngày công"),
+			),
+		):
+			tr_py = worker_care_strings.TRANSLATIONS[key]
+			tr_csv = vi_map[key]
+			self.assertEqual(tr_py, tr_csv, f"Mismatch between worker_care_strings and vi.csv for {key!r}")
+			for tok in expected_tokens:
+				self.assertIn(tok, tr_csv, f"Missing {tok!r} in vi.csv translation for {key!r}: {tr_csv!r}")
+			self.assertNotIn("1-6 công", tr_csv)
+			self.assertNotIn("Đạt đủ 7 ngày công", tr_csv)
+			self.assertNotIn("Nghỉ sớm trước 7 công", tr_csv)
+
+		# --- DEF-UI-02 & DEF-UI-01: Node VM runtime verification of import.js sheet switching & cskh.js error filter ---
+		node_bin = shutil.which("node")
+		self.assertIsNotNone(node_bin, "Node.js is required for JS regression check")
+		public_dir = os.path.join(_APP_ROOT, "crm_cskh", "public", "cskh")
+		vm_script = r"""
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const pubDir = process.argv[1];
+
+// 1) DEF-UI-02: import.js sheet-switch auto-detects new sheet's suggested_header_row (1 -> 2 -> 0 -> 2 -> 1)
+function makeEl(tag, attrs = {}) {
+  const n = {
+    nodeType: 1, tagName: String(tag).toUpperCase(), id: attrs.id || '',
+    className: attrs.class || '', textContent: attrs.text !== undefined ? String(attrs.text) : '',
+    value: attrs.value !== undefined ? String(attrs.value) : '',
+    checked: Boolean(attrs.checked), disabled: Boolean(attrs.disabled), hidden: Boolean(attrs.hidden),
+    children: [], childNodes: [], options: [], listeners: {},
+    classList: { add() {}, remove() {} }, style: {},
+    setAttribute(k, v) { this[k] = v; },
+    getAttribute(k) { return this[k] || null; },
+    appendChild(c) {
+      this.children.push(c); this.childNodes.push(c);
+      if (this.tagName === 'SELECT' && c && c.tagName === 'OPTION') this.options.push(c);
+      return c;
+    },
+    removeChild(c) {
+      this.children = this.children.filter(x => x !== c);
+      this.childNodes = this.childNodes.filter(x => x !== c);
+      if (this.tagName === 'SELECT') this.options = this.options.filter(x => x !== c);
+    },
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    async fire(ev) { for (const fn of (this.listeners[ev] || [])) await fn({ target: this }); },
+  };
+  Object.defineProperty(n, 'firstChild', { get() { return this.children[0] || null; } });
+  return n;
+}
+
+const byId = {};
+const reg = (id, tag, attrs = {}) => { const e = makeEl(tag, Object.assign({ id }, attrs)); byId[id] = e; return e; };
+const fileInput = reg('import-file', 'input');
+const sheetSelect = reg('import-sheet-select', 'select');
+const headerRowInput = reg('import-header-row', 'input', { value: '1' });
+const noHeaderCheckbox = reg('import-no-header', 'input', { checked: false });
+reg('import-csv-options', 'div', { hidden: true });
+reg('import-csv-delimiter', 'select');
+reg('import-csv-encoding', 'select');
+reg('import-inspect-btn', 'button');
+const inspectMeta = reg('import-inspect-meta', 'span');
+reg('import-id-warning', 'div', { hidden: true });
+reg('import-headerless-warning', 'div', { hidden: true });
+reg('import-alert', 'div');
+reg('import-columns-sample-wrap', 'div', { hidden: true });
+reg('import-columns-sample-table', 'div');
+reg('import-confirm-mapping', 'input', { checked: false });
+reg('import-preview', 'button');
+reg('import-confirm', 'button');
+reg('import-reset', 'button');
+reg('step-preview', 'div', { hidden: false });
+const phoneCol = reg('import-phone-column', 'select');
+const nameCol = reg('import-name-column', 'select');
+for (const id of [
+  'import-secondary-phone-column','import-lastname-column','import-firstname-column',
+  'import-source-column','import-referrer-column','import-birthyear-column',
+  'import-area-column','import-factory-column','import-iz-column','import-note-column',
+  'import-lead-source','import-source-group','import-referrer','import-assignment-mode',
+  'import-targets-field','import-assignment-targets','import-accept-missing-zero',
+  'import-open-recare','import-history-range','import-history-prev','import-history-next',
+  'import-history-loading','import-history-empty','import-history-table','import-history-rows',
+  'import-conflicts-loading','import-conflicts-empty','import-conflicts-table','import-conflicts-rows',
+  'import-conflicts-filter','import-conflicts-refresh','import-history-refresh',
+]) reg(id, 'div');
+
+const inspectCalls = [];
+const sheetInfoMap = {
+  '': {
+    file_display_name: 'multi.xlsx', extension: 'xlsx', selected_sheet: 'Sheet_Row1',
+    suggested_header_row: 1,
+    sheets: [
+      { name: 'Sheet_Row1', row_count_estimate: 5 },
+      { name: 'Sheet_Row2', row_count_estimate: 6 },
+      { name: 'Sheet_NoHeader', row_count_estimate: 4 },
+    ],
+    columns: [
+      { col_index: 0, header_label: 'Số điện thoại', sample_values: ['0911111111'] },
+      { col_index: 1, header_label: 'Họ và tên', sample_values: ['Nguyễn A'] },
+    ],
+    suggested_mapping: { phone: 0, full_name: 1 },
+  },
+  'Sheet_Row1': {
+    file_display_name: 'multi.xlsx', extension: 'xlsx', selected_sheet: 'Sheet_Row1',
+    suggested_header_row: 1,
+    sheets: [
+      { name: 'Sheet_Row1', row_count_estimate: 5 },
+      { name: 'Sheet_Row2', row_count_estimate: 6 },
+      { name: 'Sheet_NoHeader', row_count_estimate: 4 },
+    ],
+    columns: [
+      { col_index: 0, header_label: 'Số điện thoại', sample_values: ['0911111111'] },
+      { col_index: 1, header_label: 'Họ và tên', sample_values: ['Nguyễn A'] },
+    ],
+    suggested_mapping: { phone: 0, full_name: 1 },
+  },
+  'Sheet_Row2': {
+    file_display_name: 'multi.xlsx', extension: 'xlsx', selected_sheet: 'Sheet_Row2',
+    suggested_header_row: 2,
+    sheets: [
+      { name: 'Sheet_Row1', row_count_estimate: 5 },
+      { name: 'Sheet_Row2', row_count_estimate: 6 },
+      { name: 'Sheet_NoHeader', row_count_estimate: 4 },
+    ],
+    columns: [
+      { col_index: 0, header_label: 'SĐT', sample_values: ['0922222222'] },
+      { col_index: 1, header_label: 'Họ tên NLĐ', sample_values: ['Trần B'] },
+    ],
+    suggested_mapping: { phone: 0, full_name: 1 },
+  },
+  'Sheet_NoHeader': {
+    file_display_name: 'multi.xlsx', extension: 'xlsx', selected_sheet: 'Sheet_NoHeader',
+    suggested_header_row: 0,
+    sheets: [
+      { name: 'Sheet_Row1', row_count_estimate: 5 },
+      { name: 'Sheet_Row2', row_count_estimate: 6 },
+      { name: 'Sheet_NoHeader', row_count_estimate: 4 },
+    ],
+    columns: [
+      { col_index: 0, header_label: 'Cột 1', sample_values: ['0933333333'] },
+      { col_index: 1, header_label: 'Cột 2', sample_values: ['Lê C'] },
+    ],
+    suggested_mapping: { phone: 0, full_name: 1 },
+  },
+};
+
+const importCtx = {
+  console, setTimeout, clearTimeout, Promise, Set, Number, String, Boolean, Array, Object, RegExp, JSON, Math, Date, encodeURIComponent,
+  FileReader: class {
+    readAsDataURL() { this.result = 'data:application/octet-stream;base64,UEsDBAoAAAAA'; setTimeout(() => this.onload && this.onload(), 0); }
+  },
+  document: {
+    getElementById: (id) => byId[id] || (byId[id] = makeEl('div', { id })),
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  },
+  cskh: {
+    capabilities: () => ({ admin: true, pii: true }),
+    el: (tag, attrs, children) => {
+      const n = makeEl(tag, attrs);
+      (children || []).forEach(c => { if (c) n.appendChild(typeof c === 'string' ? { nodeType: 3, textContent: c } : c); });
+      return n;
+    },
+    t: (s) => s,
+    clear: (n) => { if (n) { n.children = []; n.childNodes = []; if (n.tagName === 'SELECT') n.options = []; } },
+    formatNumber: (v) => String(v),
+    formatDate: (v) => String(v || ''),
+    pager: () => ({ page: 1, pageSize: 20, goto() {}, update() {}, onChange() {} }),
+    sequencer: () => ({ next: () => 1, current: () => 1 }),
+    alert() {}, toast() {}, renderError() {},
+    async post(method) {
+      if (method === 'crm_cskh.api.marketing_crm.upload_marketing_import_file') {
+        return { file_id: 'FILE-1', file_name: 'multi.xlsx' };
+      }
+      return {};
+    },
+    async get(method, params) {
+      if (method === 'crm_cskh.api.marketing_crm.inspect_import_file') {
+        inspectCalls.push(Object.assign({}, params));
+        return sheetInfoMap[params.sheet_name || ''] || sheetInfoMap['Sheet_Row1'];
+      }
+      return { items: [], total: 0 };
+    },
+  },
+};
+importCtx.window = importCtx;
+vm.createContext(importCtx);
+vm.runInContext(fs.readFileSync(path.join(pubDir, 'import.js'), 'utf8'), importCtx);
+
+(async () => {
+  fileInput.files = [{ name: 'multi.xlsx' }];
+  await fileInput.fire('change');
+  await new Promise(r => setTimeout(r, 40));
+  const afterUpload = { sheet: sheetSelect.value, headerRow: headerRowInput.value, noHeader: noHeaderCheckbox.checked, phone: phoneCol.value, name: nameCol.value };
+
+  sheetSelect.value = 'Sheet_Row2';
+  await sheetSelect.fire('change');
+  await new Promise(r => setTimeout(r, 40));
+  const afterRow2 = { sheet: sheetSelect.value, headerRow: headerRowInput.value, noHeader: noHeaderCheckbox.checked, disabled: headerRowInput.disabled, previewHidden: byId['step-preview'].hidden };
+
+  sheetSelect.value = 'Sheet_NoHeader';
+  await sheetSelect.fire('change');
+  await new Promise(r => setTimeout(r, 40));
+  const afterNoHdr = { sheet: sheetSelect.value, noHeader: noHeaderCheckbox.checked, disabled: headerRowInput.disabled };
+
+  sheetSelect.value = 'Sheet_Row2';
+  await sheetSelect.fire('change');
+  await new Promise(r => setTimeout(r, 40));
+  const afterBackRow2 = { sheet: sheetSelect.value, headerRow: headerRowInput.value, noHeader: noHeaderCheckbox.checked, disabled: headerRowInput.disabled };
+
+  sheetSelect.value = 'Sheet_Row1';
+  await sheetSelect.fire('change');
+  await new Promise(r => setTimeout(r, 40));
+  const afterBackRow1 = { sheet: sheetSelect.value, headerRow: headerRowInput.value, noHeader: noHeaderCheckbox.checked, disabled: headerRowInput.disabled };
+
+  console.log(JSON.stringify({ inspectCalls, afterUpload, afterRow2, afterNoHdr, afterBackRow2, afterBackRow1 }));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+		proc = subprocess.run(
+			[node_bin, "-e", vm_script, public_dir],
+			capture_output=True,
+			text=True,
+			encoding="utf-8",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+		vm_out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+		# Every sheet switch must omit `header_row` so backend re-detects suggested_header_row!
+		self.assertEqual(len(vm_out["inspectCalls"]), 5)
+		for call in vm_out["inspectCalls"]:
+			self.assertNotIn("header_row", call, f"Sheet switch must not lock stale header_row: {call}")
+		self.assertEqual(vm_out["afterUpload"]["headerRow"], "1")
+		self.assertEqual(vm_out["afterRow2"]["headerRow"], "2")
+		self.assertFalse(vm_out["afterRow2"]["noHeader"])
+		self.assertFalse(vm_out["afterRow2"]["disabled"])
+		self.assertTrue(vm_out["afterRow2"]["previewHidden"])
+		self.assertTrue(vm_out["afterNoHdr"]["noHeader"])
+		self.assertTrue(vm_out["afterNoHdr"]["disabled"])
+		self.assertEqual(vm_out["afterBackRow2"]["headerRow"], "2")
+		self.assertFalse(vm_out["afterBackRow2"]["noHeader"])
+		self.assertFalse(vm_out["afterBackRow2"]["disabled"])
+		self.assertEqual(vm_out["afterBackRow1"]["headerRow"], "1")
+
+		# --- DEF-UI-01 (Real P1Error JSON via normalize_p1_error_response) & /cskh/settings 7/8 labels ---
+		from crm_cskh import p1_errors, p2_models
+		from crm_cskh.services import errors as p1_err_cls
+
+		# 1) Production P1Error (`allow_traceback=False`: Frappe omits `exception`, only sends `exc_type`)
+		p1_errors.clear_p1_error_context()
+		p1_err_cls.InvalidRequest(
+			"Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại. Nếu là ngày dự kiến trong tương lai, vui lòng chọn bước Hẹn nhận việc."
+		)
+		prod_resp = frappe._dict(
+			status_code=400,
+			mimetype="application/json",
+			data=json.dumps({"exc_type": "InvalidRequest"}, ensure_ascii=False),
+		)
+		p1_errors.normalize_p1_error_response(prod_resp)
+		prod_body = json.loads(prod_resp.data)
+		self.assertEqual(prod_body["code"], "INVALID_REQUEST")
+		self.assertEqual(prod_body["p1_code"], "INVALID_REQUEST")
+		self.assertIn("Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại", prod_body["message"])
+
+		# 2) DEV P1Error (Frappe sends `exception="crm_cskh.services.errors.Conflict: ..."`, no `message`)
+		p1_errors.clear_p1_error_context()
+		dev_resp = frappe._dict(
+			status_code=409,
+			mimetype="application/json",
+			data=json.dumps(
+				{
+					"exc_type": "Conflict",
+					"exception": "crm_cskh.services.errors.Conflict: Chỉ xác nhận nhận việc thực tế cho đợt chăm sóc đang mở.",
+					"exc": '["Traceback (most recent call last): ..."]',
+				},
+				ensure_ascii=False,
+			),
+		)
+		p1_errors.normalize_p1_error_response(dev_resp)
+		dev_body = json.loads(dev_resp.data)
+		self.assertEqual(dev_body["code"], "CONFLICT")
+		self.assertEqual(dev_body["exc"], "[]")
+		self.assertEqual(dev_body["message"], "Chỉ xác nhận nhận việc thực tế cho đợt chăm sóc đang mở.")
+
+		# 3) Internal leak & 403 Forbidden MUST NEVER be exposed in `payload["message"]`
+		p1_errors.clear_p1_error_context()
+		p1_err_cls.Conflict(
+			"Người lao động từng đi làm ở đợt trước; cần bật open_recare_for_resigned=true để mở lại."
+		)
+		leak_resp = frappe._dict(
+			status_code=409,
+			mimetype="application/json",
+			data=json.dumps({"exc_type": "Conflict"}, ensure_ascii=False),
+		)
+		p1_errors.normalize_p1_error_response(leak_resp)
+		leak_body = json.loads(leak_resp.data)
+		self.assertNotIn("message", leak_body)
+
+		p1_errors.clear_p1_error_context()
+		p1_err_cls.Forbidden("Không có quyền trên CRM-LEAD-00001")
+		forb_resp = frappe._dict(
+			status_code=403,
+			mimetype="application/json",
+			data=json.dumps({"exc_type": "Forbidden"}, ensure_ascii=False),
+		)
+		p1_errors.normalize_p1_error_response(forb_resp)
+		forb_body = json.loads(forb_resp.data)
+		self.assertNotIn("message", forb_body)
+
+		# 4) /cskh/settings outcome catalog (`p2_models.DEFAULT_OUTCOME_CODES`) has zero legacy 7d/1-6 wording
+		by_code = {row["code"]: row for row in p2_models.DEFAULT_OUTCOME_CODES}
+		self.assertIn("≥ 8 công", by_code["completed_7_days"]["label_vi"])
+		self.assertNotIn("Đạt đủ 7 ngày công", by_code["completed_7_days"]["label_vi"])
+		self.assertIn("< 8 công", by_code["dropped_before_7_days"]["label_vi"])
+		self.assertNotIn("trước 7 ngày công", by_code["dropped_before_7_days"]["label_vi"])
+		self.assertIn("1-7 ngày công", by_code["workday_checkin"]["description"])
+		self.assertNotIn("1-6 ngày công", by_code["workday_checkin"]["description"])
+		self.assertIn("≥ 8 ngày công", by_code["onboarded_working"]["description"])
+		self.assertIn("completed_7_days", p2_models._LEGACY_V1_OUTCOME_DEFAULTS)
+		self.assertIn("dropped_before_7_days", p2_models._LEGACY_V1_OUTCOME_DEFAULTS)
+
 
 if __name__ == "__main__":
 	unittest.main()

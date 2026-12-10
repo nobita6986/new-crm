@@ -304,6 +304,18 @@ function loadCskhSandbox(timezoneConfig) {
 		'do_not_contact'
 	)
 	assert.equal(cskhP2Api.buildWorkItemsQuery({ careFilter: 'closed' }).status, 'closed')
+	const qCompleted8d = cskhP2Api.buildWorkItemsQuery({ careFilter: 'completed_7_days' })
+	assert.equal(qCompleted8d.status, 'all')
+	assert.equal(qCompleted8d.care_state, 'completed_7_days')
+	assert.equal(
+		cskhP2Api.normalizeWorkItemRow({
+			work_item: 'WI-V6-8D-ACT',
+			status: 'in_progress',
+			workdays_completed: 8,
+			has_gt7d_milestone: 1,
+		}).over_7_days_achieved,
+		true
+	)
 	assert.equal(
 		cskhP2Api.buildWorkItemsQuery({ careFilter: 'followup_due' }).followup_filter,
 		'today'
@@ -387,6 +399,345 @@ function loadCskhSandbox(timezoneConfig) {
 			`F-P2-01 anti-workaround guard: ${name} must not strip [H:<16hex>] on the client`
 		)
 	}
+
+	// DEF-UI-04: my-customers.js must never grant scope reads via caps.bod
+	assert(
+		!myCustomersSrc.includes('caps.admin || caps.bod'),
+		'DEF-UI-04 regression: my-customers.js must not include caps.bod in canReadScope'
+	)
+}
+
+// ---------------------------------------------------------------------------
+// 7. DEF-UI-01: Safe filtered business error display & internal-leak blocking
+// ---------------------------------------------------------------------------
+{
+	const sb = loadCskhSandbox({
+		site: 'Asia/Ho_Chi_Minh',
+		user: '',
+		effective: 'Asia/Ho_Chi_Minh',
+		server_now_iso: '2026-12-09T10:00:00+07:00',
+	})
+	sb.window.cskhI18n = {
+		'An error occurred while processing the request.': 'Đã xảy ra lỗi khi xử lý yêu cầu.',
+		'A phone number is required.': 'Bắt buộc nhập số điện thoại.',
+	}
+	sb.window.cskhErrorTexts = {
+		INVALID_REQUEST: 'Yêu cầu không hợp lệ.',
+		CONFLICT: 'Thao tác xung đột với trạng thái hiện tại của dữ liệu.',
+		FORBIDDEN: 'Bạn không có quyền thực hiện thao tác này.',
+		NOT_FOUND: 'Không tìm thấy dữ liệu yêu cầu.',
+	}
+
+	function collectText(node) {
+		if (!node) return ''
+		if (typeof node.textContent === 'string' && (!node.children || !node.children.length)) {
+			return node.textContent
+		}
+		return (node.children || []).map(collectText).join('')
+	}
+
+	function renderAndRead(err) {
+		const box = sb.document.createElement('div')
+		box.firstChild = null
+		box.removeChild = function () {
+			this.children = []
+			this.childNodes = []
+			this.firstChild = null
+		}
+		const origAppend = box.appendChild.bind(box)
+		box.appendChild = function (ch) {
+			origAppend(ch)
+			this.firstChild = this.children[0] || null
+			return ch
+		}
+		sb.cskh.renderError(box, err)
+		return collectText(box)
+	}
+
+	// 1. Clean Vietnamese business error (future actual_start_date) MUST be displayed
+	const futureMsg =
+		'Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại. Nếu là ngày dự kiến trong tương lai, vui lòng chọn bước Hẹn nhận việc.'
+	const renderedFuture = renderAndRead({
+		status: 400,
+		code: 'INVALID_REQUEST',
+		message: futureMsg,
+		body: { exc_type: 'INVALID_REQUEST', code: 'INVALID_REQUEST' },
+	})
+	assert(
+		renderedFuture.includes(futureMsg),
+		`DEF-UI-01: expected future start date message, got: ${renderedFuture}`
+	)
+
+	// 2. Catalogued English message translates cleanly
+	const renderedCat = renderAndRead({
+		status: 400,
+		code: 'INVALID_REQUEST',
+		message: 'A phone number is required.',
+	})
+	assert(renderedCat.includes('Bắt buộc nhập số điện thoại.'), renderedCat)
+
+	// 3. Adversarial internal-leak payloads MUST be blocked (fail-closed)
+	const leakPayloads = [
+		{
+			name: 'sql_500',
+			err: {
+				status: 500,
+				code: 'HTTP_500',
+				message: "pymysql.err.OperationalError: (1062, \"Duplicate entry 'WI-001' for key 'tabCSKH Work Item'\")",
+				body: { exc_type: 'OperationalError' },
+			},
+			forbidden: ['OperationalError', '1062', 'tabCSKH', 'WI-001'],
+		},
+		{
+			name: 'traceback_400',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: 'Traceback (most recent call last): File "/workspace/apps/crm_cskh/api.py", line 42',
+				body: { exc_type: 'INVALID_REQUEST' },
+			},
+			forbidden: ['Traceback', '/workspace/', 'api.py'],
+		},
+		{
+			name: 'vi_mixed_table',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: 'Lỗi truy vấn bảng `tabCSKH Placement` khi cập nhật dữ liệu.',
+				body: { exc_type: 'INVALID_REQUEST' },
+			},
+			forbidden: ['tabCSKH', 'Placement'],
+		},
+		{
+			name: 'internal_param_snake_case',
+			err: {
+				status: 400,
+				code: 'CONFLICT',
+				message: 'Người lao động từng đi làm; cần bật open_recare_for_resigned=true để mở lại.',
+				body: { exc_type: 'CONFLICT' },
+			},
+			forbidden: ['open_recare_for_resigned'],
+		},
+		{
+			name: 'forbidden_echo',
+			err: {
+				status: 403,
+				code: 'FORBIDDEN',
+				message: 'Người dùng không có quyền trên hồ sơ CRM-LEAD-00001 của staff.b@crm.vn',
+				body: { exc_type: 'PermissionError' },
+			},
+			forbidden: ['CRM-LEAD-00001', 'staff.b@crm.vn'],
+		},
+		{
+			name: 'raw_english_exception',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: "KeyError: 'assigned_to' in crm_cskh.services.ownership",
+				body: { exc_type: 'KeyError' },
+			},
+			forbidden: ['KeyError', 'assigned_to', 'crm_cskh'],
+		},
+		{
+			name: 'html_injection',
+			err: {
+				status: 400,
+				code: 'INVALID_REQUEST',
+				message: 'Ngày không hợp lệ <script>alert(1)</script>',
+				body: { exc_type: 'INVALID_REQUEST' },
+			},
+			forbidden: ['<script>', 'alert(1)'],
+		},
+	]
+	for (const tc of leakPayloads) {
+		const out = renderAndRead(tc.err)
+		for (const bad of tc.forbidden) {
+			assert(
+				!out.includes(bad),
+				`DEF-UI-01 security failure (${tc.name}): leaked "${bad}" in "${out}"`
+			)
+		}
+	}
+
+	// 4. BOD mode (!pii) MUST additionally block phone numbers and emails
+	sb.window.cskhCapabilities = Object.assign({}, sb.window.cskhCapabilities, {
+		pii: false,
+		bod: true,
+	})
+	const renderedBodPii = renderAndRead({
+		status: 400,
+		code: 'CONFLICT',
+		message: 'Số điện thoại 0912345678 đang thuộc quyền phụ trách của staff.a@hrpartner.local.',
+		body: { exc_type: 'CONFLICT' },
+	})
+	assert(!renderedBodPii.includes('0912345678'), `BOD leaked phone: ${renderedBodPii}`)
+	assert(!renderedBodPii.includes('staff.a@hrpartner.local'), `BOD leaked email: ${renderedBodPii}`)
+
+	// 5. Real HTTP 400/409 P1Error JSON flow through BOTH `cskh.post()` AND `cskh.uploadPrivateFile()`
+	//    (Real Frappe P1Error response has NO `_server_messages` and may carry ONLY `exception` + `code`/`p1_code`!)
+	sb.window.frappe = { csrf_token: 'test-csrf-token' }
+	sb.document.querySelector = () => null
+	sb.window.cskhCapabilities = Object.assign({}, sb.window.cskhCapabilities, {
+		pii: true,
+		bod: false,
+	})
+	sb.window.cskhErrorTexts = Object.assign({}, sb.window.cskhErrorTexts, {
+		UNSUPPORTED_FORMAT: 'Định dạng tệp không được hỗ trợ.',
+	})
+	sb.window.cskhI18n = Object.assign({}, sb.window.cskhI18n, {
+		'Completed 7 workdays — closed': 'Đạt mốc trên 7 ngày (≥ 8 công) — Chốt chăm sóc',
+		'Dropped out before 7 workdays': 'Nghỉ ngang trước mốc > 7 ngày (< 8 công)',
+	})
+
+	// Legacy 7-day outcome labels (e.g. from /cskh/settings DB rows) normalize to >= 8 workdays
+	assert.equal(
+		sb.cskh.outcomeLabel('completed_7_days', 'Đạt đủ 7 ngày công — Chốt nghiệm thu'),
+		'Đạt mốc trên 7 ngày (≥ 8 công) — Chốt chăm sóc'
+	)
+	assert.equal(
+		sb.cskh.outcomeLabel('dropped_before_7_days', 'Nghỉ ngang trước 7 ngày công'),
+		'Nghỉ ngang trước mốc > 7 ngày (< 8 công)'
+	)
+
+	let nextFetchResponse = null
+	sb.fetch = async () => ({
+		ok: false,
+		status: nextFetchResponse.status,
+		json: async () => nextFetchResponse.body,
+	})
+	sb.FileReader = class {
+		readAsDataURL() {
+			this.result = 'data:application/octet-stream;base64,UEsDBAoAAAAA'
+			setTimeout(() => this.onload && this.onload(), 0)
+		}
+	}
+
+	// 5a. cskh.post() HTTP 400 real P1Error JSON (DEV shape: `exception` only, NO `message`, NO `_server_messages`)
+	nextFetchResponse = {
+		status: 400,
+		body: {
+			exc_type: 'INVALID_REQUEST',
+			code: 'INVALID_REQUEST',
+			p1_code: 'INVALID_REQUEST',
+			exc: '[]',
+			exception:
+				'crm_cskh.services.errors.InvalidRequest: Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại. Nếu là ngày dự kiến trong tương lai, vui lòng chọn bước Hẹn nhận việc.',
+		},
+	}
+	await sb.cskh
+		.post('crm_cskh.api.marketing_crm.lifecycle_action', { action_type: 'record_actual_start' })
+		.then(
+			() => assert.fail('Expected HTTP 400 rejection'),
+			(err) => {
+				assert.equal(err.status, 400)
+				assert.equal(err.code, 'INVALID_REQUEST')
+				assert.ok(err.body && err.body.p1_code === 'INVALID_REQUEST')
+				const rendered = renderAndRead(err)
+				assert(
+					rendered.includes('Ngày bắt đầu đi làm thực tế không được lớn hơn ngày hiện tại.'),
+					`cskh.post 400 real P1Error dropped business message: ${rendered}`
+				)
+				assert(!rendered.includes('crm_cskh.services.errors'), `Leaked module path: ${rendered}`)
+			}
+		)
+
+	// 5b. cskh.post() HTTP 409 real P1Error JSON (Conflict, `exception` only)
+	nextFetchResponse = {
+		status: 409,
+		body: {
+			exc_type: 'CONFLICT',
+			code: 'CONFLICT',
+			p1_code: 'CONFLICT',
+			exc: '[]',
+			exception: 'crm_cskh.services.errors.Conflict: Chỉ xác nhận nhận việc thực tế cho đợt chăm sóc đang mở.',
+		},
+	}
+	await sb.cskh
+		.post('crm_cskh.api.marketing_crm.lifecycle_action', { action_type: 'record_actual_start' })
+		.then(
+			() => assert.fail('Expected HTTP 409 rejection'),
+			(err) => {
+				assert.equal(err.status, 409)
+				assert.equal(err.code, 'CONFLICT')
+				const rendered = renderAndRead(err)
+				assert(
+					rendered.includes('Chỉ xác nhận nhận việc thực tế cho đợt chăm sóc đang mở.'),
+					`cskh.post 409 real P1Error dropped business message: ${rendered}`
+				)
+				assert(!rendered.includes('crm_cskh.services.errors'), `Leaked module path: ${rendered}`)
+			}
+		)
+
+	// 5c. cskh.post() HTTP 400/409 with internal leak embedded inside P1Error `exception` MUST stay blocked!
+	nextFetchResponse = {
+		status: 409,
+		body: {
+			exc_type: 'CONFLICT',
+			code: 'CONFLICT',
+			p1_code: 'CONFLICT',
+			exc: '[]',
+			exception:
+				'crm_cskh.services.errors.Conflict: Lỗi xung đột bảng `tabCSKH Placement` tại /workspace/apps/crm_cskh/api.py (open_recare_for_resigned=true)',
+		},
+	}
+	await sb.cskh.post('crm_cskh.api.marketing_crm.lifecycle_action', {}).then(
+		() => assert.fail('Expected HTTP 409 rejection'),
+		(err) => {
+			const rendered = renderAndRead(err)
+			assert(!rendered.includes('tabCSKH'), `Leaked table: ${rendered}`)
+			assert(!rendered.includes('/workspace/'), `Leaked path: ${rendered}`)
+			assert(!rendered.includes('open_recare_for_resigned'), `Leaked param: ${rendered}`)
+			assert(rendered.includes('Thao tác xung đột với trạng thái hiện tại của dữ liệu.'), rendered)
+		}
+	)
+
+	// 5d. cskh.uploadPrivateFile() HTTP 400 real P1Error JSON -> attaches err.body & renders filtered Vietnamese message
+	nextFetchResponse = {
+		status: 400,
+		body: {
+			exc_type: 'UNSUPPORTED_FORMAT',
+			code: 'UNSUPPORTED_FORMAT',
+			p1_code: 'UNSUPPORTED_FORMAT',
+			exc: '[]',
+			exception:
+				'crm_cskh.services.errors.UnsupportedFormat: Chỉ hỗ trợ tệp định dạng Excel (.xlsx, .xls) hoặc CSV (.csv).',
+		},
+	}
+	await sb.cskh.uploadPrivateFile({ name: 'bad.exe' }).then(
+		() => assert.fail('Expected upload HTTP 400 rejection'),
+		(err) => {
+			assert.equal(err.status, 400)
+			assert.equal(err.code, 'UNSUPPORTED_FORMAT')
+			assert.ok(err.body && err.body.p1_code === 'UNSUPPORTED_FORMAT', 'uploadPrivateFile must attach err.body')
+			const rendered = renderAndRead(err)
+			assert(
+				rendered.includes('Chỉ hỗ trợ tệp định dạng Excel (.xlsx, .xls) hoặc CSV (.csv).'),
+				`uploadPrivateFile 400 real P1Error dropped business message: ${rendered}`
+			)
+		}
+	)
+
+	// 5e. cskh.uploadPrivateFile() HTTP 409/500 internal leak -> MUST block internal details
+	nextFetchResponse = {
+		status: 409,
+		body: {
+			exc_type: 'OperationalError',
+			code: 'CONFLICT',
+			p1_code: 'CONFLICT',
+			exc: '[]',
+			exception: "pymysql.err.OperationalError: (1062, \"Duplicate entry 'FILE-1' for key 'tabFile'\")",
+		},
+	}
+	await sb.cskh.uploadPrivateFile({ name: 'dup.xlsx' }).then(
+		() => assert.fail('Expected upload HTTP 409 rejection'),
+		(err) => {
+			assert.ok(err.body && err.body.exc_type === 'OperationalError', 'uploadPrivateFile must attach err.body')
+			const rendered = renderAndRead(err)
+			assert(!rendered.includes('OperationalError'), `Leaked OperationalError: ${rendered}`)
+			assert(!rendered.includes('tabFile'), `Leaked tabFile: ${rendered}`)
+			assert(!rendered.includes('1062'), `Leaked SQL code: ${rendered}`)
+		}
+	)
 }
 
 console.log('ALL P2 UI TIMEZONE (23:59 / 00:00) & CONTRACT NORMALIZER TESTS PASSED')

@@ -611,6 +611,34 @@ def _capabilities_for_work_item(wi_row: dict, policy: dict, actor: str) -> dict:
 	}
 
 
+def _resolve_work_item_stage(row) -> str:
+	"""Resolve `worker_stage` under v6 rules (7d NOT achieved, >=8d achieved) while honoring `legacy_7d_rule`."""
+	raw_stage = str(row.get("worker_stage") or "").strip()
+	status = str(row.get("status") or "")
+	days = cint(row.get("workdays_completed") or 0)
+	has_gt7d = bool(cint(row.get("has_gt7d_milestone") or 0))
+	is_legacy_7d = bool(cint(row.get("legacy_7d_rule") or 0))
+
+	if raw_stage == "completed_7_days":
+		if has_gt7d or is_legacy_7d or days >= 8:
+			return "completed_7_days"
+		if status == "closed":
+			return "stopped"
+		return "working_monitoring" if row.get("onboard_date") else "consulting"
+
+	if has_gt7d and raw_stage in ("", "working_care", "working_monitoring"):
+		return "completed_7_days"
+
+	if raw_stage:
+		return raw_stage
+
+	if status == "closed":
+		if (is_legacy_7d and days >= 7) or days >= 8:
+			return "completed_7_days"
+		return "stopped"
+	return "new_contact"
+
+
 def get_work_item_detail(work_item: str, actor: str | None = None) -> dict:
 	"""Full workspace context for a single `CSKH Work Item` (`docs/api-contract-p2.md` §4.3)."""
 	wi_val = parse_optional_str(work_item, "Mã Work Item không hợp lệ.")
@@ -634,6 +662,7 @@ def get_work_item_detail(work_item: str, actor: str | None = None) -> dict:
 		"last_workday_logged_on",
 		"completed_7d_at",
 		"dropout_reason",
+		"has_gt7d_milestone",
 		"legacy_7d_rule",
 	):
 		if runtime_cache.has_column("CSKH Work Item", opt_wi):
@@ -781,15 +810,11 @@ def get_work_item_detail(work_item: str, actor: str | None = None) -> dict:
 			"target_factory": wi.get("target_factory") or camp.get("factory_name") or "",
 			"target_industrial_zone": wi.get("target_industrial_zone") or camp.get("industrial_zone") or "",
 			"campaign_criteria": camp.get("recruitment_criteria") or "",
-			"worker_stage": wi.get("worker_stage")
-			or (
-				"completed_7_days"
-				if wi.status == "closed" and cint(wi.get("workdays_completed") or 0) >= 7
-				else ("stopped" if wi.status == "closed" else "new_contact")
-			),
+			"worker_stage": _resolve_work_item_stage(wi),
 			"interview_date": str(wi.get("interview_date")) if wi.get("interview_date") else None,
 			"onboard_date": str(wi.get("onboard_date")) if wi.get("onboard_date") else None,
 			"workdays_completed": cint(wi.get("workdays_completed") or 0),
+			"has_gt7d_milestone": bool(cint(wi.get("has_gt7d_milestone") or 0)),
 			"legacy_7d_rule": bool(cint(wi.get("legacy_7d_rule") or 0)),
 			"target_workdays": (
 				max(cint(wi.get("target_workdays") or 7), 1)
@@ -947,13 +972,19 @@ def list_work_items(
 	raw_status = parse_optional_str(status, "Bộ lọc status không hợp lệ.")
 	if raw_status:
 		status_val = raw_status.lower()
-	elif care_val in ("closed", "completed_7_days") or owner_close_val or closed_by_val:
+	elif care_val == "closed" or owner_close_val or closed_by_val:
 		status_val = "closed"
 	elif care_val in ("on_hold", "followup_due", "due_today", "followup_overdue"):
 		status_val = "on_hold"
 	elif care_val == "unassigned_pool":
 		status_val = "queued"
-	elif care_val in ("do_not_contact", "dropped_early", "milestone_confirmed", "resigned_before_milestone"):
+	elif care_val in (
+		"do_not_contact",
+		"dropped_early",
+		"milestone_confirmed",
+		"completed_7_days",
+		"resigned_before_milestone",
+	):
 		status_val = "all"
 	else:
 		status_val = "active"
@@ -1193,12 +1224,51 @@ def list_work_items(
 		"dropped_early",
 	):
 		if runtime_cache.has_column("CSKH Work Item", "worker_stage"):
+			has_gt7d_col = runtime_cache.has_column("CSKH Work Item", "has_gt7d_milestone")
+			has_leg7_col = runtime_cache.has_column("CSKH Work Item", "legacy_7d_rule")
+			has_plc_tbl = runtime_cache.table_exists("CSKH Placement")
 			if care_val == "dropped_early":
-				clauses.append(
-					"wi.worker_stage in ('dropped_early', 'stopped', 'resigned_before_milestone') "
-					"and coalesce(wi.workdays_completed, 0) < 8 "
-					"and (wi.worker_stage in ('dropped_early', 'resigned_before_milestone') or coalesce(wi.workdays_completed, 0) > 0)"
+				gt7d_guard = "coalesce(wi.has_gt7d_milestone, 0) = 0 and " if has_gt7d_col else ""
+				drop_lim = (
+					"(case when coalesce(wi.legacy_7d_rule, 0) = 1 then 7 else 8 end)"
+					if has_leg7_col
+					else "8"
 				)
+				stage_drop = (
+					f"(wi.worker_stage in ('dropped_early', 'stopped', 'resigned_before_milestone', 'cycle_closed') "
+					f"and coalesce(wi.workdays_completed, 0) < {drop_lim} "
+					f"and (wi.worker_stage in ('dropped_early', 'resigned_before_milestone') or coalesce(wi.workdays_completed, 0) > 0))"
+				)
+				if has_plc_tbl:
+					plc_drop = (
+						"exists (select 1 from `tabCSKH Placement` pl_de "
+						"where pl_de.work_item = wi.name "
+						"and pl_de.closure_type = 'resigned_before_milestone' "
+						"and coalesce(pl_de.has_effective_milestone, 0) = 0)"
+					)
+					clauses.append(f"({gt7d_guard}({stage_drop} or {plc_drop}))")
+				else:
+					clauses.append(f"({gt7d_guard}{stage_drop})")
+			elif care_val == "working_care":
+				gt7d_guard = " and coalesce(wi.has_gt7d_milestone, 0) = 0" if has_gt7d_col else ""
+				clauses.append(f"(wi.worker_stage in ('working_care', 'working_monitoring'){gt7d_guard})")
+			elif care_val == "completed_7_days":
+				c7_terms: list[str] = []
+				if has_gt7d_col:
+					c7_terms.append("coalesce(wi.has_gt7d_milestone, 0) = 1")
+				if runtime_cache.table_exists("CSKH Milestone Event"):
+					c7_terms.append(
+						"exists (select 1 from `tabCSKH Milestone Event` me_c7 "
+						"where me_c7.work_item = wi.name and me_c7.status = 'effective')"
+					)
+				if has_leg7_col:
+					c7_terms.append(
+						"(coalesce(wi.legacy_7d_rule, 0) = 1 and wi.worker_stage = 'completed_7_days')"
+					)
+				c7_terms.append(
+					"(wi.worker_stage = 'completed_7_days' and coalesce(wi.workdays_completed, 0) >= 8)"
+				)
+				clauses.append("(" + " or ".join(c7_terms) + ")")
 			else:
 				clauses.append("wi.worker_stage = %s")
 				params.append(care_val)
@@ -1305,7 +1375,13 @@ def list_work_items(
 		else ", l.source as initial_source_detail"
 	)
 	has_wi_stage = runtime_cache.has_column("CSKH Work Item", "worker_stage")
+	has_wi_gt7d = runtime_cache.has_column("CSKH Work Item", "has_gt7d_milestone")
 	has_wi_legacy_7d = runtime_cache.has_column("CSKH Work Item", "legacy_7d_rule")
+	gt7d_sel = (
+		", coalesce(wi.has_gt7d_milestone, 0) as has_gt7d_milestone"
+		if has_wi_gt7d
+		else ", 0 as has_gt7d_milestone"
+	)
 	legacy_7d_sel = (
 		", coalesce(wi.legacy_7d_rule, 0) as legacy_7d_rule" if has_wi_legacy_7d else ", 0 as legacy_7d_rule"
 	)
@@ -1315,13 +1391,13 @@ def list_work_items(
 		"wi.interview_date as interview_date, wi.onboard_date as onboard_date, "
 		"coalesce(wi.workdays_completed, 0) as workdays_completed, "
 		"wi.target_workdays as target_workdays, "
-		f"wi.last_workday_logged_on as last_workday_logged_on, wi.completed_7d_at as completed_7d_at{legacy_7d_sel}"
+		f"wi.last_workday_logged_on as last_workday_logged_on, wi.completed_7d_at as completed_7d_at{gt7d_sel}{legacy_7d_sel}"
 		if has_wi_stage
 		else "null as worker_stage, 'company_assigned' as source_type, "
 		"null as target_factory, null as target_industrial_zone, "
 		"null as interview_date, null as onboard_date, "
 		"0 as workdays_completed, 8 as target_workdays, "
-		"null as last_workday_logged_on, null as completed_7d_at, 0 as legacy_7d_rule"
+		"null as last_workday_logged_on, null as completed_7d_at, 0 as has_gt7d_milestone, 0 as legacy_7d_rule"
 	)
 	has_lead_byear = runtime_cache.has_column("CRM Lead", "cskh_birth_year")
 	lead_extra_sel = (
@@ -1431,15 +1507,11 @@ def list_work_items(
 				"target_industrial_zone": row.get("target_industrial_zone")
 				or row.get("camp_industrial_zone")
 				or "",
-				"worker_stage": row.get("worker_stage")
-				or (
-					"completed_7_days"
-					if row.status == "closed" and int(row.get("workdays_completed") or 0) >= 7
-					else ("stopped" if row.status == "closed" else "new_contact")
-				),
+				"worker_stage": _resolve_work_item_stage(row),
 				"interview_date": str(row.interview_date) if row.get("interview_date") else None,
 				"onboard_date": str(row.onboard_date) if row.get("onboard_date") else None,
 				"workdays_completed": int(row.get("workdays_completed") or 0),
+				"has_gt7d_milestone": bool(int(row.get("has_gt7d_milestone") or 0)),
 				"legacy_7d_rule": bool(int(row.get("legacy_7d_rule") or 0)),
 				"target_workdays": (
 					max(int(row.get("target_workdays") or 7), 1)

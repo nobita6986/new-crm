@@ -331,8 +331,12 @@
 				if (info.suggested_header_row === 0) {
 					if (noHeaderCheckbox) noHeaderCheckbox.checked = true
 					if (headerRowInput) headerRowInput.disabled = true
-				} else if (headerRowInput && !(noHeaderCheckbox && noHeaderCheckbox.checked)) {
-					headerRowInput.value = String(info.suggested_header_row || 1)
+				} else {
+					if (noHeaderCheckbox) noHeaderCheckbox.checked = false
+					if (headerRowInput) {
+						headerRowInput.disabled = false
+						headerRowInput.value = String(info.suggested_header_row || 1)
+					}
 				}
 			}
 
@@ -1080,7 +1084,13 @@
 	}
 	if (sheetSelect) {
 		sheetSelect.addEventListener('change', function () {
-			inspectCurrentUploadedFile({ explicitHeaderRow: currentHeaderRowValue() })
+			if (noHeaderCheckbox) noHeaderCheckbox.checked = false
+			if (headerRowInput) headerRowInput.disabled = false
+			if (confirmMappingCheck) confirmMappingCheck.checked = false
+			currentBatch = null
+			const stepPreview = document.getElementById('step-preview')
+			if (stepPreview) stepPreview.hidden = true
+			inspectCurrentUploadedFile({})
 		})
 	}
 	if (headerRowInput) {

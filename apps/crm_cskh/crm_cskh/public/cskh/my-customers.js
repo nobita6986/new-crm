@@ -7,10 +7,10 @@
       attempt count, next callback due (classified in site/user timezone),
       CSKH care filters, inline Quick Record (`record_attempt`), and deep links
       to `/cskh/work-item`.
-   2. **Customers assigned in the scope** -- rendered for callers with a
-      broader scope (`CSKH CRM Admin`, `Sales Manager` team leader, or
-      `CSKH BOD Viewer` with 0 PII). Only `CSKH CRM Admin` (`can_manage = true`)
-      receives transfer / revoke controls. */
+   2. **Customers assigned in the scope** -- rendered for PII-authorized callers
+      with a broader scope (`CSKH CRM Admin` or scoped `Sales Manager` team
+      leader). Pure `CSKH BOD Viewer` accounts are denied at the route gate and
+      never query `ownership_ui.assigned_list`. */
 (function () {
 	'use strict'
 
@@ -43,7 +43,7 @@
 	)
 	const allowPii = !!caps.pii
 	const canOpenCrm = !!caps.can_open_crm_app
-	const canReadScope = !!(caps.admin || caps.bod || hasScopedTeamTransfer)
+	const canReadScope = !!(allowPii && (caps.admin || hasScopedTeamTransfer))
 
 	const pager = cskh.pager({
 		pageSize: PAGE_SIZE,

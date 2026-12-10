@@ -572,6 +572,44 @@ window.cskh = (function () {
 		return ''
 	}
 
+	const P1_EXC_TYPE_TO_CODE = {
+		P1Error: 'INVALID_REQUEST',
+		InvalidRequest: 'INVALID_REQUEST',
+		Conflict: 'CONFLICT',
+		RuleChanged: 'RULE_CHANGED',
+		PreviewExpired: 'PREVIEW_EXPIRED',
+		CapacityExceeded: 'CAPACITY_EXCEEDED',
+		InvalidPhoneError: 'INVALID_PHONE',
+		UnsupportedFormat: 'UNSUPPORTED_FORMAT',
+		FileTooLarge: 'FILE_TOO_LARGE',
+		TooManyRows: 'TOO_MANY_ROWS',
+		OwnershipChanged: 'OWNERSHIP_CHANGED',
+		WorkItemNotActive: 'WORK_ITEM_NOT_ACTIVE',
+		StaleWorkItem: 'STALE_WORK_ITEM',
+		PolicyChanged: 'POLICY_CHANGED',
+		IdempotencyConflict: 'IDEMPOTENCY_CONFLICT',
+		AlreadyLinked: 'ALREADY_LINKED',
+		DoNotContactError: 'DO_NOT_CONTACT',
+		DoNotContact: 'DO_NOT_CONTACT',
+		InvalidChannel: 'INVALID_CHANNEL',
+		InvalidOutcome: 'INVALID_OUTCOME',
+		NoteRequired: 'NOTE_REQUIRED',
+		FollowupRequired: 'FOLLOWUP_REQUIRED',
+		InvalidFollowupTime: 'INVALID_FOLLOWUP_TIME',
+		OutcomeNotCompatible: 'OUTCOME_NOT_COMPATIBLE',
+		InvalidPeriod: 'INVALID_PERIOD',
+		InvalidMetric: 'INVALID_METRIC',
+		SnapshotStale: 'SNAPSHOT_STALE',
+		PolicyConflict: 'POLICY_CONFLICT',
+		DataReconciliationFailed: 'DATA_RECONCILIATION_FAILED',
+		InsufficientData: 'INSUFFICIENT_DATA',
+		QaDisabled: 'QA_DISABLED',
+		RecomputeInProgress: 'RECOMPUTE_IN_PROGRESS',
+		ExportExpired: 'EXPORT_EXPIRED',
+	}
+
+	const P1_EXCEPTION_LINE_RE = /^(?:crm_cskh\.services\.errors\.)?([A-Za-z0-9_]+):\s*([\s\S]+)$/
+
 	function errorCode(body, status) {
 		if (body && body.p3_code) return body.p3_code
 		if (body && body.p2_code) return body.p2_code
@@ -582,8 +620,21 @@ window.cskh = (function () {
 		if ((body && body.exc_type === 'PermissionError') || status === 403) return 'FORBIDDEN'
 		if ((body && body.exc_type === 'DoesNotExistError') || status === 404) return 'NOT_FOUND'
 		if (body && body.exc_type === 'ValidationError') return 'INVALID_REQUEST'
+		if (body && body.exc_type && P1_EXC_TYPE_TO_CODE[body.exc_type]) {
+			return P1_EXC_TYPE_TO_CODE[body.exc_type]
+		}
 		if (body && body.exc_type) return body.exc_type
 		return 'HTTP_' + status
+	}
+
+	function extractP1ExceptionMessage(body) {
+		if (!body || typeof body.exception !== 'string') return ''
+		const trimmed = body.exception.trim()
+		if (!trimmed) return ''
+		const match = P1_EXCEPTION_LINE_RE.exec(trimmed)
+		if (!match) return ''
+		if (!P1_EXC_TYPE_TO_CODE[match[1]]) return ''
+		return String(match[2] || '').trim()
 	}
 
 	function serverMessage(body) {
@@ -607,8 +658,23 @@ window.cskh = (function () {
 				/* fall through */
 			}
 		}
+		if (typeof body.message === 'string' && body.message.trim()) {
+			return body.message.trim()
+		}
+		const p1ExceptionMsg = extractP1ExceptionMessage(body)
+		if (p1ExceptionMsg) {
+			return p1ExceptionMsg
+		}
 		if (body.exception && body.exception.indexOf('crm_cskh') === 0) return ''
-		return body.message || body.exc_type || ''
+		return ''
+	}
+
+	function buildHttpError(body, status) {
+		const error = new Error(serverMessage(body) || 'HTTP ' + status)
+		error.status = status
+		error.code = errorCode(body, status)
+		error.body = body
+		return error
 	}
 
 	async function request(method, args, verb) {
@@ -650,11 +716,7 @@ window.cskh = (function () {
 		}
 
 		if (!response.ok) {
-			const error = new Error(serverMessage(body) || 'HTTP ' + response.status)
-			error.status = response.status
-			error.code = errorCode(body, response.status)
-			error.body = body
-			throw error
+			throw buildHttpError(body, response.status)
 		}
 		return body ? body.message : null
 	}
@@ -836,7 +898,17 @@ window.cskh = (function () {
 		return map[value] || value || '—'
 	}
 
+	const LEGACY_7D_OUTCOME_LABELS = {
+		'Đạt đủ 7 ngày công — Chốt nghiệm thu': 'Completed 7 workdays — closed',
+		'Đạt đủ 7 ngày công — Chốt chăm sóc': 'Completed 7 workdays — closed',
+		'Nghỉ ngang trước 7 ngày công': 'Dropped out before 7 workdays',
+	}
+
 	function outcomeLabel(code, snapshotLabel) {
+		const trimmedSnapshot = snapshotLabel ? String(snapshotLabel).trim() : ''
+		if (trimmedSnapshot && LEGACY_7D_OUTCOME_LABELS[trimmedSnapshot]) {
+			return t(LEGACY_7D_OUTCOME_LABELS[trimmedSnapshot])
+		}
 		if (snapshotLabel && hasTranslation(snapshotLabel)) return t(snapshotLabel)
 		if (snapshotLabel && !/^[a-z0-9_]+$/.test(snapshotLabel)) return String(snapshotLabel)
 		const map = {
@@ -1019,16 +1091,157 @@ window.cskh = (function () {
 		QA_CONFLICT: true,
 		RECOMPUTE_IN_PROGRESS: true,
 		EXPORT_EXPIRED: true,
+		RECARE_CONFIRMATION_REQUIRED: true,
+	}
+
+	const SAFE_BUSINESS_MESSAGE_CODES = {
+		INVALID_PHONE: true,
+		DUPLICATE: true,
+		ALREADY_ASSIGNED: true,
+		RULE_CHANGED: true,
+		CAPACITY_EXCEEDED: true,
+		CAPACITY_FULL: true,
+		CONFLICT: true,
+		PARTIAL_SUCCESS: true,
+		UNSUPPORTED_FORMAT: true,
+		FILE_TOO_LARGE: true,
+		TOO_MANY_ROWS: true,
+		INVALID_REQUEST: true,
+		PREVIEW_EXPIRED: true,
+		NO_ELIGIBLE_LEADS: true,
+		OWNERSHIP_CHANGED: true,
+		WORK_ITEM_NOT_ACTIVE: true,
+		STALE_WORK_ITEM: true,
+		POLICY_CHANGED: true,
+		IDEMPOTENCY_CONFLICT: true,
+		ALREADY_LINKED: true,
+		DO_NOT_CONTACT: true,
+		INVALID_CHANNEL: true,
+		INVALID_OUTCOME: true,
+		NOTE_REQUIRED: true,
+		FOLLOWUP_REQUIRED: true,
+		INVALID_FOLLOWUP_TIME: true,
+		OUTCOME_NOT_COMPATIBLE: true,
+		INVALID_PERIOD: true,
+		INVALID_METRIC: true,
+		SNAPSHOT_STALE: true,
+		POLICY_CONFLICT: true,
+		DATA_RECONCILIATION_FAILED: true,
+		INSUFFICIENT_DATA: true,
+		QA_CONFLICT: true,
+		QA_DISABLED: true,
+		RECOMPUTE_IN_PROGRESS: true,
+		EXPORT_EXPIRED: true,
+		RECARE_CONFIRMATION_REQUIRED: true,
+		DUPLICATE_LEAD_SOURCE: true,
+		DUPLICATE_SOURCE: true,
+	}
+
+	const UNSAFE_EXC_TYPES = {
+		OperationalError: true,
+		IntegrityError: true,
+		ProgrammingError: true,
+		InternalError: true,
+		DataError: true,
+		InterfaceError: true,
+		DatabaseError: true,
+		QueryDeadlockError: true,
+		AttributeError: true,
+		TypeError: true,
+		KeyError: true,
+		ValueError: true,
+		IndexError: true,
+		NameError: true,
+		RuntimeError: true,
+		ZeroDivisionError: true,
+		ImportError: true,
+		SyntaxError: true,
+		OSError: true,
+		IOError: true,
+		MemoryError: true,
+		Exception: true,
+		PermissionError: true,
+		DoesNotExistError: true,
+		CSRFTokenError: true,
+	}
+
+	const INTERNAL_ERROR_LEAK_PATTERNS = [
+		/[\r\n\t\x00-\x1f\x7f]/,
+		/<[a-z/!?]/i,
+		/\b(?:traceback|most recent call last|stack trace|nonetype|object has no attribute|keyerror|typeerror|valueerror|attributeerror|indexerror|nameerror|runtimeerror|importerror|syntaxerror|zerodivisionerror|oserror|ioerror|assertionerror|permissionerror|doesnotexisterror)\b/i,
+		/\bfile\s+"[^"]+"/i,
+		/\bline\s+\d+\b/i,
+		/<class\s+'/i,
+		/\b(?:pymysql|mariadb|mysql|sqlite|postgres|psycopg|operationalerror|integrityerror|programmingerror|querydeadlockerror|deadlock|unknown column|doesn't exist|syntax error near)\b/i,
+		/`tab[A-Za-z0-9 _-]+`/,
+		/\btab[A-Z][A-Za-z0-9_]*\b/,
+		/\b(?:select\b[\s\S]*\bfrom|insert\s+into|update\s+\S+\s+set|delete\s+from|drop\s+table|alter\s+table|truncate\s+table|create\s+table|union\s+select)\b/i,
+		/\b(?:1020|1054|1062|1146|1213|2006|2013)\b[\s\S]*(?:record|duplicate|table|column|deadlock|server|sql|mysql|mariadb)/i,
+		/\b(?:frappe|crm_cskh|werkzeug|gunicorn|jinja2|sqlalchemy)\.[a-z_][a-z0-9_.]*/i,
+		/(?:^|[\s('"`])\/(?:workspace|home|var|etc|usr|tmp|opt|app|srv|root)\/\S+/i,
+		/[A-Za-z]:\\[^\s]+/,
+		/\b[a-z0-9_.-]+\.(?:py|js|mjs|cjs|sql|env|conf|ini|json|yaml|yml)\b/i,
+		/\b(?:127\.0\.0\.1|0\.0\.0\.0|localhost(?::\d+)?)\b/i,
+		/\b(?:api_key|api_secret|password|passwd|secret_key|csrf_token|encryption_key|authorization|bearer\s+[a-z0-9._-]+)\b/i,
+		/\{[^}]*"[^"]+"\s*:/,
+		/\b(?:CRM-LEAD|CSKH-WI|CSKH-PLC|CSKH-ATT|CSKH-BAT|CSKH-IMP|CSKH-CMP|CSKH-RUN|CSKH-FUP|CSKH-COR|CSKH-MLS)-[A-Z0-9-]+\b/,
+		/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/,
+	]
+
+	const BOD_PII_ERROR_PATTERNS = [
+		/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
+		/(?:\+?84|0)\s*\d(?:[\s.-]*\d){7,10}/,
+		/\b\d{9,12}\b/,
+	]
+
+	function filterSafeBusinessMessage(rawMessage, error) {
+		const cleaned = String(rawMessage || '').trim()
+		if (!cleaned) return ''
+		if (hasTranslation(cleaned)) {
+			return t(cleaned)
+		}
+		const status = error && typeof error.status === 'number' ? error.status : null
+		if (status !== null && (status < 400 || status >= 500)) {
+			return ''
+		}
+		const code = error && error.code ? String(error.code) : 'ERROR'
+		if (!SAFE_BUSINESS_MESSAGE_CODES[code]) {
+			return ''
+		}
+		const body = error && error.body && typeof error.body === 'object' ? error.body : null
+		if (body && body.exc_type && UNSAFE_EXC_TYPES[String(body.exc_type)]) {
+			return ''
+		}
+		if (cleaned.length < 4 || cleaned.length > 280) {
+			return ''
+		}
+		if (!/[ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝàáâãèéêìíòóôõùúýĂăĐđĨĩŨũƠơƯư\u1EA0-\u1EF9]/.test(cleaned)) {
+			return ''
+		}
+		for (let i = 0; i < INTERNAL_ERROR_LEAK_PATTERNS.length; i += 1) {
+			if (INTERNAL_ERROR_LEAK_PATTERNS[i].test(cleaned)) {
+				return ''
+			}
+		}
+		const capsObj = capabilities()
+		if (capsObj && capsObj.pii === false) {
+			for (let j = 0; j < BOD_PII_ERROR_PATTERNS.length; j += 1) {
+				if (BOD_PII_ERROR_PATTERNS[j].test(cleaned)) {
+					return ''
+				}
+			}
+		}
+		return cleaned
 	}
 
 	function renderError(container, error, recoveryActions) {
 		const code = error && error.code ? error.code : 'ERROR'
 		const rawMessage = error && error.message ? String(error.message) : ''
-		const translated = rawMessage && hasTranslation(rawMessage) ? t(rawMessage) : ''
+		const safeMessage = filterSafeBusinessMessage(rawMessage, error)
 		const explanation = errorText(code)
-		const message = translated || explanation || t('An error occurred while processing the request.')
+		const message = safeMessage || explanation || t('An error occurred while processing the request.')
 		const label =
-			translated && explanation && translated !== explanation
+			safeMessage && explanation && safeMessage !== explanation
 				? explanation + ' [' + code + ']'
 				: '[' + code + ']'
 
@@ -1200,10 +1413,7 @@ window.cskh = (function () {
 			body = null
 		}
 		if (!response.ok) {
-			const error = new Error(serverMessage(body) || 'HTTP ' + response.status)
-			error.status = response.status
-			error.code = errorCode(body, response.status)
-			throw error
+			throw buildHttpError(body, response.status)
 		}
 		return body && body.message ? body.message : null
 	}
@@ -1310,6 +1520,7 @@ window.cskh = (function () {
 		savePersistedFilters: savePersistedFilters,
 		alert: alert,
 		toast: toast,
+		filterSafeBusinessMessage: filterSafeBusinessMessage,
 		renderError: renderError,
 		sequencer: sequencer,
 		pager: pager,

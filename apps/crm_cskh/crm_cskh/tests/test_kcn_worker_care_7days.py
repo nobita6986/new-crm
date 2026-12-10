@@ -530,6 +530,16 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 				and (owner is None or w.get("assigned_to") == owner)
 			]
 
+		def _is_achieved(w: dict) -> bool:
+			if int(w.get("has_gt7d_milestone") or 0):
+				return True
+			if int(w.get("legacy_7d_rule") or 0) and w.get("worker_stage") == "completed_7_days":
+				return True
+			return w.get("worker_stage") == "completed_7_days" and int(w.get("workdays_completed") or 0) >= 8
+
+		def _is_working(w: dict) -> bool:
+			return w.get("worker_stage") in ("working_care", "working_monitoring") and not _is_achieved(w)
+
 		if "count(*) as active_total" in q:
 			day_d = params[0]
 			owner = params[-1] if "wi.assigned_to = %s" in q else None
@@ -545,14 +555,19 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 					if w.get("worker_stage") == "interview_scheduled"
 					and (w.get("interview_date") is None or w.get("interview_date") <= day_d)
 				),
-				working_1_to_6=sum(1 for w in act if w.get("worker_stage") == "working_care"),
+				working_1_to_6=sum(1 for w in act if _is_working(w)),
 				workday_unlogged_today=sum(
 					1
 					for w in act
-					if w.get("worker_stage") == "working_care"
+					if _is_working(w)
 					and (w.get("last_workday_logged_on") is None or w.get("last_workday_logged_on") < day_d)
 				),
-				dropped_active=sum(1 for w in act if w.get("worker_stage") == "dropped_early"),
+				dropped_active=sum(
+					1
+					for w in act
+					if not _is_achieved(w)
+					and w.get("worker_stage") in ("dropped_early", "resigned_before_milestone")
+				),
 			)
 			return [row] if as_dict else [tuple(row.values())]
 
@@ -561,7 +576,10 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 			d_start, d_end = params[6], params[7]
 			owner = params[-1] if "owner_at_close" in q else None
 			scoped = [
-				w for w in wis if owner is None or (w.get("owner_at_close") or w.get("closed_by")) == owner
+				w
+				for w in wis
+				if owner is None
+				or (w.get("owner_at_close") or w.get("closed_by") or w.get("assigned_to")) == owner
 			]
 			row = frappe._dict(
 				self_sourced_period=sum(
@@ -575,14 +593,14 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 					for w in scoped
 					if w.get("completed_7d_at")
 					and p_start <= w["completed_7d_at"] < p_end
-					and w.get("worker_stage") == "completed_7_days"
+					and _is_achieved(w)
 				),
 				completed_7d_today=sum(
 					1
 					for w in scoped
 					if w.get("completed_7d_at")
 					and d_start <= w["completed_7d_at"] < d_end
-					and w.get("worker_stage") == "completed_7_days"
+					and _is_achieved(w)
 				),
 				dropped_closed_period=0,
 			)
@@ -631,11 +649,11 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 					)
 			return out
 
-		if "and wi.worker_stage = 'working_care'" in q:
+		if "wi.worker_stage in ('working_care', 'working_monitoring')" in q and "last_workday_logged_on" in q:
 			owner = params[0] if "wi.assigned_to = %s" in q else None
 			out = []
 			for w in _active_wis(owner):
-				if w.get("worker_stage") == "working_care":
+				if _is_working(w):
 					lead = self.env.tables["CRM Lead"][w["lead"]]
 					out.append(
 						frappe._dict(
@@ -647,7 +665,8 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 							target_industrial_zone=w.get("target_industrial_zone"),
 							onboard_date=w.get("onboard_date"),
 							workdays_completed=w.get("workdays_completed", 0),
-							target_workdays=w.get("target_workdays", 7),
+							target_workdays=w.get("target_workdays", 8),
+							legacy_7d_rule=w.get("legacy_7d_rule", 0),
 							last_workday_logged_on=w.get("last_workday_logged_on"),
 							campaign_title="",
 							factory_name="",
@@ -659,14 +678,14 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 					)
 			return out
 
-		if "where wi.worker_stage = 'completed_7_days'" in q:
+		if "as owner_user" in q and "as completed_7d_at" in q:
 			p_start, p_end = params[0], params[1]
 			owner = params[2] if "owner_at_close" in q and len(params) >= 3 else None
 			out = []
 			for w in wis:
 				eff_owner = w.get("owner_at_close") or w.get("closed_by") or w.get("assigned_to")
 				if (
-					w.get("worker_stage") == "completed_7_days"
+					_is_achieved(w)
 					and w.get("completed_7d_at")
 					and p_start <= w["completed_7d_at"] < p_end
 					and (owner is None or eff_owner == owner)
@@ -681,7 +700,10 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 							target_factory=w.get("target_factory"),
 							target_industrial_zone=w.get("target_industrial_zone"),
 							onboard_date=w.get("onboard_date"),
-							workdays_completed=w.get("workdays_completed", 7),
+							workdays_completed=w.get(
+								"workdays_completed", 7 if w.get("legacy_7d_rule") else 8
+							),
+							legacy_7d_rule=w.get("legacy_7d_rule", 0),
 							completed_7d_at=w.get("completed_7d_at"),
 							campaign_title="",
 							factory_name="",
@@ -705,12 +727,18 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 					active_cnt=len(rows),
 					conn_cnt=sum(1 for r in rows if int(r.get("connected_attempt_count") or 0) > 0),
 					iv_cnt=sum(1 for r in rows if r.get("worker_stage") == "interview_scheduled"),
-					wk_cnt=sum(1 for r in rows if r.get("worker_stage") == "working_care"),
+					wk_cnt=sum(1 for r in rows if _is_working(r)),
+					drop_act_cnt=sum(
+						1
+						for r in rows
+						if not _is_achieved(r)
+						and r.get("worker_stage") in ("dropped_early", "resigned_before_milestone")
+					),
 				)
 				for u, rows in grouped.items()
 			]
 
-		if "group by u" in q:
+		if "group by t.u" in q or "group by u" in q:
 			p_start, p_end, d_start, d_end = params[0], params[1], params[2], params[3]
 			grouped = {}
 			for w in wis:
@@ -730,14 +758,14 @@ class TestKcnWorkerCare7Days(unittest.TestCase):
 						for r in rows
 						if r.get("completed_7d_at")
 						and d_start <= r["completed_7d_at"] < d_end
-						and r.get("worker_stage") == "completed_7_days"
+						and _is_achieved(r)
 					),
 					c7_period=sum(
 						1
 						for r in rows
 						if r.get("completed_7d_at")
 						and p_start <= r["completed_7d_at"] < p_end
-						and r.get("worker_stage") == "completed_7_days"
+						and _is_achieved(r)
 					),
 					drop_cnt=0,
 				)
